@@ -41,7 +41,7 @@ pub(in crate::ui) struct Talks {
     /// The files to go with the next prompt of each tab.
     pub(super) attached: HashMap<u64, Vec<Attached>>,
     /// By tab: the number of the last image pasted into the box.
-    marks: HashMap<u64, u32>,
+    pub(super) marks: HashMap<u64, u32>,
     /// Pasted images of each tab still being written.
     saving: HashMap<u64, usize>,
     /// Messages are being read off the window's thread.
@@ -828,6 +828,15 @@ impl ReviewView {
 
     /// Sends what was written, if the agent can take it now.
     pub(in crate::ui) fn send_prompt(&mut self, cx: &mut Context<Self>) {
+        self.send_written(false, cx);
+    }
+
+    /// Sends it to a worker's chat, as the user confirmed.
+    pub(super) fn send_confirmed_prompt(&mut self, cx: &mut Context<Self>) {
+        self.send_written(true, cx);
+    }
+
+    fn send_written(&mut self, confirmed: bool, cx: &mut Context<Self>) {
         let Some(tab) = self.integrated_tab() else {
             return;
         };
@@ -871,6 +880,15 @@ impl ReviewView {
         }) {
             self.notice = Some(tr("La cola está llena", "The queue is full").into());
             cx.notify();
+            return;
+        }
+        if !confirmed && self.orchestrator_tab(tab).is_some() {
+            let files = self.terminals.talks.attached.get(&tab);
+            let message = match text.starts_with('/') {
+                true => text,
+                false => prompt::compose(&text, files.map_or(&[][..], Vec::as_slice)),
+            };
+            self.ask_to_worker(tab, Some(message), true, cx);
             return;
         }
         // A command of the agent stands alone: the files wait for a prompt.

@@ -117,7 +117,10 @@ impl ReviewView {
                 folder,
                 name,
                 spawner,
-            } => self.adopt_spawned(&folder, &name, spawner, cx),
+                agent,
+            } => self.adopt_spawned(&folder, &name, spawner, agent, cx),
+            Update::Confirm { tab, text } => self.ask_to_worker(tab, text, false, cx),
+            Update::Relayed(tab) => self.relayed(tab, cx),
             Update::Dismiss(tab) => self.dismiss_worker(tab, cx),
             // A row changes where it is: nothing takes the focus or answers for the user.
             Update::Agent(tab, presence) => {
@@ -190,6 +193,7 @@ impl ReviewView {
         folder: &Path,
         name: &str,
         spawner: Option<u64>,
+        agent: Option<Agent>,
         cx: &mut Context<Self>,
     ) {
         let id = self.list_terminal(folder, cx);
@@ -198,6 +202,9 @@ impl ReviewView {
             self.terminals.sessions.set_spawner(id, tab);
         }
         if let Some(tab) = self.terminals.sessions.get(id).map(|s| s.active_tab().id) {
+            if let Some(agent) = agent {
+                self.terminals.sessions.set_integrated_agent(tab, agent);
+            }
             self.launch(id, tab);
         }
         self.sync_terminals();

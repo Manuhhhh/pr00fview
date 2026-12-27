@@ -17,8 +17,11 @@ pub(super) struct Spawned {
     list: String,
     spawner: u64,
     folder: PathBuf,
-    /// What is typed once its shell starts.
+    /// What is typed once its shell starts. While it is kept, the worker is yet to start.
     line: Option<String>,
+    /// For a worker of an integrated chat, its agent and first prompt. Should that agent
+    /// fail to run, the shell the window falls back to takes [`Self::line`].
+    chat: Option<(Agent, String)>,
     asked: Instant,
     /// The end of its turn says nothing its report did not.
     reported: bool,
@@ -46,15 +49,22 @@ impl Spawned {
         }
     }
 
-    fn state(&self, terminals: &HashMap<Name, Terminal>) -> WorkerState {
+    fn state(&self, terminals: &HashMap<Name, Terminal>, agents: &Chats) -> WorkerState {
         let Some(tab) = self.tab else {
             return match self.line {
                 Some(_) => WorkerState::Starting,
                 None => WorkerState::Gone,
             };
         };
+        let name = (self.list.clone(), tab);
+        if let Some(held) = agents.get(&name) {
+            return match held.live() {
+                true => WorkerState::Running(held.activity()),
+                false => WorkerState::Gone,
+            };
+        }
         terminals
-            .get(&(self.list.clone(), tab))
+            .get(&name)
             .filter(|t| t.state == TabState::Live)
             .map_or(WorkerState::Gone, |t| match t.presence {
                 None if self.left => WorkerState::Left,
@@ -63,17 +73,18 @@ impl Spawned {
     }
 
     /// Whether the window may still list its terminal.
-    fn listed(&self, terminals: &HashMap<Name, Terminal>) -> bool {
+    fn listed(&self, terminals: &HashMap<Name, Terminal>, agents: &Chats) -> bool {
         self.failed
-            || self
-                .tab
-                .is_some_and(|tab| terminals.contains_key(&(self.list.clone(), tab)))
+            || self.tab.is_some_and(|tab| {
+                let name = (self.list.clone(), tab);
+                terminals.contains_key(&name) || agents.contains_key(&name)
+            })
     }
 
     /// Whether it can be closed without being named.
-    fn finished(&self, terminals: &HashMap<Name, Terminal>) -> bool {
-        match self.state(terminals) {
-            WorkerState::Gone => self.listed(terminals),
+    fn finished(&self, terminals: &HashMap<Name, Terminal>, agents: &Chats) -> bool {
+        match self.state(terminals, agents) {
+            WorkerState::Gone => self.listed(terminals, agents),
             WorkerState::Left | WorkerState::Running(Some(Activity::Done | Activity::Error)) => {
                 self.delivered
             }
@@ -81,6 +92,8 @@ impl Spawned {
         }
     }
 }
+
+type Chats = HashMap<Name, integrated::Integrated>;
 
 /// Whether both name one folder, however they are written.
 pub(super) fn same_folder(a: &Path, b: &Path) -> bool {
@@ -139,9 +152,11 @@ fn line(agent: Agent, file: &Path) -> Option<String> {
         // The others take no first prompt this way.
         _ => Agent::ClaudeCode.command(),
     };
-    Some(format!(
-        "{command} \"Read {file} and do the task it describes.\""
-    ))
+    Some(format!("{command} \"{}\"", task_prompt(Path::new(file))))
+}
+
+fn task_prompt(file: &Path) -> String {
+    format!("Read {} and do the task it describes.", file.display())
 }
 
 // Fixed text only. No project data or terminal output is pasted as an instruction.
@@ -221,11 +236,12 @@ impl Service {
     /// A user gesture edits the draft. Only the user submits it with the goal.
     pub(super) fn set_planning(&mut self, id: u64, name: &Name, on: bool) {
         self.probe(name);
+        let chat_worker = self.is_worker(name);
         if let Some(held) = self.agents.get_mut(name) {
             if held.planning == on {
                 return;
             }
-            if !held.live() || (on && !allowed(AiFeature::Spawn)) {
+            if !held.live() || (on && (chat_worker || !allowed(AiFeature::Spawn))) {
                 self.send(id, &Update::Failed(refused_planning()));
                 return;
             }
@@ -338,6 +354,11 @@ impl Service {
             .and_then(|sender| sender.0);
         let line =
             line(agent.unwrap_or(Agent::ClaudeCode), task).ok_or(agents::Refused::UnsafePath)?;
+        let chat = self
+            .agents
+            .get(&(list.to_owned(), from))
+            .map(|held| (held.agent(), task_prompt(task)));
+        let integrated = chat.as_ref().map(|chat| chat.0);
         let name = folder.file_name().unwrap_or(folder.as_os_str());
         let name = name.to_string_lossy().into_owned();
         self.spawned
@@ -347,6 +368,7 @@ impl Service {
             spawner: from,
             folder: folder.clone(),
             line: Some(line),
+            chat,
             asked: Instant::now(),
             reported: false,
             tab: None,
@@ -364,6 +386,7 @@ impl Service {
                 folder,
                 name,
                 spawner,
+                agent: integrated,
             },
         );
         Ok(())
@@ -391,6 +414,79 @@ impl Service {
                 spawned.failed = true;
             }
         }
+    }
+
+    /// The first prompt of the chat that would be the worker waiting in `folder`.
+    pub(super) fn awaited_chat(
+        &mut self,
+        list: &str,
+        folder: &Path,
+        agent: Agent,
+    ) -> Option<String> {
+        let now = Instant::now();
+        self.spawned.iter_mut().for_each(|s| s.give_up(now));
+        let waits = |s: &&Spawned| s.list == list && s.folder == folder && s.line.is_some();
+        let chat = self.spawned.iter().find(waits)?.chat.as_ref()?;
+        (chat.0 == agent).then(|| chat.1.clone())
+    }
+
+    /// The worker waiting in `folder` is the chat of this tab.
+    pub(super) fn start_chat(&mut self, name: &Name, folder: &Path) {
+        let waiting = self
+            .spawned
+            .iter_mut()
+            .find(|s| s.list == name.0 && s.folder == folder && s.line.is_some());
+        if let Some(spawned) = waiting {
+            spawned.line = None;
+            spawned.tab = Some(name.1);
+        }
+    }
+
+    /// Whether the tab of `name` was opened for a worker.
+    pub(super) fn is_worker(&self, name: &Name) -> bool {
+        self.spawned
+            .iter()
+            .any(|s| s.list == name.0 && s.tab == Some(name.1))
+    }
+
+    /// The tab that spawned the worker of `name`, while an agent there can be told.
+    pub(super) fn orchestrator_of(&self, name: &Name) -> Option<u64> {
+        let worker = self
+            .spawned
+            .iter()
+            .find(|s| s.list == name.0 && s.tab == Some(name.1) && !s.left)?;
+        let spawner = (name.0.clone(), worker.spawner);
+        self.sender(&spawner)?.0.map(|_| spawner.1)
+    }
+
+    /// Hands what the user wrote for a worker to its orchestrator, which relays it.
+    pub(super) fn relay(&mut self, name: &Name, text: &str) -> Result<(), Refusal> {
+        if text.len() > MAX_MESSAGE {
+            return Err(Refusal::TooLong);
+        }
+        let to = self.orchestrator_of(name).ok_or(Refusal::NoAgent)?;
+        let folder = self
+            .spawned
+            .iter()
+            .find(|s| s.list == name.0 && s.tab == Some(name.1))
+            .map(|s| s.folder.display().to_string())
+            .ok_or(Refusal::NoAgent)?;
+        let folder: String = folder.chars().filter(|c| !c.is_control()).collect();
+        let line = format!(
+            "[Pr00fview] The user wrote this for your worker in terminal {} ({folder}) and asks \
+             you to relay it with pr00fview --agents send, keeping the work coordinated: {}",
+            name.1,
+            clean(text)
+        );
+        let to = (name.0.clone(), to);
+        if let Some(held) = self.agents.get(&to) {
+            if !held.takes(&line) {
+                return Err(Refusal::NotReady);
+            }
+            self.say_or_keep(&to, &line);
+            return Ok(());
+        }
+        self.hold(to, line).map(drop)
     }
 
     /// Types its command in a terminal that was spawned, once its shell started.
@@ -573,13 +669,21 @@ impl Service {
             open: waiting,
             working: waiting,
         };
-        let others = self
+        let terminals = self
             .terminals
             .iter()
-            .filter(|(name, t)| name.0 == list && name.1 != but && t.state == TabState::Live);
-        for (_, terminal) in others {
+            .filter(|(_, t)| t.state == TabState::Live)
+            .map(|(name, t)| (name, t.presence.and_then(|p| p.activity)));
+        let chats = self
+            .agents
+            .iter()
+            .filter(|(_, held)| held.live())
+            .map(|(name, held)| (name, held.activity()));
+        for (_, activity) in terminals
+            .chain(chats)
+            .filter(|(name, _)| name.0 == list && name.1 != but)
+        {
             counts.open += 1;
-            let activity = terminal.presence.and_then(|p| p.activity);
             counts.working += usize::from(activity == Some(Activity::Working));
         }
         counts
@@ -705,6 +809,7 @@ impl Service {
             .partition(|r| r.list == list && r.to == from);
         self.reports = others;
         let terminals = &self.terminals;
+        let chats = &self.agents;
         let mut workers = Vec::new();
         let mut closable = 0;
         self.spawned.retain_mut(|spawned| {
@@ -712,7 +817,7 @@ impl Service {
                 return true;
             }
             spawned.give_up(Instant::now());
-            let state = spawned.state(terminals);
+            let state = spawned.state(terminals, chats);
             let gone = state == WorkerState::Gone;
             // One that is gone is listed once, so it is always news.
             if !(gone && spawned.ended) {
@@ -722,15 +827,17 @@ impl Service {
                     tab: spawned.tab,
                     state,
                     fresh,
-                    since: spawned
-                        .tab
-                        .and_then(|tab| terminals.get(&(spawned.list.clone(), tab)))
-                        .map_or(Duration::ZERO, |t| t.since.elapsed()),
+                    since: spawned.tab.map_or(Duration::ZERO, |tab| {
+                        let name = (spawned.list.clone(), tab);
+                        let terminal = terminals.get(&name).map(|t| t.since);
+                        let since = terminal.or_else(|| chats.get(&name).map(|held| held.since));
+                        since.map_or(Duration::ZERO, |since| since.elapsed())
+                    }),
                 });
             }
             spawned.ended = gone;
-            closable += usize::from(spawned.finished(terminals));
-            !gone || spawned.listed(terminals)
+            closable += usize::from(spawned.finished(terminals, chats));
+            !gone || spawned.listed(terminals, chats)
         });
         let overdue = self.overdue_news(list, from);
         let mut reports = Vec::new();
@@ -769,6 +876,7 @@ impl Service {
         let now = Instant::now();
         self.spawned.iter_mut().for_each(|s| s.give_up(now));
         let terminals = &self.terminals;
+        let chats = &self.agents;
         let table = pty::Table::default();
         let workers: Vec<WorkerStatus> = self
             .spawned
@@ -776,7 +884,11 @@ impl Service {
             .filter(|s| s.list == list && s.spawner == from)
             .filter(|s| folder.is_none_or(|folder| same_folder(&s.folder, folder)))
             .map(|spawned| {
-                let state = spawned.state(terminals);
+                let state = spawned.state(terminals, chats);
+                let chat = spawned
+                    .tab
+                    .and_then(|tab| chats.get(&(spawned.list.clone(), tab)))
+                    .filter(|held| held.live());
                 let terminal = spawned
                     .tab
                     .and_then(|tab| terminals.get(&(spawned.list.clone(), tab)))
@@ -787,9 +899,15 @@ impl Service {
                     state,
                     since: terminal
                         .filter(|t| t.presence.is_some())
-                        .map(|t| t.since.elapsed()),
+                        .map(|t| t.since)
+                        .or_else(|| chat.map(|held| held.since))
+                        .map(|since| since.elapsed()),
                     quiet: terminal.map(|t| t.printed.elapsed()),
-                    commands: terminal.map_or(Commands::NoAgent, |t| t.commands(&table)),
+                    // What an integrated agent runs cannot be seen from here.
+                    commands: match chat {
+                        Some(_) => Commands::Unavailable,
+                        None => terminal.map_or(Commands::NoAgent, |t| t.commands(&table)),
+                    },
                 }
             })
             .collect();
@@ -816,12 +934,13 @@ impl Service {
         let now = Instant::now();
         self.spawned.iter_mut().for_each(|s| s.give_up(now));
         let terminals = &self.terminals;
+        let chats = &self.agents;
         let mine = |s: &Spawned| s.list == list && s.spawner == from;
         let closing: Vec<PathBuf> = match folder {
             None => self
                 .spawned
                 .iter()
-                .filter(|s| mine(s) && s.finished(terminals))
+                .filter(|s| mine(s) && s.finished(terminals, chats))
                 .map(|s| s.folder.clone())
                 .collect(),
             Some(folder) => {
@@ -830,7 +949,7 @@ impl Service {
                     .iter()
                     .find(|s| mine(s) && same_folder(&s.folder, folder))
                     .ok_or(agents::Refused::NotWorker)?;
-                match worker.state(terminals) {
+                match worker.state(terminals, chats) {
                     WorkerState::Starting => return Err(agents::Refused::Starting),
                     WorkerState::Running(Some(Activity::Working)) => {
                         return Err(agents::Refused::Working);
@@ -838,7 +957,7 @@ impl Service {
                     WorkerState::Running(Some(Activity::AwaitingReply)) => {
                         return Err(agents::Refused::Awaiting);
                     }
-                    WorkerState::Gone if !worker.listed(terminals) => {
+                    WorkerState::Gone if !worker.listed(terminals, chats) => {
                         return Err(agents::Refused::NotWorker);
                     }
                     _ => vec![worker.folder.clone()],
@@ -853,6 +972,7 @@ impl Service {
             let Some(tab) = at.and_then(|at| self.spawned.remove(at).tab) else {
                 continue;
             };
+            self.close_agent(&(list.to_owned(), tab));
             self.close(&(list.to_owned(), tab));
             self.dismissed.push((list.to_owned(), tab));
             self.announce(list, &Update::Dismiss(tab));
@@ -890,6 +1010,7 @@ mod tests {
             spawner: 1,
             folder: "/w".into(),
             line: Some("claude".into()),
+            chat: None,
             asked,
             reported: false,
             tab: None,

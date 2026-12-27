@@ -1021,6 +1021,7 @@ impl ReviewView {
             .is_some_and(|d| d.editor.focus_handle(cx).is_focused(window));
         let covered = self.discard.is_some()
             || self.terminals.closing.is_some()
+            || self.terminals.to_worker.is_some()
             || self.worktrees.open.is_some()
             || self.menus_open()
             || self.nav.quick.is_some()
@@ -1068,7 +1069,10 @@ impl ReviewView {
         let key = event.keystroke.key.as_str();
         let plain = event.keystroke.modifiers == Modifiers::default();
         // A confirmation modal takes every key: nothing behind it may act.
-        if self.discard.is_some() || self.terminals.closing.is_some() {
+        if self.discard.is_some()
+            || self.terminals.closing.is_some()
+            || self.terminals.to_worker.is_some()
+        {
             self.modal_keystroke(&event.keystroke, window, cx);
             window.prevent_default();
             cx.stop_propagation();

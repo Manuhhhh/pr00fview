@@ -146,6 +146,9 @@ struct Terminal {
     since: Instant,
     /// When its programs last printed something.
     printed: Instant,
+    /// What the user wrote in the prompt, while every key since it was empty says so
+    /// exactly: `None` once something else edited it.
+    message: Option<String>,
     /// Something but Enter was typed at a question. It may have been typed after the answer,
     /// with the agent yet to report it, so until the next Enter it may be in the prompt.
     answering: bool,
@@ -167,6 +170,34 @@ impl Terminal {
         self.answering = asked && draft == Draft::Unsent;
         if !asked && !empty {
             self.draft = Some(draft);
+        }
+    }
+
+    /// Keeps [`Self::message`] up to date with a key press.
+    fn follow_message(&mut self, press: &KeyPress) {
+        // An answer to a question is not part of it.
+        if self.presence.and_then(|p| p.activity) == Some(Activity::AwaitingReply) {
+            return;
+        }
+        let modified = press.control || press.alt || press.platform;
+        match press.key.as_str() {
+            "enter" if !(modified || press.shift || self.escaped) => {
+                self.message = Some(String::new());
+            }
+            "c" if press.control => self.message = Some(String::new()),
+            "backspace" if !modified => {
+                if let Some(message) = &mut self.message {
+                    message.pop();
+                }
+            }
+            _ => match press.text.as_ref().filter(|_| !modified) {
+                Some(text) if !text.chars().any(char::is_control) => {
+                    if let Some(message) = &mut self.message {
+                        message.push_str(text);
+                    }
+                }
+                _ => self.message = None,
+            },
         }
     }
 
@@ -511,6 +542,9 @@ impl Service {
             Command::Launch { tab, cwd } => self.launch(id, (list, tab), &cwd),
             Command::Close { tab } => {
                 let name = (list, tab);
+                if self.agents.get(&name).is_some_and(|held| held.live()) {
+                    self.note_silent(&name);
+                }
                 self.close_agent(&name);
                 self.close(&name);
             }
@@ -529,7 +563,44 @@ impl Service {
                     self.fit(id, &name);
                 }
             }
-            Command::Key(press) => self.key(shown, &press),
+            Command::Key(press) => {
+                let asked = shown.as_ref().filter(|_| window);
+                if let Some(name) = asked.filter(|name| self.sends_to_worker(name, &press)) {
+                    let text = self.terminals.get(name).and_then(|t| t.message.clone());
+                    let update = Update::Confirm { tab: name.1, text };
+                    self.send(id, &update);
+                } else {
+                    self.key(shown, &press);
+                }
+            }
+            Command::Enter { tab } if window => {
+                let enter = KeyPress {
+                    key: "enter".into(),
+                    ..KeyPress::default()
+                };
+                self.key(Some((list, tab)), &enter);
+            }
+            Command::Enter { .. } => {}
+            Command::Relay { tab, text } if window => {
+                let name = (list, tab);
+                self.probe(&name);
+                match self.relay(&name, &text) {
+                    Ok(()) => {
+                        self.clear_draft(&name);
+                        self.send(id, &Update::Relayed(tab));
+                    }
+                    Err(why) => {
+                        let why = match why {
+                            Refusal::TooLong => "the message is longer than 16 KiB",
+                            Refusal::NoAgent => "no agent is there",
+                            _ => "it cannot take a message now",
+                        };
+                        let why = format!("Could not tell the orchestrator: {why}");
+                        self.send(id, &Update::Failed(Fault::Service(why)));
+                    }
+                }
+            }
+            Command::Relay { .. } => {}
             Command::Paste(text) => self.paste(id, shown, &text),
             Command::Scroll(lines) => self.scroll(shown, lines),
             Command::Wheel { lines, at } => self.wheel(shown, lines, at),
@@ -807,6 +878,7 @@ impl Service {
             free: None,
             typed: Instant::now(),
             draft: None,
+            message: Some(String::new()),
             since: Instant::now(),
             printed: Instant::now(),
             answering: false,
@@ -995,6 +1067,57 @@ impl Service {
         }
     }
 
+    /// Whether `press` would send a message the user wrote to a worker's agent: not an
+    /// answer to its question, and not an Enter on an empty prompt.
+    fn sends_to_worker(&mut self, name: &Name, press: &KeyPress) -> bool {
+        if press.key != "enter" || press.shift || press.alt || press.control {
+            return false;
+        }
+        if self.orchestrator_of(name).is_none() {
+            return false;
+        }
+        self.probe(name);
+        let Some(terminal) = self.terminals.get(name) else {
+            return false;
+        };
+        let Some(presence) = terminal.presence else {
+            return false;
+        };
+        let shown_empty = terminal.printed >= terminal.typed
+            && terminal.emulator.input_is_empty(presence.agent) == Some(true);
+        presence.activity != Some(Activity::AwaitingReply)
+            && !terminal.answering
+            // A `\` before Enter only breaks the line.
+            && !terminal.escaped
+            && matches!(terminal.draft, Some(Draft::Unsent | Draft::Left))
+            && !shown_empty
+    }
+
+    /// Takes back a message of one line that went another way.
+    fn clear_draft(&mut self, name: &Name) {
+        let Some(terminal) = self.terminals.get(name) else {
+            return;
+        };
+        let one_line = terminal.message.as_ref().is_some_and(|m| !m.contains('\n'));
+        if cfg!(windows) || !one_line {
+            return;
+        }
+        for key in ["e", "u"] {
+            let press = KeyPress {
+                key: key.into(),
+                control: true,
+                ..KeyPress::default()
+            };
+            self.input(Some(name.clone()), |emulator| {
+                encode_key(&press, emulator.app_cursor())
+            });
+        }
+        if let Some(terminal) = self.terminals.get_mut(name) {
+            terminal.draft = None;
+            terminal.message = Some(String::new());
+        }
+    }
+
     /// Notes that the user wrote in the prompt of `name`.
     fn wrote(&mut self, name: Option<&Name>, draft: Draft) {
         if let Some(terminal) = name.and_then(|n| self.terminals.get_mut(n)) {
@@ -1005,6 +1128,9 @@ impl Service {
     fn key(&mut self, name: Option<Name>, press: &KeyPress) {
         // With a modifier, Enter only breaks the line.
         let plain = !(press.shift || press.alt || press.control);
+        if let Some(terminal) = name.as_ref().and_then(|n| self.terminals.get_mut(n)) {
+            terminal.follow_message(press);
+        }
         let draft = match press.key.as_str() {
             "enter" if plain => {
                 let escaped = name.as_ref().and_then(|n| self.terminals.get(n));
@@ -1046,6 +1172,12 @@ impl Service {
         self.wrote(name.as_ref(), Draft::Unsent);
         if let Some(terminal) = name.as_ref().and_then(|n| self.terminals.get_mut(n)) {
             terminal.typed_text(text);
+            if let Some(message) = &mut terminal.message {
+                message.push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
+                if message.len() > MAX_MESSAGE {
+                    terminal.message = None;
+                }
+            }
         }
         self.input(name, |emulator| {
             Some(encode_paste(text, emulator.bracketed_paste()))
