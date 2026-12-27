@@ -468,6 +468,34 @@ impl ReviewView {
         declared.approved || self.terminals.yolo
     }
 
+    /// The entries the card beside the terminals lists.
+    pub(super) fn card_commands(&self) -> Vec<&CommandEntry> {
+        let selected = self.terminals.current_tab().map(|tab| tab.id);
+        let session = selected
+            .and_then(|tab| self.terminals.session_of(tab))
+            .and_then(|id| self.terminals.sessions.get(id));
+        let on_screen = |tab: &u64| session.is_some_and(|s| s.tabs.iter().any(|t| t.id == *tab));
+        let mut entries = self.panel_commands();
+        entries.retain(|entry| {
+            let used = entry.tabs.as_ref();
+            used.is_none_or(|tabs| tabs.iter().any(on_screen))
+        });
+        entries
+    }
+
+    /// The entries the footer's Permissions panel picks its sections from.
+    pub(super) fn panel_commands(&self) -> Vec<&CommandEntry> {
+        let base = self.worktrees_base();
+        let entries = self.terminals.commands.iter();
+        entries
+            .filter(|entry| {
+                let folder = &entry.declaration.folder;
+                base.as_ref()
+                    .is_some_and(|base| self.same_project(folder, base))
+            })
+            .collect()
+    }
+
     fn ask_commands(&mut self, action: CommandAction, cx: &mut Context<Self>) {
         self.terminals.command(Command::Commands(action));
         cx.notify();
@@ -584,8 +612,16 @@ impl ReviewView {
         }) {
             self.terminals.args_for = None;
         }
+        let listed = &self.terminals.commands;
+        let new_folder = entries.iter().any(|entry| {
+            let folder = &entry.declaration.folder;
+            !listed.iter().any(|e| &e.declaration.folder == folder)
+        });
         self.terminals.commands = entries;
         self.terminals.commands_heard = true;
+        if new_folder {
+            self.place_terminals(cx);
+        }
     }
 
     /// Running, else queued, else how the latest run of those `of` picks just ended.
@@ -697,7 +733,7 @@ impl ReviewView {
             .pb(zpx(6.));
         let mut empty = true;
         for (at, title) in titles.into_iter().enumerate() {
-            let all = self.terminals.commands.iter();
+            let all = self.card_commands().into_iter();
             let found: Vec<_> = all.filter(|e| self.listed_at(e) == Some(at)).collect();
             if found.is_empty() {
                 continue;
@@ -1063,7 +1099,8 @@ impl ReviewView {
     /// The footer's Permissions: the level in force, what runs and what waits for a yes.
     /// With AI agents off it stays only while something runs, so that it can be stopped.
     pub(super) fn commands_button(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let entries = &self.terminals.commands;
+        // It counts what its panel lists.
+        let entries = self.panel_commands();
         let running = entries.iter().filter(|e| e.run.is_some()).count();
         let level = self.permission_level();
         if !super::ai::enabled(AiFeature::Agents) && running == 0 {
@@ -1154,9 +1191,10 @@ impl ReviewView {
                 }
             }
         }
-        let entries = &self.terminals.commands;
+        let entries = self.panel_commands();
         let waiting: Vec<_> = entries
             .iter()
+            .copied()
             .filter(|e| matches!(level, Level::Ask | Level::Edits) && needs_approval(e))
             .collect();
         if !waiting.is_empty() {
@@ -1167,6 +1205,7 @@ impl ReviewView {
         }
         let approved: Vec<_> = entries
             .iter()
+            .copied()
             .filter(|e| {
                 matches!(level, Level::Ask | Level::Edits)
                     && e.declaration.approved
@@ -1180,7 +1219,11 @@ impl ReviewView {
             }
         }
         // What a button of the bar just started is followed and stopped here.
-        let running: Vec<_> = entries.iter().filter(|e| e.run.is_some()).collect();
+        let running: Vec<_> = entries
+            .iter()
+            .copied()
+            .filter(|e| e.run.is_some())
+            .collect();
         if !running.is_empty() {
             panel = panel.child(heading(tr("En ejecución", "Running")));
             for entry in running {
@@ -1351,6 +1394,7 @@ mod tests {
                 cpu: None,
             }),
             log: None,
+            tabs: None,
         };
         assert!(revocable(&entry(true, None)));
         // A queued run goes with the yes.
@@ -1382,6 +1426,7 @@ mod tests {
                 cpu: None,
             }),
             log: None,
+            tabs: None,
         };
         let passed = Some(Outcome::Passed(Duration::ZERO));
         assert_eq!(phase(&entry(true, None, Some(true))), Some(0));
@@ -1411,6 +1456,7 @@ mod tests {
             },
             run: None,
             log: None,
+            tabs: None,
         };
         let passed = entry(Some(Outcome::Passed(Duration::ZERO)));
         assert_eq!(Mark::of(&passed, false), Some(Mark::Unapproved));

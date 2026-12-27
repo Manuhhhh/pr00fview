@@ -506,7 +506,7 @@ impl Service {
                 {
                     return;
                 }
-                self.command_action(action, legacy, supports_args);
+                self.command_action(action, legacy, supports_args, shown);
             }
             Command::Commands(_) => {}
             // Command lines may hold what only the user should read, as `status` gives an

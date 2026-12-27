@@ -5938,3 +5938,50 @@ fn restore_chats_continues_the_announced_session_without_replaying_a_prompt() {
         });
     }
 }
+
+#[test]
+fn a_window_hears_which_of_its_tabs_declared_or_ran_each_command() {
+    let mut sandbox = Sandbox::new();
+    let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
+    let work = sandbox.work().canonicalize().unwrap();
+    open(&host, &mut seen, 2, &work);
+    let used = |s: &Seen, label: &str| {
+        let found = commands(s).iter().find(|e| e.declaration.label == label);
+        found.and_then(|e| e.tabs.clone())
+    };
+
+    agents::declare(&inside(1), &work, "test", "true", false, None).unwrap();
+    seen.until(&host, "the declarer", |s| used(s, "test") == Some(vec![1]));
+    approve(&host, &commands(&seen)[0]);
+    seen.until(&host, "the approval", |s| {
+        commands(s)[0].declaration.approved
+    });
+    assert_eq!(used(&seen, "test"), Some(vec![1]), "approving is no use");
+
+    agents::run_command(&inside(2), &work, "test").unwrap();
+    seen.until(&host, "the runner", |s| used(s, "test") == Some(vec![1, 2]));
+
+    host.send(Command::Commands(CommandAction::Add {
+        folder: work.clone(),
+        label: "docs".into(),
+        command: "true".into(),
+        kind: Kind::Build,
+    }));
+    seen.until(&host, "added on screen", |s| {
+        used(s, "docs") == Some(vec![2])
+    });
+    host.send(Command::Show(Some(1)));
+    host.send(Command::Commands(CommandAction::Run {
+        folder: work.clone(),
+        label: "docs".into(),
+    }));
+    seen.until(&host, "run on screen", |s| {
+        used(s, "docs") == Some(vec![1, 2])
+    });
+    // What `command list` answers says nothing of tabs.
+    let listed = agents::listed(&inside(1)).unwrap();
+    assert!(listed.iter().all(|e| e.tabs.is_none()));
+    for tab in [1, 2] {
+        host.send(Command::Close { tab });
+    }
+}

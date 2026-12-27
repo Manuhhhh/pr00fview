@@ -29,6 +29,9 @@ pub struct CommandEntry {
     pub run: Option<Progress>,
     /// What its last run printed.
     pub log: Option<PathBuf>,
+    /// The tabs of the listening window that declared or ran it. `None` from a terminal
+    /// service that records no use.
+    pub tabs: Option<Vec<u64>>,
 }
 
 /// What the user does with the commands. Only a window may ask this.

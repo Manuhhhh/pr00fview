@@ -109,7 +109,7 @@ fn entry_value(entry: &CommandEntry) -> Value {
     });
     json!({
         "declaration": declaration_value(&entry.declaration), "run": run,
-        "log": entry.log.as_deref().map(text),
+        "log": entry.log.as_deref().map(text), "tabs": entry.tabs,
     })
 }
 
@@ -127,6 +127,9 @@ fn read_entry(value: &Value) -> Option<CommandEntry> {
         declaration: read_declaration(&value["declaration"])?,
         run: progress(),
         log: value["log"].as_str().map(Into::into),
+        tabs: value["tabs"]
+            .as_array()
+            .map(|tabs| tabs.iter().filter_map(Value::as_u64).collect()),
     })
 }
 

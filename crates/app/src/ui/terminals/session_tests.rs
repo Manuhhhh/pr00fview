@@ -2231,6 +2231,7 @@ fn a_declared_command_takes_its_button_only_once_the_user_approved_what_is_shown
             },
             run: None,
             log: None,
+            tabs: None,
         };
         let told = |v: &mut ReviewView, entry: &CommandEntry, cx: &mut Context<ReviewView>| {
             host.answer([Update::Commands(vec![entry.clone()], Limit::default())]);
@@ -2767,6 +2768,7 @@ fn a_command_that_ends_is_marked_and_running_from_the_view_opens_no_list() {
                 cpu: None,
             }),
             log: None,
+            tabs: None,
         };
         let told = |v: &mut ReviewView, entry: &CommandEntry, cx: &mut Context<ReviewView>| {
             host.answer([Update::Commands(vec![entry.clone()], Limit::default())]);
@@ -3387,6 +3389,7 @@ fn idle_command(id: u64, label: &str, last: Option<Outcome>) -> CommandEntry {
         },
         run: None,
         log: None,
+        tabs: None,
     }
 }
 
@@ -3791,6 +3794,7 @@ fn the_common_commands_are_in_the_bar_of_files_with_no_file_open() {
             },
             run: None,
             log: None,
+            tabs: None,
         };
         // A custom command stays in the footer's list.
         host.answer([Update::Commands(vec![entry("deploy", 1)], Limit::default())]);
@@ -3862,6 +3866,7 @@ fn a_view_off_screen_is_dotted_when_it_changes_until_it_is_opened() {
             },
             run: None,
             log: None,
+            tabs: None,
         };
         let told = |v: &mut ReviewView, entry: &CommandEntry, cx: &mut Context<ReviewView>| {
             host.answer([Update::Commands(vec![entry.clone()], Limit::default())]);
@@ -4132,6 +4137,7 @@ fn blocking_script(v: &mut ReviewView, cx: &mut Context<ReviewView>) {
             cpu: None,
         }),
         log: None,
+        tabs: None,
     };
     v.terminals.commands = vec![entry(1, true), entry(2, false)];
     // This window last read them off; another one has allowed them since.
@@ -4943,6 +4949,7 @@ fn only_an_approved_declared_debugger_is_typed_into_a_terminal() {
             },
             run: None,
             log: None,
+            tabs: None,
         };
         let listed = vec![
             entry(1, "yes", Kind::Debug, true),
@@ -5501,5 +5508,87 @@ fn a_task_is_read_from_its_menu_and_from_the_history() {
         // Opened again, the search starts empty.
         v.open_task_history(project.clone(), cx);
         assert_eq!(ids(v, cx), [2, 1]);
+    });
+}
+
+/// Entries of two projects: `terminals` is the first session's, `/elsewhere` another one.
+fn listed_commands(v: &mut ReviewView, host: &FakeHost, cx: &mut Context<ReviewView>) -> [u64; 2] {
+    let (first, second) = (
+        v.terminals.sessions.all()[0].clone(),
+        &v.terminals.sessions.all()[1],
+    );
+    let second = second.clone();
+    let project = first.cwd.clone();
+    let place =
+        |worktree: &Path, project: &Path| pr00fview_core::domain::terminal_overview::Place {
+            project: project.into(),
+            worktree: worktree.into(),
+            branch: None,
+        };
+    let sibling = PathBuf::from("/sibling-worktree");
+    let other = PathBuf::from("/elsewhere");
+    let places = [
+        place(&first.cwd, &project),
+        place(&second.cwd, &project),
+        place(&sibling, &project),
+        place(&other, &other),
+    ];
+    v.assume_tasks(&places, &project, Default::default());
+    let (mine, theirs) = (first.tabs[0].id, second.tabs[0].id);
+    let used = |id, folder: &Path, approved, tabs: &[u64]| {
+        let mut entry = idle_command(id, "test", None);
+        entry.declaration.folder = folder.into();
+        entry.declaration.approved = approved;
+        entry.tabs = Some(tabs.to_vec());
+        entry
+    };
+    let entries = [
+        used(1, &first.cwd, true, &[mine]),
+        used(2, &sibling, true, &[theirs]),
+        used(3, &other, true, &[mine, theirs]),
+        used(4, &sibling, false, &[]),
+        used(5, &other, false, &[mine]),
+    ];
+    hear(v, host, &entries, cx);
+    [first.id, second.id]
+}
+
+fn ids(entries: Vec<&CommandEntry>) -> Vec<u64> {
+    entries.iter().map(|e| e.declaration.id).collect()
+}
+
+#[test]
+fn the_commands_card_lists_only_what_the_session_on_screen_used() {
+    with_view(|v, cx| {
+        let (host, _) = connected(v, cx);
+        let [first, second] = listed_commands(v, &host, cx);
+        v.terminals.selected = Some(first);
+        assert_eq!(ids(v.card_commands()), [1]);
+        v.terminals.selected = Some(second);
+        assert_eq!(ids(v.card_commands()), [2]);
+    });
+}
+
+#[test]
+fn the_permissions_panel_lists_every_command_of_the_project_and_of_no_other() {
+    with_view(|v, cx| {
+        let (host, _) = connected(v, cx);
+        let [first, _] = listed_commands(v, &host, cx);
+        v.terminals.selected = Some(first);
+        v.terminals.shown = true;
+        assert_eq!(ids(v.panel_commands()), [1, 2, 4]);
+    });
+}
+
+#[test]
+fn a_service_that_records_no_use_leaves_the_card_listing_the_whole_project() {
+    with_view(|v, cx| {
+        let (host, _) = connected(v, cx);
+        let [first, _] = listed_commands(v, &host, cx);
+        v.terminals.selected = Some(first);
+        let mut entries = v.terminals.commands.clone();
+        entries.iter_mut().for_each(|e| e.tabs = None);
+        hear(v, &host, &entries, cx);
+        assert_eq!(ids(v.card_commands()), [1, 2, 4]);
     });
 }

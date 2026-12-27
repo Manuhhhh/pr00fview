@@ -164,6 +164,7 @@ mod tests {
                 overdue: false,
             }),
             log: log.map(Into::into),
+            tabs: None,
         }
     }
 
