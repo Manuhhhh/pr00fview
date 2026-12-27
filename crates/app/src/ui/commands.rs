@@ -384,9 +384,7 @@ impl ReviewView {
             if level != Level::AllowAll {
                 self.ask_commands(CommandAction::AcceptEdits(edits), cx);
             }
-            if self.terminals.yolo != yolo {
-                self.ask_commands(CommandAction::Yolo(yolo), cx);
-            }
+            self.ask_commands(CommandAction::Yolo(yolo), cx);
         }
         cx.notify();
     }

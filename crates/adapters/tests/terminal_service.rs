@@ -4570,7 +4570,7 @@ fn yolo_is_turned_on_by_a_window_alone_and_ends_with_it() {
 }
 
 #[test]
-fn accepting_edits_is_remembered_after_a_restart_and_allowing_all_is_not() {
+fn accepting_edits_and_allowing_all_are_remembered_after_a_restart() {
     let sandbox = Sandbox::new().with_fake_acp();
     let restored = |seen: &mut Seen, host: &Host| {
         seen.until(host, "the levels", |s| {
@@ -4599,7 +4599,7 @@ fn accepting_edits_is_remembered_after_a_restart_and_allowing_all_is_not() {
     let (_, host) = sandbox.window("c");
     host.send(Command::Connect);
     let mut seen = Seen::default();
-    assert_eq!(restored(&mut seen, &host), (true, false));
+    assert_eq!(restored(&mut seen, &host), (true, true));
     host.send(Command::Show(Some(1)));
     agent(
         &host,
@@ -4611,6 +4611,11 @@ fn accepting_edits_is_remembered_after_a_restart_and_allowing_all_is_not() {
             resume: None,
         },
     );
+    seen.reaches(&host, "everything allowed", |c| {
+        c.options.mode.as_deref() == Some("yolo")
+    });
+    // What was chosen under it is still chosen.
+    host.send(Command::Commands(CommandAction::Yolo(false)));
     seen.reaches(&host, "edits accepted", |c| {
         c.options.mode.as_deref() == Some("acceptEdits")
     });

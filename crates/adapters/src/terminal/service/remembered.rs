@@ -1,6 +1,5 @@
-//! What the user last chose for the integrated chat, kept across chats and restarts.
-//! Allowing everything is never kept: it ends with the last window. A choice that cannot
-//! be stored or read is simply not remembered.
+//! What the user last chose for permissions and the integrated chat, kept across chats and
+//! restarts. A choice that cannot be stored or read is simply not remembered.
 
 use super::Name;
 use crate::{
@@ -13,6 +12,7 @@ use std::{fs, io, path::PathBuf};
 
 const EDITS: &str = "chat-edits";
 const PLANNING: &str = "chat-planning";
+const YOLO: &str = "allow-all";
 
 fn model(agent: Agent) -> String {
     format!("chat-model-{}", agent.command())
@@ -40,6 +40,14 @@ pub(super) fn edits() -> bool {
 
 pub(super) fn choose_edits(chosen: bool) {
     switch(EDITS, chosen);
+}
+
+pub(super) fn yolo() -> bool {
+    on(YOLO)
+}
+
+pub(super) fn choose_yolo(chosen: bool) {
+    switch(YOLO, chosen);
 }
 
 pub(super) fn planning() -> bool {
