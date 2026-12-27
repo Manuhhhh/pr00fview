@@ -4068,3 +4068,139 @@ fn yolo_is_turned_on_by_a_window_alone_and_ends_with_it() {
         )
     });
 }
+
+#[test]
+fn accepting_edits_is_remembered_after_a_restart_and_allowing_all_is_not() {
+    let sandbox = Sandbox::new().with_fake_acp();
+    let restored = |seen: &mut Seen, host: &Host| {
+        seen.until(host, "the levels", |s| {
+            s.updates
+                .iter()
+                .any(|u| matches!(u, Update::AcceptEdits(_)))
+        });
+        (
+            seen.updates
+                .iter()
+                .any(|u| matches!(u, Update::AcceptEdits(true))),
+            seen.updates.iter().any(|u| matches!(u, Update::Yolo(true))),
+        )
+    };
+    {
+        let (host, mut seen) = started(&sandbox);
+        host.send(Command::Commands(CommandAction::AcceptEdits(true)));
+        host.send(Command::Commands(CommandAction::Yolo(true)));
+        seen.until(&host, "allow all", |s| {
+            s.updates.iter().any(|u| matches!(u, Update::Yolo(true)))
+        });
+        host.send(Command::Close { tab: 1 });
+    }
+    until("the service to leave", || sandbox.services().is_empty());
+
+    let (_, host) = sandbox.window("c");
+    host.send(Command::Connect);
+    let mut seen = Seen::default();
+    assert_eq!(restored(&mut seen, &host), (true, false));
+    host.send(Command::Show(Some(1)));
+    agent(
+        &host,
+        AgentCommand::StartProfile {
+            tab: 1,
+            cwd: sandbox.work(),
+            agent: Agent::ClaudeCode,
+            first: None,
+        },
+    );
+    seen.reaches(&host, "edits accepted", |c| {
+        c.options.mode.as_deref() == Some("acceptEdits")
+    });
+}
+
+#[test]
+fn a_new_chat_starts_with_the_model_effort_and_planning_chosen_before() {
+    let sandbox = Sandbox::new().with_fake_acp();
+    let start = |host: &Host, tab, profile, first: Option<&str>| {
+        host.send(Command::Show(Some(tab)));
+        agent(
+            host,
+            AgentCommand::StartProfile {
+                tab,
+                cwd: sandbox.work(),
+                agent: profile,
+                first: first.map(str::to_owned),
+            },
+        );
+    };
+    let planning = |seen: &Seen, tab| {
+        seen.updates
+            .iter()
+            .rev()
+            .find_map(|u| match u {
+                Update::Planning(tabs) => Some(tabs.contains(&tab)),
+                _ => None,
+            })
+            .unwrap_or(false)
+    };
+    {
+        let (_, host) = sandbox.window("c");
+        let mut seen = Seen::default();
+        start(&host, 1, Agent::ClaudeCode, None);
+        seen.reaches(&host, "ready", |c| c.phase == Phase::Ready);
+        agent(
+            &host,
+            AgentCommand::Tune {
+                tab: 1,
+                model: Some("haiku".into()),
+                effort: Some("low".into()),
+            },
+        );
+        host.send(Command::Planning { tab: 1, on: true });
+        seen.until(&host, "both chosen", |s| {
+            planning(s, 1)
+                && s.conversation(1)
+                    .is_some_and(|c| c.options.model.is_some() && c.options.effort.is_some())
+        });
+        host.send(Command::Close { tab: 1 });
+    }
+    until("the service to leave", || sandbox.services().is_empty());
+
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    let launches = || {
+        let log = sandbox.acp_log();
+        let argv = log.iter().filter(|line| line["argv"].is_array());
+        argv.map(|line| (line["program"].clone(), line["argv"].to_string()))
+            .collect::<Vec<_>>()
+    };
+    start(&host, 2, Agent::ClaudeCode, Some("hello"));
+    seen.until(&host, "the first turn", |s| {
+        planning(s, 2)
+            && s.conversation(2).is_some_and(|c| {
+                c.phase == Phase::Ready
+                    && c.options.model.as_deref() == Some("haiku")
+                    && c.options.effort.as_deref() == Some("low")
+                    && !said(c).is_empty()
+            })
+    });
+    let (_, argv) = launches().pop().unwrap();
+    assert!(argv.contains(r#""--model","haiku""#), "{argv}");
+    assert!(argv.contains(r#""--effort","low""#), "{argv}");
+    let reply = said(seen.conversation(2).unwrap()).join("\n");
+    assert!(reply.contains("For each user goal until"), "{reply}");
+
+    // Each agent has its own model and effort.
+    start(&host, 3, Agent::Codex, None);
+    seen.until(&host, "codex", |s| {
+        s.conversation(3).is_some_and(|c| c.phase == Phase::Ready)
+    });
+    assert_eq!(seen.conversation(3).unwrap().options.model, None);
+
+    // Off is remembered too.
+    host.send(Command::Show(Some(3)));
+    host.send(Command::Planning { tab: 3, on: false });
+    seen.until(&host, "planning off", |s| !planning(s, 3));
+    start(&host, 4, Agent::ClaudeCode, None);
+    seen.until(&host, "another chat", |s| {
+        s.conversation(4).is_some_and(|c| c.phase == Phase::Ready)
+    });
+    assert!(!planning(&seen, 4));
+}

@@ -307,13 +307,15 @@ impl ReviewView {
                 if self.terminals.link != pr00fview_core::ports::terminal::Link::Connected {
                     self.terminals.command(Command::Connect);
                 }
-                // Edits first, so agents go from yolo straight to what was chosen.
-                if self.terminals.edits != edits {
-                    self.ask_commands(CommandAction::AcceptEdits(edits), cx);
-                }
-                if self.terminals.yolo != yolo {
-                    self.ask_commands(CommandAction::Yolo(yolo), cx);
-                }
+            }
+            // Said even when nothing seems to change: the service remembers it, and this
+            // window may not know yet what was stored. Edits first, so agents go from yolo
+            // straight to what was chosen.
+            if level != Level::AllowAll {
+                self.ask_commands(CommandAction::AcceptEdits(edits), cx);
+            }
+            if self.terminals.yolo != yolo {
+                self.ask_commands(CommandAction::Yolo(yolo), cx);
             }
         }
         cx.notify();

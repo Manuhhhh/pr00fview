@@ -392,6 +392,15 @@ impl Claude {
                     out.push(Action::Tell(Happened::ModeEnded));
                     return Ok(());
                 }
+                // What it applies; a CLI that cannot say leaves it untold.
+                if response["request_id"] == "settings" {
+                    if response["subtype"] == "success" {
+                        let applied = &response["response"]["applied"]["effort"];
+                        let effort = applied.as_str().map(String::from);
+                        out.push(Action::Tell(Happened::Effort(effort)));
+                    }
+                    return Ok(());
+                }
                 let aside = ["model", "effort", "background"];
                 if response["subtype"] != "success"
                     && aside.iter().any(|id| response["request_id"] == *id)
@@ -415,6 +424,10 @@ impl Claude {
                         .as_str()
                         .unwrap_or("Claude control request failed")
                         .into());
+                }
+                let tuned = ["model", "effort"];
+                if tuned.iter().any(|id| response["request_id"] == *id) {
+                    out.push(control("settings", "get_settings"));
                 }
                 if response["request_id"] == "init" && !self.active {
                     let answer = &response["response"];
@@ -538,7 +551,10 @@ impl Protocol for Claude {
     fn handle(&mut self, input: Input) -> Result<Vec<Action>, String> {
         let mut out = vec![];
         match input {
-            Input::Start(_) => out.push(control("init", "initialize")),
+            Input::Start(_) => {
+                out.push(control("init", "initialize"));
+                out.push(control("settings", "get_settings"));
+            }
             Input::Prompt(text) => {
                 self.active = true;
                 self.prompted = true;
@@ -637,6 +653,31 @@ mod tests {
     fn ask() -> Input {
         Input::Frame(json!({"type":"control_request","request_id":"r",
             "request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"pwd"}}}))
+    }
+
+    #[test]
+    fn the_effort_claude_applies_is_asked_for_and_told() {
+        let mut session = Claude::default();
+        let start = session.handle(Input::Start("/tmp".into())).unwrap();
+        assert_eq!(sent(&start[1])["request"]["subtype"], "get_settings");
+        let mut answered = |id: &str, subtype: &str, body: Value| {
+            let frame = json!({"type":"control_response",
+                "response":{"request_id":id, "subtype":subtype, "response":body}});
+            session.handle(Input::Frame(frame)).unwrap()
+        };
+        let told = answered(
+            "settings",
+            "success",
+            json!({"applied":{"effort":"medium"}}),
+        );
+        assert!(matches!(told.as_slice(),
+            [Action::Tell(Happened::Effort(Some(level)))] if level == "medium"));
+        // A change is asked about once it is made; an older CLI that cannot say is let be.
+        for id in ["model", "effort"] {
+            let again = answered(id, "success", json!({}));
+            assert_eq!(sent(&again[0])["request"]["subtype"], "get_settings");
+        }
+        assert!(answered("settings", "error", json!({})).is_empty());
     }
 
     #[test]

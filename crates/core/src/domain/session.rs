@@ -197,6 +197,8 @@ pub enum Happened {
         commands: Vec<Slash>,
         models: Vec<Model>,
     },
+    /// The effort the agent says it applies, chosen or its own.
+    Effort(Option<String>),
     /// The agent left the permission mode it was started in, as when a plan is accepted.
     ModeEnded,
     /// What the user had sent, in a conversation that is continued.
@@ -233,6 +235,8 @@ pub struct Conversation {
     pub commands: Vec<Slash>,
     pub models: Vec<Model>,
     pub usage: Option<Usage>,
+    /// The effort in use as the agent says it; none until it does.
+    pub effort: Option<String>,
     pub options: Options,
     /// Prompts written while it could not take them, oldest first.
     pub queued: Vec<String>,
@@ -291,6 +295,11 @@ impl Entry {
 }
 
 impl Conversation {
+    /// The effort in use: what the agent says it applies, or else what was chosen for it.
+    pub fn effort_in_use(&self) -> Option<&str> {
+        self.effort.as_deref().or(self.options.effort.as_deref())
+    }
+
     /// Takes the user's prompt; false when none can be sent now.
     pub fn prompt(&mut self, text: &str) -> bool {
         if self.phase != Phase::Ready || text.trim().is_empty() {
@@ -457,6 +466,7 @@ impl Conversation {
             return;
         }
         match happened {
+            Happened::Effort(effort) => self.effort = effort.map(|effort| label(&effort)),
             Happened::Catalog {
                 mut commands,
                 mut models,

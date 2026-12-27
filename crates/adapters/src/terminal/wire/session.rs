@@ -231,6 +231,7 @@ pub(super) fn encode_conversation(tab: u64, conversation: &Conversation) -> Valu
         "compacting": conversation.compacting,
         "usage": conversation.usage.map(|u| json!([u.context, u.window, u.cost, u.five_hour, u.weekly, u.five_hour_resets, u.weekly_resets])),
         "subagents": conversation.subagents.iter().map(|s| json!([s.id, s.title, s.doing, s.since, s.command])).collect::<Vec<_>>(),
+        "effort": conversation.effort,
         "options": encode_options(&conversation.options),
         "queued": conversation.queued,
         "reclaimed": conversation.reclaimed,
@@ -320,6 +321,7 @@ pub(super) fn decode_conversation(value: &Value) -> Option<Conversation> {
         reclaims: value["reclaims"].as_u64().unwrap_or(0),
         // Only the service adds to a turn.
         stopping: false,
+        effort: value["effort"].as_str().map(String::from),
         compacting: value["compacting"] == true,
         subagents: read_list(&value["subagents"], |s| {
             Some(Subagent {
@@ -401,6 +403,7 @@ mod tests {
             assert_eq!(decode_action(&sent), Some(action));
         }
         let conversation = Conversation {
+            effort: Some("low".into()),
             queued: vec!["next".into()],
             reclaimed: vec!["back".into()],
             reclaims: 2,

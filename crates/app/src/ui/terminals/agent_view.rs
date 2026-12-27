@@ -426,6 +426,28 @@ fn file_card(
         .child(format!("{name} {action}").trim().to_owned())
 }
 
+/// A message that was sent, as what the user wrote and the lines Pr00fview said in it.
+fn notices(message: &str) -> (String, Vec<&str>) {
+    let ours = |line: &str| line.trim_start().starts_with(SYSTEM);
+    let (said, rest): (Vec<&str>, Vec<&str>) = message.lines().partition(|line| ours(line));
+    if said.is_empty() {
+        return (message.to_owned(), said);
+    }
+    let mut written = rest.join("\n");
+    while written.contains("\n\n\n") {
+        written = written.replace("\n\n\n", "\n\n");
+    }
+    let said = said.into_iter().map(str::trim).collect();
+    (written.trim_matches('\n').to_owned(), said)
+}
+
+/// What the lines Pr00fview writes to an agent start with.
+const SYSTEM: &str = "[Pr00fview]";
+
+fn system_label() -> &'static str {
+    tr("Pr00fview · aviso del sistema", "Pr00fview · system notice")
+}
+
 /// Entries shown together: a run of tools takes one line.
 fn groups(entries: &[Entry]) -> impl Iterator<Item = &[Entry]> {
     entries.chunk_by(|a, b| matches!(a, Entry::Tool { .. }) && matches!(b, Entry::Tool { .. }))
@@ -1091,7 +1113,7 @@ impl ReviewView {
                 efforts
                     .iter()
                     .map(|effort| {
-                        let on = c.options.effort.as_ref() == Some(effort);
+                        let on = c.effort_in_use() == Some(effort);
                         let act = options(&|o| o.effort = Some(effort.clone()));
                         choosable(marked(on, effort), "", act)
                     })
@@ -1140,9 +1162,24 @@ impl ReviewView {
         let draft = input.read(cx).text().to_owned();
         let menu = (self.chat_opened(tab, &draft) != Some(menu)).then_some(menu);
         let talks = &mut self.terminals.talks;
-        talks.menu = menu.map(|menu| Opened { tab, draft, menu });
+        talks.menu = menu.map(|menu| Opened {
+            tab,
+            draft: draft.clone(),
+            menu,
+        });
         talks.chosen = Default::default();
         talks.search.clear();
+        // The slider opens with its knob on the level in use.
+        if menu == Some(Menu::Effort) {
+            let level = self.chat_talk().and_then(|(_, c, _)| {
+                let rows = self.chat_rows(cx);
+                let level = c.effort_in_use()?.to_owned();
+                rows.iter().position(
+                    |row| matches!(&row.act, Act::Options(o) if o.effort.as_ref() == Some(&level)),
+                )
+            });
+            self.terminals.talks.chosen = (level.unwrap_or(0), draft);
+        }
         cx.notify();
         let folder = self.terminals.current_tab().and_then(|tab| {
             let mut all = self.terminals.sessions.all().iter();
@@ -1611,7 +1648,13 @@ impl ReviewView {
     fn said(&self, at: usize, place: usize, group: &[Entry], cx: &mut Context<Self>) -> AnyElement {
         match &group[0] {
             Entry::Prompt(text) => {
-                let (body, files) = prompt::split(text);
+                let (written, system) = notices(text);
+                let system: Vec<_> = system
+                    .iter()
+                    .enumerate()
+                    .map(|(n, line)| self.system_notice(at, place * 100 + n, line, cx))
+                    .collect();
+                let (body, files) = prompt::split(&written);
                 let body = (!body.is_empty()).then(|| {
                     div()
                         .min_w_0()
@@ -1633,14 +1676,22 @@ impl ReviewView {
                     .iter()
                     .enumerate()
                     .map(|(file, one)| file_card(("agent-sent-file", place * 100 + file), one, ""));
+                let sent = (body.is_some() || !files.is_empty()).then(|| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_end()
+                        .gap(zpx(6.))
+                        .children(body)
+                        .child(row().gap(zpx(6.)).flex_wrap().justify_end().children(cards))
+                });
                 div()
                     .flex()
                     .flex_col()
-                    .items_end()
                     .gap(zpx(6.))
                     .py(zpx(8.))
-                    .children(body)
-                    .child(row().gap(zpx(6.)).flex_wrap().justify_end().children(cards))
+                    .children(sent)
+                    .children(system)
                     .into_any_element()
             }
             Entry::Message { text, .. } => div()
@@ -1722,6 +1773,49 @@ impl ReviewView {
         }
     }
 
+    /// A line Pr00fview wrote to the agent: folded, and nothing like what the user says.
+    fn system_notice(
+        &self,
+        at: usize,
+        number: usize,
+        line: &str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let key = format!("notice:{number}");
+        let open = self.terminals.talks.open.contains(&key);
+        let text = line.strip_prefix(SYSTEM).unwrap_or(line).trim().to_owned();
+        let mark = if open { Icon::Down } else { Icon::Next };
+        let header = row()
+            .min_w_0()
+            .gap(zpx(6.))
+            .child(icon(mark, ink::muted()))
+            .child(div().flex_none().child(system_label()))
+            .when(!open, |el| {
+                el.child(div().flex_1().min_w_0().truncate().child(text.clone()))
+            });
+        div()
+            .id(("agent-system-notice", number))
+            .min_w_0()
+            .px(zpx(10.))
+            .py(zpx(4.))
+            .border_l_2()
+            .border_color(rgb(ink::blue()))
+            .text_size(zpx(12.))
+            .text_color(rgb(ink::muted()))
+            .cursor_pointer()
+            .hover(|s| s.text_color(rgb(ink::white())))
+            .child(header)
+            .when(open, |el| el.child(div().pt(zpx(4.)).child(text)))
+            .on_click(cx.listener(move |v, _, _, cx| {
+                let open = &mut v.terminals.talks.open;
+                if !open.remove(&key) {
+                    open.insert(key.clone());
+                }
+                v.terminals.talks.scroll.scroll_to_item(at);
+                cx.notify();
+            }))
+    }
+
     /// The prompts not sent yet, shown apart from what was.
     fn queue(&self, tab: u64, cx: &mut Context<Self>) -> Option<Div> {
         let c = self.chat_talk().map(|talk| talk.1)?;
@@ -1765,7 +1859,8 @@ impl ReviewView {
                 })),
             );
         let rows = c.queued.iter().enumerate().map(|(at, text)| {
-            let (body, files) = prompt::split(text);
+            let (written, system) = notices(text);
+            let (body, files) = prompt::split(&written);
             let files = files.len();
             row()
                 .justify_end()
@@ -1782,6 +1877,9 @@ impl ReviewView {
                         .border_color(rgb(ink::border()))
                         .text_color(rgb(ink::muted()))
                         .child(div().line_clamp(3).child(body.to_owned()))
+                        .when(!system.is_empty(), |el| {
+                            el.child(note(system_label(), ink::muted()))
+                        })
                         .when(files > 0, |el| {
                             el.child(note(
                                 localize!("Adjuntos: {files}", "Attachments: {files}"),
@@ -1891,13 +1989,17 @@ impl ReviewView {
         let buttons = conversation.filter(|_| claude).map(|c| {
             let model = c.options.model.as_deref().unwrap_or("default");
             let model = c.models.iter().find(|m| m.id == model);
+            // Named by the level alone. A CLI that cannot say its own still offers them.
+            let takes = model
+                .or(c.models.first())
+                .is_some_and(|m| !m.efforts.is_empty());
+            let level = c.effort_in_use().or(takes.then_some("default"));
             let model = model.map_or(tr("Modelo", "Model").into(), |m| m.name.clone());
-            let effort = c.options.effort.clone();
-            let effort = effort.unwrap_or_else(|| "Effort".into());
-            [
-                self.chat_chooser("agent-model", format!("{model} ▾"), Menu::Model, cx),
-                self.chat_chooser("agent-effort", format!("{effort} ▾"), Menu::Effort, cx),
-            ]
+            let effort = level.map(|effort| {
+                self.chat_chooser("agent-effort", format!("{effort} ▾"), Menu::Effort, cx)
+            });
+            let model = self.chat_chooser("agent-model", format!("{model} ▾"), Menu::Model, cx);
+            [Some(model), effort].into_iter().flatten()
         });
         div()
             .flex()
@@ -2143,6 +2245,26 @@ fn extension(format: ImageFormat) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pr00fview_messages_are_told_apart_from_what_the_user_wrote() {
+        let report = "[Pr00fview] The worker in /w reported.";
+        let plan = "[Pr00fview] Parallel planning is off.";
+        assert_eq!(super::notices(report), (String::new(), vec![report]));
+        assert_eq!(
+            super::notices(&format!("fix it\n\n{plan}")),
+            ("fix it".into(), vec![plan])
+        );
+        // A report queued before what the user wrote, and their files.
+        let message = format!("{report}\n\nlook\n\nAttached files:\n- /a\n\n{plan}");
+        assert_eq!(
+            super::notices(&message),
+            ("look\n\nAttached files:\n- /a".into(), vec![report, plan])
+        );
+        // Only a line that starts with the name is one.
+        let typed = "why [Pr00fview] says that?\n\n\n  indented";
+        assert_eq!(super::notices(typed), (typed.into(), vec![]));
+    }
+
     #[test]
     fn elapsed_time_reads_in_seconds_and_then_minutes() {
         assert_eq!(super::elapsed(12), "12s");

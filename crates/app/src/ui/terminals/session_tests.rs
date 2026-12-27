@@ -3033,6 +3033,65 @@ fn the_commands_of_claude_start_over_continue_and_change_the_model() {
 }
 
 #[test]
+fn the_effort_list_starts_on_the_level_in_use() {
+    use pr00fview_core::domain::session::{Model, Slash};
+    gpui_platform::headless().run(move |cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let open = cx.open_window(Default::default(), move |_, cx| {
+            cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx))
+        });
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("window");
+            window
+                .update(cx, |v, w, cx| {
+                    let (host, _) = connected(v, cx);
+                    v.open_tab_with(Some(Starter::Integrated(Agent::ClaudeCode)), w, cx);
+                    let tab = v.terminals.current_tab().unwrap().id;
+                    let conversation = Conversation {
+                        phase: Phase::Ready,
+                        commands: Vec::<Slash>::new(),
+                        models: vec![Model {
+                            id: "default".into(),
+                            name: "Default".into(),
+                            efforts: vec!["low".into(), "medium".into(), "high".into()],
+                        }],
+                        // Nothing chosen: the agent says what it applies.
+                        effort: Some("medium".into()),
+                        ..Conversation::default()
+                    };
+                    host.answer([
+                        Update::State(tab, TabState::Live),
+                        Update::Conversation(tab, Arc::new(conversation)),
+                    ]);
+                    v.poll_terminals(cx);
+                    let input = v.terminals.talks.prompts[&tab].clone();
+                    input.update(cx, |input, cx| input.type_text("/effort", cx));
+                    v.send_prompt(cx);
+                    assert!(v.menu_key("right", cx));
+                    assert!(v.menu_key("enter", cx));
+                    let tuned: Vec<_> = host
+                        .asked()
+                        .into_iter()
+                        .filter_map(|c| match c {
+                            Command::Agent(AgentCommand::Tune { effort, .. }) => effort,
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(tuned, ["high"]);
+                })
+                .unwrap();
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}
+
+#[test]
 fn the_sessions_of_the_open_project_are_listed_first() {
     use pr00fview_core::domain::task_list::TaskList;
     with_view(|v, cx| {
