@@ -5,13 +5,13 @@
 //! report <text> | wait |
 //! status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>]
 //! [--branch <branch>] | task list [--pending | --all | --batch <name>] | task done <number> |
-//! command set <label> <command> [--overrides] [--allow-args] [--kind <category>] | command run <label> [--wait [--verbose]] [-- <args...>] | command stop <number> |
+//! command set <label> <command> [--overrides] [--allow-args] [--kind <category>] | command run <label> [--wait [--verbose]] [-- <args...>] | command once <shell-line> [--wait [--verbose]] | command stop <number> |
 //! command list [--all] | worktree list | worktree remove <branch or folder>]`.
 use std::path::PathBuf;
 
 use pr00fview_core::{application::workspace::Target, domain::commands::Kind};
 
-pub const USAGE: &str = "usage: pr00fview [--welcome] [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> [--task <number>] | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task list [--pending | --all | --batch <name>] | task done <number> | command set <label> <command> [--overrides] [--allow-args] [--kind build|run|lint|check|test|debug] | command run <label> [--wait [--verbose]] [-- <args...>] | command stop <number> | command list [--all] | worktree list | worktree remove <branch or folder>]";
+pub const USAGE: &str = "usage: pr00fview [--welcome] [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> [--task <number>] | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task list [--pending | --all | --batch <name>] | task done <number> | command set <label> <command> [--overrides] [--allow-args] [--kind build|run|lint|check|test|debug] | command run <label> [--wait [--verbose]] [-- <args...>] | command once <shell-line> [--wait [--verbose]] | command stop <number> | command list [--all] | worktree list | worktree remove <branch or folder>]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -84,6 +84,11 @@ pub enum CommandMode {
         wait: bool,
         verbose: bool,
         args: Vec<String>,
+    },
+    Once {
+        line: String,
+        wait: bool,
+        verbose: bool,
     },
     Stop(u64),
     List {
@@ -229,7 +234,7 @@ fn command_mode(args: &[String]) -> Option<CommandMode> {
                 kind,
             })
         }
-        [run, label, flags @ ..] if run == "run" && said(label) => {
+        [run, label, flags @ ..] if matches!(run.as_str(), "run" | "once") && said(label) => {
             let (wait, rest) = match flags {
                 [flag, rest @ ..] if flag == "--wait" => (true, rest),
                 _ => (false, flags),
@@ -238,6 +243,13 @@ fn command_mode(args: &[String]) -> Option<CommandMode> {
                 [flag, rest @ ..] if wait && flag == "--verbose" => (true, rest),
                 _ => (false, rest),
             };
+            if run == "once" {
+                return rest.is_empty().then(|| CommandMode::Once {
+                    line: label.clone(),
+                    wait,
+                    verbose,
+                });
+            }
             let args = match rest {
                 [] => Vec::new(),
                 [separator, args @ ..] if separator == "--" => args.to_vec(),
@@ -492,6 +504,28 @@ mod tests {
             &["--agents", "worktree", "remove", "a", "--force"],
         ] {
             assert_eq!(parsed(wrong), None, "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn command_once_accepts_one_line_and_only_wait_flags() {
+        let once = |flags: &[&str]| {
+            let mut items = vec!["--agents", "command", "once", "echo a && echo b"];
+            items.extend_from_slice(flags);
+            parse(argv(&items))
+        };
+        for flags in [&[][..], &["--wait"], &["--wait", "--verbose"]] {
+            assert_eq!(
+                once(flags),
+                Some(Mode::Command(CommandMode::Once {
+                    line: "echo a && echo b".into(),
+                    wait: !flags.is_empty(),
+                    verbose: flags.len() == 2,
+                }))
+            );
+        }
+        for flags in [&["--verbose"][..], &["--", "args"], &["--wait", "--wait"]] {
+            assert!(once(flags).is_none());
         }
     }
 

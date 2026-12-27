@@ -91,6 +91,11 @@ pub(super) enum Question {
 
 /// What a program asks about the declared commands.
 pub(super) enum Ask {
+    Once {
+        folder: PathBuf,
+        command: String,
+    },
+    OnceStatus(u64),
     Declare {
         folder: PathBuf,
         label: String,
@@ -121,6 +126,11 @@ fn decode_ask(value: &Value, supports_args: bool) -> Option<Ask> {
             overrides: value["overrides"].as_bool()?,
             kind: read_kind(&value["kind"], value["label"].as_str()?),
         },
+        "once" if value.get("args").is_none() => Ask::Once {
+            folder: folder()?,
+            command: value["command"].as_str()?.into(),
+        },
+        "once_status" => Ask::OnceStatus(value["id"].as_u64()?),
         "run_args" if supports_args => Ask::Run {
             supports_args,
             args: wire::commands::read_args(value)?,

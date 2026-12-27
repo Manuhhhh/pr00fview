@@ -162,6 +162,13 @@ pub(super) fn decode_limit(value: &Value) -> Limit {
 
 pub(super) fn encode_action(action: &CommandAction) -> Option<Value> {
     Some(match action {
+        CommandAction::ApproveOnce {
+            id,
+            folder,
+            command,
+        } => json!({
+            "do": "queue", "what": "approve_once", "id": id, "folder": folder.to_str()?, "command": command,
+        }),
         CommandAction::ApproveWithArgs {
             folder,
             label,
@@ -221,6 +228,11 @@ pub(super) fn decode_action(value: &Value) -> Option<CommandAction> {
     let folder = || Some(value["folder"].as_str()?.into());
     let label = || Some(value["label"].as_str()?.into());
     Some(match value["what"].as_str()? {
+        "approve_once" => CommandAction::ApproveOnce {
+            id: value["id"].as_u64()?,
+            folder: folder()?,
+            command: value["command"].as_str()?.into(),
+        },
         "approve_args" => CommandAction::ApproveWithArgs {
             folder: folder()?,
             label: label()?,

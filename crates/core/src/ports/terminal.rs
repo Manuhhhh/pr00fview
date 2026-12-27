@@ -34,6 +34,12 @@ pub struct CommandEntry {
 /// What the user does with the commands. Only a window may ask this.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommandAction {
+    /// Authorize just this pending request, without a reusable grant.
+    ApproveOnce {
+        id: u64,
+        folder: PathBuf,
+        command: String,
+    },
     /// Yes to exactly what was shown; nothing when it changed since.
     Approve {
         folder: PathBuf,

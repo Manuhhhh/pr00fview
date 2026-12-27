@@ -5763,3 +5763,50 @@ fn a_claude_rewind_outlives_the_service_until_the_next_prompt() {
     let argv = log.iter().rfind(|l| l["argv"].is_array()).unwrap()["argv"].to_string();
     assert!(argv.contains(r#""--resume-session-at","u-old""#), "{argv}");
 }
+
+#[test]
+fn command_once_is_visible_to_the_window_but_never_listed_or_reusable() {
+    let mut sandbox = Sandbox::new();
+    let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
+    let me = inside(1);
+    let work = sandbox.work().canonicalize().unwrap().join("sub");
+    fs::create_dir(&work).unwrap();
+    let line = "pwd; exit 7";
+    let id = agents::command_once(&me, &work, line).unwrap();
+    seen.until(&host, "pending one-off", |s| {
+        commands(s).iter().any(|e| e.declaration.id == id)
+    });
+    let pending = &commands(&seen)[0];
+    assert!(!pending.declaration.approved);
+    assert!(!pending.run.unwrap().running);
+    assert_eq!(pending.declaration.folder, work);
+    assert_eq!(pending.declaration.command, line);
+    assert!(agents::listed(&me).unwrap().is_empty());
+    host.send(Command::Commands(CommandAction::ApproveOnce {
+        id,
+        folder: work.clone(),
+        command: line.into(),
+    }));
+    seen.until(&host, "one-off gone", |s| commands(s).is_empty());
+    let done = &agents::once_status(&me, id).unwrap()[0];
+    assert!(matches!(
+        done.declaration.last,
+        Some(Outcome::Failed(Some(7), _))
+    ));
+    assert_eq!(
+        fs::read_to_string(done.log.as_ref().unwrap())
+            .unwrap()
+            .trim(),
+        work.to_str().unwrap()
+    );
+    assert!(agents::listed(&me).unwrap().is_empty());
+    let next = agents::command_once(&me, &work, line).unwrap();
+    assert_ne!(next, id);
+    assert!(
+        !agents::once_status(&me, next).unwrap()[0]
+            .declaration
+            .approved
+    );
+    agents::stop_command(&me, next).unwrap();
+    assert!(agents::once_status(&me, next).unwrap().is_empty());
+}

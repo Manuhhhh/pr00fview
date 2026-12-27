@@ -158,6 +158,15 @@ pub struct Declaration {
     pub last: Option<Outcome>,
 }
 
+// Reserve a separate number space so a saved command never shares a log or stop ID.
+const ONCE: u64 = 1 << 63;
+
+impl Declaration {
+    pub fn is_once(&self) -> bool {
+        self.id >= ONCE
+    }
+}
+
 /// Grants kept at once; the oldest go first.
 const MAX_GRANTS: usize = 256;
 
@@ -272,6 +281,10 @@ impl Limit {
 #[derive(Debug, Default)]
 pub struct Queue {
     declarations: Vec<Declaration>,
+    one_offs: Vec<Declaration>,
+    next_once: u64,
+    // A fast exit can precede the waiter's first poll. Keep only recent results.
+    completed: std::collections::VecDeque<Declaration>,
     /// In the order they were asked for.
     runs: Vec<Run>,
     /// One per place and label, the oldest first.
@@ -288,7 +301,8 @@ impl Queue {
     pub fn stored(declarations: Vec<Declaration>) -> Self {
         let mut queue = Self::default();
         for mut declared in declarations {
-            if queue.declarations.len() == MAX_DECLARATIONS
+            if declared.is_once()
+                || queue.declarations.len() == MAX_DECLARATIONS
                 || (declared.allow_args && !accepts_args(&declared.command))
                 || (!declared.allow_args && !declared.args.is_empty())
                 || !valid_args(&declared.args)
@@ -439,11 +453,18 @@ impl Queue {
 
     /// Turning it off drops the queued runs it alone allowed; running ones go on.
     pub fn set_yolo(&mut self, on: bool) {
+        if self.yolo && !on {
+            self.one_offs
+                .retain(|d| d.approved || self.runs.iter().any(|r| r.id == d.id && r.running));
+        }
         self.yolo = on;
         if !on {
             let declarations = &self.declarations;
-            self.runs
-                .retain(|r| r.running || declarations.iter().any(|d| d.id == r.id && d.approved));
+            self.runs.retain(|r| {
+                r.running
+                    || r.id >= ONCE && self.one_offs.iter().any(|d| d.id == r.id)
+                    || declarations.iter().any(|d| d.id == r.id && d.approved)
+            });
         }
     }
 
@@ -452,7 +473,10 @@ impl Queue {
     }
 
     pub fn declaration(&self, id: u64) -> Option<&Declaration> {
-        self.declarations.iter().find(|d| d.id == id)
+        self.declarations
+            .iter()
+            .chain(&self.one_offs)
+            .find(|d| d.id == id)
     }
 
     pub fn run(&self, id: u64) -> Option<&Run> {
@@ -574,6 +598,9 @@ impl Queue {
             return Err(Rejected::Full);
         }
         let id = self.declarations.iter().map(|d| d.id).max().unwrap_or(0) + 1;
+        if id >= ONCE {
+            return Err(Rejected::Full);
+        }
         self.declarations.push(Declaration {
             id,
             folder: folder.into(),
@@ -621,6 +648,71 @@ impl Queue {
             && declared.allow_args == allow_args;
         declared.approved |= same;
         same
+    }
+
+    /// Seed IDs at service startup so a restart does not immediately reuse logs.
+    pub fn with_once_seed(mut self, seed: u64) -> Self {
+        self.next_once = self.next_once.max(seed & (ONCE - 1));
+        self
+    }
+
+    pub fn one_offs(&self) -> &[Declaration] {
+        &self.one_offs
+    }
+
+    pub fn completed_once(&self, id: u64) -> Option<&Declaration> {
+        self.completed.iter().find(|d| d.id == id)
+    }
+
+    /// Enter the ordinary queue, without acquiring a name or a repository grant.
+    pub fn request_once(
+        &mut self,
+        folder: &Path,
+        command: &str,
+        by: Asker,
+    ) -> Result<u64, Rejected> {
+        if !showable(folder, "once", command) {
+            return Err(Rejected::Invalid);
+        }
+        if self.one_offs.len() >= MAX_DECLARATIONS {
+            return Err(Rejected::Full);
+        }
+        let id = ONCE.checked_add(self.next_once).ok_or(Rejected::Full)?;
+        self.next_once += 1;
+        self.one_offs.push(Declaration {
+            id,
+            folder: folder.into(),
+            label: format!("once {id}"),
+            command: command.into(),
+            allow_args: false,
+            args: Vec::new(),
+            overrides: false,
+            kind: Kind::Custom,
+            approved: false,
+            longest: None,
+            last: None,
+        });
+        self.runs.push(Run {
+            id,
+            by: Some(by),
+            args: Vec::new(),
+            running: false,
+            overdue: false,
+            replaced: None,
+        });
+        Ok(id)
+    }
+
+    pub fn approve_once(&mut self, id: u64, folder: &Path, command: &str) -> bool {
+        let Some(d) = self
+            .one_offs
+            .iter_mut()
+            .find(|d| d.id == id && d.folder == folder && d.command == command)
+        else {
+            return false;
+        };
+        d.approved = true;
+        true
     }
 
     /// Queues the approved command of `label` in `folder`.
@@ -677,7 +769,7 @@ impl Queue {
         let mut started = Vec::new();
         for at in 0..self.runs.len() {
             let run = &self.runs[at];
-            if run.running {
+            if run.running || (!self.yolo && self.declaration(run.id).is_none_or(|d| !d.approved)) {
                 continue;
             }
             if self.kind(run.id) != Kind::Run {
@@ -698,6 +790,15 @@ impl Queue {
             return;
         };
         let run = self.runs.remove(at);
+        if let Some(at) = self.one_offs.iter().position(|d| d.id == id) {
+            let mut done = self.one_offs.remove(at);
+            done.last = Some(outcome);
+            if self.completed.len() == MAX_DECLARATIONS {
+                self.completed.pop_front();
+            }
+            self.completed.push_back(done);
+            return;
+        }
         let Some(declared) = self.declarations.iter_mut().find(|d| d.id == id) else {
             return;
         };
@@ -716,6 +817,7 @@ impl Queue {
     pub fn cancel(&mut self, id: u64) -> bool {
         let running = self.run(id).is_some_and(|r| r.running);
         if !running {
+            self.one_offs.retain(|d| d.id != id);
             self.runs.retain(|r| r.id != id);
         }
         running

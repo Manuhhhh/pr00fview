@@ -65,6 +65,9 @@ impl Mark {
                 Kind::Run => Self::Serving,
                 _ => Self::Running,
             }),
+            Some(_) if entry.declaration.is_once() && !entry.declaration.approved && !yolo => {
+                Some(Self::Unapproved)
+            }
             Some(_) => Some(Self::Queued),
             None if !entry.declaration.approved && !yolo => Some(Self::Unapproved),
             None => entry.declaration.last.map(Self::ended),
@@ -121,6 +124,9 @@ fn state(entry: &CommandEntry, yolo: bool) -> (String, u32) {
     if let Some(run) = entry.run {
         let elapsed = took(run.elapsed);
         return match (run.running, run.overdue) {
+            (false, _) if entry.declaration.is_once() && !entry.declaration.approved && !yolo => {
+                (tr("Sin aprobar", "Not approved").into(), ink::amber())
+            }
             (false, _) => (tr("En cola", "Queued").into(), ink::muted()),
             (true, false) => (
                 localize!("Corriendo · {elapsed}", "Running · {elapsed}"),
@@ -290,6 +296,12 @@ fn choice_row(
 fn mode_name(mode: &str) -> &'static str {
     let found = modes().into_iter().find(|m| m.0 == mode);
     found.map_or("", |m| m.1)
+}
+
+/// A one-off already started under Allow all needs no further decision.
+fn needs_approval(entry: &CommandEntry) -> bool {
+    !(entry.declaration.approved
+        || entry.declaration.is_once() && entry.run.is_some_and(|run| run.running))
 }
 
 /// Whether the yes to `entry` can be taken back now: the service keeps one that is running.
@@ -462,7 +474,13 @@ impl ReviewView {
     }
 
     pub(super) fn approve_command(&mut self, shown: &Declaration, cx: &mut Context<Self>) {
-        let action = if shown.allow_args {
+        let action = if shown.is_once() {
+            CommandAction::ApproveOnce {
+                id: shown.id,
+                folder: shown.folder.clone(),
+                command: shown.command.clone(),
+            }
+        } else if shown.allow_args {
             CommandAction::ApproveWithArgs {
                 folder: shown.folder.clone(),
                 label: shown.label.clone(),
@@ -1051,7 +1069,7 @@ impl ReviewView {
         if !super::ai::enabled(AiFeature::Agents) && running == 0 {
             return None;
         }
-        let waiting = entries.iter().filter(|e| !e.declaration.approved);
+        let waiting = entries.iter().filter(|e| needs_approval(e));
         let waiting = waiting.count();
         let hung = entries.iter().any(|e| e.run.is_some_and(|r| r.overdue));
         let open = self.terminals.commands_open;
@@ -1139,7 +1157,7 @@ impl ReviewView {
         let entries = &self.terminals.commands;
         let waiting: Vec<_> = entries
             .iter()
-            .filter(|e| matches!(level, Level::Ask | Level::Edits) && !e.declaration.approved)
+            .filter(|e| matches!(level, Level::Ask | Level::Edits) && needs_approval(e))
             .collect();
         if !waiting.is_empty() {
             panel = panel.child(heading(tr("Por aprobar", "To approve")));
@@ -1149,7 +1167,11 @@ impl ReviewView {
         }
         let approved: Vec<_> = entries
             .iter()
-            .filter(|e| matches!(level, Level::Ask | Level::Edits) && e.declaration.approved)
+            .filter(|e| {
+                matches!(level, Level::Ask | Level::Edits)
+                    && e.declaration.approved
+                    && !e.declaration.is_once()
+            })
             .collect();
         if !approved.is_empty() {
             panel = panel.child(heading(tr("Aprobados", "Approved")));
@@ -1254,8 +1276,15 @@ impl ReviewView {
             )
         });
         let shown = declared.clone();
-        let approve = small("approve", tr("Aprobar", "Approve"))
-            .on_click(cx.listener(move |v, _, _, cx| v.approve_command(&shown, cx)));
+        let approve = small(
+            "approve",
+            if declared.is_once() {
+                tr("Ejecutar una vez", "Run once")
+            } else {
+                tr("Aprobar", "Approve")
+            },
+        )
+        .on_click(cx.listener(move |v, _, _, cx| v.approve_command(&shown, cx)));
         let remove = entry.run.is_none().then(|| {
             small("remove", tr("Quitar", "Remove")).on_click(
                 cx.listener(move |v, _, _, cx| v.ask_commands(CommandAction::Remove(id), cx)),

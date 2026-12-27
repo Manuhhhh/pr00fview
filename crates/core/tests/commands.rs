@@ -584,3 +584,42 @@ fn reusable_flint_bases_reject_variants_only_in_their_folder() {
         }
     }
 }
+
+#[test]
+fn command_once_requires_a_fresh_yes_and_shares_the_queue() {
+    use pr00fview_core::domain::commands::Asker;
+    let mut queue = Queue::default();
+    let folder = Path::new(W);
+    let by = Asker {
+        list: "window".into(),
+        tab: 1,
+    };
+    let once = |q: &mut Queue, line| q.request_once(folder, line, by.clone());
+    assert_eq!(once(&mut queue, "echo\nhidden"), Err(Rejected::Invalid));
+    let id = once(&mut queue, "echo ok").unwrap();
+    assert!(queue.declarations().is_empty());
+    assert!(!queue.approve_once(id, folder, "echo other"));
+    assert!(!queue.approve_once(id, Path::new(X), "echo ok"));
+    assert!(queue.start().is_empty());
+    let saved = approved(&mut queue, "test", "echo ok");
+    queue.request(folder, "test", None).unwrap();
+    assert_eq!(queue.start(), [saved]);
+    assert!(queue.approve_once(id, folder, "echo ok"));
+    assert!(queue.start().is_empty());
+    queue.finish(saved, Outcome::Passed(secs(1)));
+    assert_eq!(queue.start(), [id]);
+    queue.finish(id, Outcome::Failed(Some(7), secs(1)));
+    assert!(queue.one_offs().is_empty());
+    assert_eq!(queue.declarations().len(), 1);
+    let next = once(&mut queue, "echo ok").unwrap();
+    assert_ne!(id, next);
+    assert!(!queue.approve_once(id, folder, "echo ok"));
+    assert!(queue.start().is_empty());
+    assert!(!queue.cancel(next));
+    assert!(queue.one_offs().is_empty());
+    queue.set_yolo(true);
+    let allowed = once(&mut queue, "echo ok").unwrap();
+    assert_eq!(queue.start(), [allowed]);
+    queue.set_yolo(false);
+    assert!(queue.cancel(allowed));
+}

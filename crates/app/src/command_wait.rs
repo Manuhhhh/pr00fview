@@ -1,4 +1,4 @@
-//! `command run --wait`: looks at the command list until the queued run ends. It only reads,
+//! `command run` and `command once` with `--wait`: poll until the queued run ends. It only reads,
 //! so ending it ends nothing and approves nothing.
 use pr00fview_core::{domain::commands::Outcome, ports::terminal::CommandEntry};
 use std::{
@@ -109,7 +109,7 @@ pub fn outcome(id: u64, ended: &Ended, verbose: bool) -> (String, i32) {
         None => {
             let said = format!(
                 "Command {id} left the queue, but how it ended cannot be told: it was dropped, \
-                 changed or removed. Run pr00fview --agents command list.\n"
+                 changed or removed.\n"
             );
             return (said, 1);
         }

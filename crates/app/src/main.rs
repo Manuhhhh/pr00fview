@@ -233,6 +233,11 @@ fn main() {
                 verbose,
                 args,
             } => agents::command_run(label, *wait, *verbose, args),
+            cli::CommandMode::Once {
+                line,
+                wait,
+                verbose,
+            } => agents::command_once(line, *wait, *verbose),
             cli::CommandMode::Stop(id) => agents::command_stop(*id),
             cli::CommandMode::List { all } => agents::command_list(*all),
         }),

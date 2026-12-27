@@ -58,6 +58,19 @@ pub fn declare_with_args(
     id(&command(env, Some("command_args"), question)?)
 }
 
+/// Queue a single shell line. Approval, if needed, belongs only to this request.
+pub fn command_once(env: &Env, folder: &Path, line: &str) -> Result<u64, Error> {
+    let question = json!({"do": "command", "what": "once", "folder": folder.to_string_lossy(), "command": line});
+    id(&command(env, Some("command_once"), question)?)
+}
+
+/// Poll a transient request without exposing it in the saved command list.
+pub fn once_status(env: &Env, id: u64) -> Result<Vec<CommandEntry>, Error> {
+    let question = json!({"do": "command", "what": "once_status", "id": id});
+    let answer = command(env, Some("command_once"), question)?;
+    Ok(decode_entries(&answer["entries"]))
+}
+
 /// Queues the approved command of `label` in `folder`.
 pub fn run_command(env: &Env, folder: &Path, label: &str) -> Result<u64, Error> {
     let question = json!({
@@ -108,6 +121,7 @@ mod tests {
     #[test]
     fn older_services_never_receive_a_reusable_base_or_drop_arguments() {
         unsupported(|env| declare_with_args(env, Path::new("/w"), "dev", "d", false, None));
+        unsupported(|env| command_once(env, Path::new("/w"), "echo hi"));
         unsupported(|env| run_command_with_args(env, Path::new("/w"), "dev", &["".into()]));
     }
 

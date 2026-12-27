@@ -743,6 +743,7 @@ pr00fview --agents command set <label> "<command>" [--overrides] [--kind <catego
 pr00fview --agents command set <label> "<base>" --allow-args [--kind <category>]
 pr00fview --agents command run <label> [--wait]                   # queue the approved one
 pr00fview --agents command run <label> [--wait] -- <argv...>      # add arguments for this run
+pr00fview --agents command once '<shell line>' [--wait [--verbose]]
 pr00fview --agents command list                                   # one line per command in this folder
 pr00fview --agents command list --all                             # full details across all folders
 pr00fview --agents command stop <number>                          # end a run of yours, or of a worker of yours
@@ -781,6 +782,8 @@ Approving a base with `--allow-args` lets an agent pass **any arguments** to it 
 **Buttons.** Each approved command of the open folder is in the list of the button of its category. With `--overrides` the button runs it at once and **▾** beside it still lists what the extension offers.
 
 A button turns while its command of the open folder runs, shows **◌** while it is queued, and for 8 seconds after it ends shows **✓**, **✕** or **■** (stopped), in that color. A `run` command may stay up for hours, so it shows a still **●** while it runs. The **Permissions** button and the **Commands** card do the same for every declared command. **Lint** and **Test** also turn while the linters or the tests run by Pr00fview are working, and **Verify** while it verifies. A command typed into a terminal is not followed. With reduced motion nothing turns.
+
+**One-off commands.** For a line you only need once, use `pr00fview --agents command once 'pwd && make check' --wait`. Quote the whole line so the queue runs it in the folder you called from. The request appears in Commands for approval and stopping. In Ask, **Run once** approves only that request, even if you submit the same line again. Allow all lets it run without a prompt. It takes its turn in the queue and leaves a numbered log. It never appears in `command list` or `command list --all` and creates no saved command or repository approval. Use the printed number with `command stop` to cancel it. With `--wait`, the caller waits through approval and gets the same result, log and exit code as a declared run. Add `--verbose` to see the log tail on success too.
 
 **Waiting for it.** `command run <label> --wait` waits for its turn and until the command ends, then prints the result and log path when available. Failures and stops include up to 40 trailing log lines. Use `--wait --verbose` before any `--` to include those lines on success too. The CLI returns the command's exit code, or 1 if it was stopped, ended by a signal or left the queue without an outcome. One that waits for approval, or a terminal service from another version, is said so at once with exit code 1. It only reads the list, so ending the wait does not stop the command, and a command of the `run` category may keep it waiting for as long as it stays up. Agents are told to send builds, tests, lint, installs, benchmarks and anything heavy or over about 30 seconds through the queue this way.
 

@@ -96,7 +96,8 @@ const USE_COMMANDS: &str = "Builds, tests, lint, installs, benchmarks and anythi
     about 30 s go through the command queue (shows them in Commands). Check \
     `pr00fview --agents command list`. Reuse a matching --allow-args base with \
     `pr00fview --agents command run <label> --wait -- <args...>` (omit -- and args for fixed \
-    commands). Allow a long timeout. Ending the wait leaves it running. For missing \
+    commands). For a one-off shell line use `pr00fview --agents command once '<line>' --wait`. \
+    Allow a long timeout. Ending the wait leaves it running. For missing \
     commands use `pr00fview --agents command set \
     <label> <line> --kind build|run|lint|check|test|debug`. Tell the user if approval is needed \
     and continue other work. Remove worktrees only via `pr00fview --agents worktree remove \
@@ -814,6 +815,27 @@ pub fn command_set(
     }
 }
 
+pub fn command_once(line: &str, wait: bool, verbose: bool) -> i32 {
+    let env = std::env::vars_os().collect();
+    let queued = command_folder()
+        .map_err(Error::Io)
+        .and_then(|folder| agents::command_once(&env, &folder, line));
+    let id = match queued {
+        Ok(id) => id,
+        Err(e) => return fail(&e),
+    };
+    println!(
+        "Queued one-off command {id}. Check Commands in Pr00fview for approval or to stop it."
+    );
+    if wait {
+        wait_command(id, &Before::default(), verbose, || {
+            agents::once_status(&env, id)
+        })
+    } else {
+        0
+    }
+}
+
 pub fn command_run(label: &str, wait: bool, verbose: bool, args: &[String]) -> i32 {
     if !pr00fview_core::domain::commands::valid_args(args) {
         eprintln!("pr00fview: at most 128 visible single-line arguments and 1024 characters total");
@@ -834,7 +856,7 @@ pub fn command_run(label: &str, wait: bool, verbose: bool, args: &[String]) -> i
         Ok((id, before))
     });
     match done {
-        Ok((id, before)) if wait => wait_command(&env, id, &before, verbose),
+        Ok((id, before)) if wait => wait_command(id, &before, verbose, || agents::listed(&env)),
         Ok((id, _)) => {
             println!(
                 "Queued command {id}. Run pr00fview --agents command list to see how it goes."
@@ -848,14 +870,19 @@ pub fn command_run(label: &str, wait: bool, verbose: bool, args: &[String]) -> i
 /// How often a waited command is looked at.
 const LOOK: Duration = Duration::from_millis(500);
 
-fn wait_command(env: &verify_core::terminal::Env, id: u64, before: &Before, verbose: bool) -> i32 {
+fn wait_command(
+    id: u64,
+    before: &Before,
+    verbose: bool,
+    poll: impl Fn() -> Result<Vec<CommandEntry>, Error>,
+) -> i32 {
     let mut warned = false;
     let mut first = true;
     let list = || {
         if !std::mem::take(&mut first) {
             std::thread::sleep(LOOK);
         }
-        agents::listed(env)
+        poll()
     };
     let ended = command_wait::wait(id, before, list, |entry| {
         if !warned && entry.run.is_some_and(|run| run.overdue) {

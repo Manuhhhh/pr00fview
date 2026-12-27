@@ -72,7 +72,12 @@ impl Commands {
             .filter(|e| e.kind() != io::ErrorKind::InvalidData)
             .map(|e| format!("cannot read the declared commands: {e}"));
         Self {
-            queue: queue(stored, grants),
+            queue: queue(stored, grants).with_once_seed(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_micros() as u64,
+            ),
             processes: HashMap::new(),
             limit: command_store::limit(),
             warnings: Vec::new(),
@@ -93,7 +98,10 @@ impl Commands {
     /// The command `id` as it is queued or running, or else as it is declared.
     fn entry(&self, id: u64) -> Option<CommandEntry> {
         let replaced = self.queue.replaced(id);
-        let mut declaration = replaced.or_else(|| self.queue.declaration(id))?.clone();
+        let mut declaration = replaced
+            .or_else(|| self.queue.declaration(id))
+            .or_else(|| self.queue.completed_once(id))?
+            .clone();
         // Keep the completed arguments paired with their outcome on disk, even
         // if another command causes a save while this one waits or runs.
         if let Some(run) = self.queue.run(id) {
@@ -117,7 +125,7 @@ impl Commands {
 
     /// One entry per command; two while a run of a replaced line goes on: that one, then the
     /// line that waits for approval.
-    fn entries(&self) -> Vec<CommandEntry> {
+    fn listed(&self) -> Vec<CommandEntry> {
         let mut entries = Vec::new();
         for declared in self.queue.declarations() {
             entries.extend(self.entry(declared.id));
@@ -129,6 +137,17 @@ impl Commands {
                 });
             }
         }
+        entries
+    }
+
+    fn entries(&self) -> Vec<CommandEntry> {
+        let mut entries = self.listed();
+        entries.extend(
+            self.queue
+                .one_offs()
+                .iter()
+                .filter_map(|d| self.entry(d.id)),
+        );
         entries
     }
 }
@@ -262,6 +281,25 @@ impl Service {
             return done(Err(Refused::CommandsOff));
         }
         match ask {
+            Ask::Once { folder, command } => {
+                let Some(folder) = platform::real_path(&folder).ok().filter(|f| f.is_dir()) else {
+                    return done(Err(Refused::InvalidCommand));
+                };
+                let by = Asker {
+                    list: list.to_owned(),
+                    tab: from,
+                };
+                let result = self.commands.queue.request_once(&folder, &command, by);
+                if result.is_ok() {
+                    self.start_commands();
+                    self.announce_commands();
+                }
+                done(result.map_err(refused))
+            }
+            Ask::OnceStatus(id) => {
+                let entry = self.commands.entry(id).filter(|e| e.declaration.is_once());
+                encode_entries("command", entry.as_slice(), self.commands.limit)
+            }
             Ask::Declare {
                 folder,
                 label,
@@ -330,7 +368,7 @@ impl Service {
                 self.stop_command(id);
                 done(Ok(id))
             }
-            Ask::List => encode_entries("command", &self.commands.entries(), self.commands.limit),
+            Ask::List => encode_entries("command", &self.commands.listed(), self.commands.limit),
         }
     }
 
@@ -346,6 +384,18 @@ impl Service {
             CommandAction::ApproveWithArgs { .. } | CommandAction::AddWithArgs { .. }
         );
         match action {
+            CommandAction::ApproveOnce {
+                id,
+                folder,
+                command,
+            } => {
+                if allowed(AiFeature::Commands)
+                    && self.commands.queue.approve_once(id, &folder, &command)
+                {
+                    self.start_commands();
+                }
+                self.announce_commands();
+            }
             CommandAction::ApproveWithArgs {
                 folder,
                 label,
@@ -510,6 +560,10 @@ impl Service {
         let Some(gone) = queue.declaration(id).cloned() else {
             return;
         };
+        if gone.is_once() {
+            self.stop_command(id);
+            return;
+        }
         if !queue.remove(id) {
             return;
         }
@@ -583,6 +637,7 @@ impl Service {
         // Allowing everything covers what the integrated agents already wait for.
         if on {
             self.grant_agents();
+            self.start_commands();
         }
         for id in self.windows() {
             self.send(id, &Update::Yolo(on));
@@ -746,7 +801,14 @@ impl Service {
         }
         if !ended.is_empty() {
             self.start_commands();
-            self.save_commands();
+            if ended
+                .iter()
+                .any(|(id, _)| self.commands.queue.declaration(*id).is_some())
+            {
+                self.save_commands();
+            } else {
+                self.announce_commands();
+            }
         } else if changed || (self.commands.running() && self.commands.told.elapsed() >= TELL_EVERY)
         {
             self.announce_commands();
