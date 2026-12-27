@@ -1,7 +1,7 @@
 //! The commands agents declared: the monitor that shows what they are doing, and the footer's
 //! Permissions button, the only place where one is approved. What is shown here is what an agent
 //! wrote, so each command is written out whole before the user says yes to it.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::editor::Editor;
@@ -383,6 +383,31 @@ impl ReviewView {
         self.ask_commands(action, cx);
     }
 
+    /// Runs a command listed here. A debugger reads the keyboard, which the queue has not:
+    /// an approved one is typed into a debug terminal instead.
+    pub(super) fn run_listed(
+        &mut self,
+        folder: PathBuf,
+        label: String,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.debugger_line(&folder, &label) {
+            Some(line) => self.debug_line(&folder, line, window, cx),
+            None => self.run_declared(folder, label, cx),
+        }
+    }
+
+    /// The line of the declared debugger `label`, if it may run.
+    pub(super) fn debugger_line(&self, folder: &Path, label: &str) -> Option<String> {
+        if !super::ai::enabled(AiFeature::Commands) {
+            return None;
+        }
+        let mut listed = self.terminals.commands.iter().map(|e| &e.declaration);
+        let found = listed.find(|d| d.folder == folder && d.label == label)?;
+        (found.kind == Kind::Debug && self.may_run(found)).then(|| found.command.clone())
+    }
+
     /// Queues it and shows the list, where it can be followed and stopped.
     pub(super) fn run_declared(&mut self, folder: PathBuf, label: String, cx: &mut Context<Self>) {
         // The view beside the terminal already lists it.
@@ -652,6 +677,7 @@ impl ReviewView {
             (Kind::Test, "test"),
             (Kind::Check, "check"),
             (Kind::Lint, "lint"),
+            (Kind::Debug, "debug"),
             (Kind::Custom, "other"),
         ];
         let kinds = kinds.map(|(kind, name)| {
@@ -760,8 +786,8 @@ impl ReviewView {
             let (folder, label) = (declared.folder.clone(), declared.label.clone());
             let name = SharedString::from(format!("watch-run-{id}"));
             small_button(name, tr("Ejecutar", "Run").into(), true).on_click(cx.listener(
-                move |v, _, _, cx| {
-                    v.run_declared(folder.clone(), label.clone(), cx);
+                move |v, _, window, cx| {
+                    v.run_listed(folder.clone(), label.clone(), window, cx);
                 },
             ))
         });

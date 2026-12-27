@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use pr00fview_core::{application::workspace::Target, domain::commands::Kind};
 
-pub const USAGE: &str = "usage: pr00fview [--welcome] [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> [--task <number>] | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task list | task done <number> | command set <label> <command> [--overrides] [--kind build|run|lint|check|test] | command run <label> | command stop <number> | command list | worktree list | worktree remove <branch or folder>]";
+pub const USAGE: &str = "usage: pr00fview [--welcome] [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> [--task <number>] | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task list | task done <number> | command set <label> <command> [--overrides] [--kind build|run|lint|check|test|debug] | command run <label> | command stop <number> | command list | worktree list | worktree remove <branch or folder>]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -448,7 +448,7 @@ mod tests {
             parsed(&[&set[..], &["--overrides"]].concat()),
             declared(true)
         );
-        for kind in ["build", "run", "lint", "check", "test"] {
+        for kind in ["build", "run", "lint", "check", "test", "debug"] {
             let flags = ["--kind", kind, "--overrides"];
             assert_eq!(
                 parsed(&[&set[..], &flags].concat()),

@@ -476,3 +476,9 @@ fn what_the_user_writes_needs_no_further_approval() {
         Err(Rejected::Invalid)
     );
 }
+
+#[test]
+fn debug_is_a_category_of_its_own() {
+    assert_eq!(Kind::of("Debug"), Kind::Debug);
+    assert_eq!(Kind::Debug.name(), "debug");
+}

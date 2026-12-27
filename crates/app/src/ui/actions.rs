@@ -1,4 +1,4 @@
-//! The run, check, test and lint buttons of the footer. They act on the whole workspace,
+//! The run, check, test, lint, build and debug buttons of the footer. They act on the whole workspace,
 //! whatever file is open; what can be done with that file alone is listed after it. A button
 //! with one way does it at once; with more, with a command that did not come with the app or
 //! with one for the file only, it lists them first.
@@ -328,13 +328,16 @@ impl ReviewView {
                         line: offer.line.clone(),
                     };
                     if self.trusted_for(then, cx) {
-                        self.run_line(&folder, offer.line, window, cx);
+                        match offer.kind {
+                            ActionKind::Debug => self.debug_line(&folder, offer.line, window, cx),
+                            _ => self.run_line(&folder, offer.line, window, cx),
+                        }
                     }
                 }
             }
             Way::AllTests => self.run_all_tests(cx),
             Way::FileTests => self.run_file_tests(cx),
-            Way::Declared { folder, label, .. } => self.run_declared(folder, label, cx),
+            Way::Declared { folder, label, .. } => self.run_listed(folder, label, window, cx),
             Way::Linters => {
                 // The findings are under the code, so it comes back on screen.
                 self.leave_terminal(cx);
@@ -352,7 +355,7 @@ impl ReviewView {
         }
     }
 
-    /// Lint, Check, Tests, Build and Run, as far as each can be done: the square buttons of
+    /// Lint, Check, Tests, Build, Debug and Run, as far as each can be done: the square buttons of
     /// the bar of open files.
     pub(super) fn action_buttons(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let offered = self.offered(cx);
@@ -392,6 +395,14 @@ impl ReviewView {
                 Icon::Extensions,
                 tr("Compilar", "Build"),
                 ink::amber(),
+            ),
+            (
+                Kind::Debug,
+                Some(ActionKind::Debug),
+                "footer-debug",
+                Icon::Bug,
+                tr("Depurar", "Debug"),
+                ink::red(),
             ),
             (
                 Kind::Run,
@@ -451,6 +462,7 @@ impl ReviewView {
                 let busy = match kind {
                     Kind::Lint => self.lint.report.as_ref().is_some_and(|r| r.running),
                     Kind::Test => self.tests_running(),
+                    Kind::Debug => self.debugging(),
                     _ => false,
                 };
                 let state = busy.then_some(Mark::Running);

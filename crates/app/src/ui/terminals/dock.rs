@@ -189,9 +189,50 @@ impl ReviewView {
         command: &str,
         cx: &mut Context<Self>,
     ) -> Option<(u64, Typed)> {
-        let root = self.root.clone().unwrap_or_else(|| folder.to_path_buf());
+        self.workspace_tab("run", folder, command, cx)
+    }
+
+    /// As `command_tab`, in the workspace kept for debuggers, which wait for what is typed.
+    pub(in crate::ui) fn debug_tab(
+        &mut self,
+        folder: &Path,
+        command: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<(u64, Typed)> {
+        self.workspace_tab("debug", folder, command, cx)
+    }
+
+    fn workspace_name(&self, root: &Path, purpose: &str) -> String {
         let project = root.file_name().unwrap_or(root.as_os_str());
-        let name = format!("{} · run", project.to_string_lossy());
+        format!("{} · {purpose}", project.to_string_lossy())
+    }
+
+    /// Whether a debugger, or anything else, holds a tab of the project's debug workspace.
+    pub(in crate::ui) fn debugging(&self) -> bool {
+        let Some(root) = self.root.as_deref() else {
+            return false;
+        };
+        let name = self.workspace_name(root, "debug");
+        self.terminals.link == Link::Connected
+            && self
+                .terminals
+                .sessions
+                .all()
+                .iter()
+                .filter(|s| s.cwd == root && s.name == name)
+                .flat_map(|s| &s.tabs)
+                .any(|t| t.state == TabState::Live && !self.terminals.free.contains_key(&t.id))
+    }
+
+    fn workspace_tab(
+        &mut self,
+        purpose: &str,
+        folder: &Path,
+        command: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<(u64, Typed)> {
+        let root = self.root.clone().unwrap_or_else(|| folder.to_path_buf());
+        let name = self.workspace_name(&root, purpose);
         // Found by what is stored of it, so it is still the one after a restart.
         let listed = self.terminals.sessions.all().iter();
         let listed = listed
@@ -286,6 +327,21 @@ impl ReviewView {
         }
         self.terminals.command(Command::Paste(typed.line));
         press("enter", false);
+    }
+
+    /// Types `command` in a debug terminal, which takes the keyboard.
+    pub(in crate::ui) fn debug_line(
+        &mut self,
+        folder: &Path,
+        command: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, typed)) = self.debug_tab(folder, &command, cx) else {
+            return;
+        };
+        self.open_dock(window, cx);
+        self.type_line(typed);
     }
 
     /// The tests of the open file that can be run from here.

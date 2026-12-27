@@ -65,6 +65,7 @@ fn action(value: &Value) -> Option<Action> {
         "check" => ActionKind::Check,
         "test" => ActionKind::Test,
         "lint" => ActionKind::Lint,
+        "debug" => ActionKind::Debug,
         _ => return None,
     };
     let suffixes = value["suffixes"].as_array()?;
@@ -132,5 +133,25 @@ mod tests {
         for refused in ["ls\nrm x", "ls\rrm x", "ls\u{1b}[2K", "ls \u{202e}x", "  "] {
             assert!(with(refused).is_err(), "{refused:?}");
         }
+    }
+
+    #[test]
+    fn rust_offers_its_debuggers_as_the_runner_of_the_program() {
+        let (_, actions) = built_in()
+            .into_iter()
+            .find(|b| b.0 == "rust-tests")
+            .unwrap();
+        let debug: Vec<_> = actions
+            .iter()
+            .filter(|a| a.kind == ActionKind::Debug)
+            .map(|a| a.line("", "cargo"))
+            .collect();
+        assert_eq!(
+            debug,
+            [
+                "cargo run --config \"target.'cfg(all())'.runner=['rust-gdb','--args']\"",
+                "cargo run --config \"target.'cfg(all())'.runner=['rust-lldb','--']\"",
+            ]
+        );
     }
 }

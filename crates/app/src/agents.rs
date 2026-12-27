@@ -92,7 +92,7 @@ const USE_COMMANDS: &str = "Run a declared command with `pr00fview --agents comm
     <label>` so progress and results are visible in Commands. First check `pr00fview --agents \
     command list`. Declare a new one with `command set` \
     only if it will be reused; run one-off things outside it. Add `--kind \
-    build|run|lint|check|test` so that the button of that category lists it. Delete worktrees only with \
+    build|run|lint|check|test|debug` so that the button of that category lists it. Delete worktrees only with \
     `pr00fview --agents worktree remove <branch or folder>`, never with `rm` or \
     `git worktree remove`.";
 

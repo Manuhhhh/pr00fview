@@ -446,7 +446,7 @@ terminal. Pressing the tab itself opens it over the whole window. The panel has 
 the window and one to close it. The footer also offers **Verify** where the Aeneas + Lean extension can
 check the project and, as a square in the corner, the terminal panel.
 
-**Run**, **Check**, **Tests**, **Lint** and **Build** are square icons at the right end of the bar of open files, with the name on hover. Each shows where an extension that is on [offers it](#commands) for the workspace (**Tests** and **Lint** also run the panel tests, after the usual confirmation, and the installed linters) or a [declared command](#commands-agents-declare) has its label. They stay there with no file open, and in a narrow window they go under the files.
+**Run**, **Debug**, **Check**, **Tests**, **Lint** and **Build** are square icons at the right end of the bar of open files, with the name on hover. Each shows where an extension that is on [offers it](#commands) for the workspace (**Tests** and **Lint** also run the panel tests, after the usual confirmation, and the installed linters) or a [declared command](#commands-agents-declare) has its label. They stay there with no file open, and in a narrow window they go under the files.
 
 A tab, and the header of the panel under the code, shows an icon and leaves the rest of its room to the title. The icon is that of its agent (the vendor's own mark; see [their sources and licenses](assets/agents/README.md)), or a terminal for a plain shell, and its color is the [state the agent reports](#coding-agents): yellow while working, green when done, red on an error, muted with no status. One that waits for your response is filled with the yellow, to tell it from one that is working. Hover the icon to read the agent and its state.
 
@@ -468,18 +468,20 @@ keep their own permission per folder.
 
 Agents can also [declare commands](#commands-agents-declare) for these buttons, which run only once you approve them, and you can write your own in **Tasks**.
 
+**Debug.** Its button works as the others do, but what it types goes to the tabs of another workspace, `<project> · debug`, where you answer the debugger; the button is marked as running while one of those tabs is busy. An approved [declared command](#commands-agents-declare) of category `debug` is typed there too, instead of going through the queue, so it has no result or output file; an agent's `command run` of it still uses the queue, where nothing can be typed. For Rust the debugger is set as Cargo's runner, so `cargo run` builds and then starts it on the program. Pr00fview installs no debugger, and has no breakpoint gutter or debug adapter.
+
 **Hiding what an extension offers.** Each line of a button's list that comes from an extension has **Hide**; the hidden ones are listed at its end, each with **Show**. A button that acts at once opens its list with the right button of the mouse. The choice is kept for each project, outside the repository; a button with everything hidden stays, to show them again. What Pr00fview runs by itself (**All tests** and **This file** under **Tests**, the installed linters) is not hidden.
 
 The buttons act on the whole workspace, whichever file is open. When something can be done with the open file alone, the list ends with it, marked **This file**; what covers only that file is never done without the list. A button with one way to do something does it at once; with several, it lists them with the line each one types into a terminal. Those terminals are tabs, named after their command, of one workspace per project, `<project> · run`. A tab whose command is over is used again, rather the one that ran the same command, going first to the folder of the new one (on Windows, only a tab already in that folder); a new one opens only when all of them are still in use. Your own terminals are never taken. **All tests** and **This file**, under **Tests**, run in the panel instead and mark each test as passed or failed; **All tests** runs the listed files one after another, and opening another file cancels what is left. The other test commands, such as watching, only show their output in the terminal. With no test listed, the plain test command is offered instead. Built in:
 
-| Extension | Run | Check | Tests | Lint |
-| --- | --- | --- | --- | --- |
-| Rust tests (in a Cargo package) | `cargo run`, `--release` | `cargo check`, `--all-targets` | `cargo test`, `--release` | `cargo clippy`, and failing on warnings |
-| Flint (in a Cargo package) | `flint run`, `--release` | `flint check`, `--all-targets` | `flint test`, `--release` | |
-| Blood tests (`.blood`) | `blood run`, `--release` (in a package with an `entry`), and this file (with a `fn main`) | `blood check` | `blood test` | `blood lint` |
-| Bun (in a Bun package, `.ts`) | `bun run`, watching | `bunx --no-install tsc --noEmit` | `bun test`, watching | |
-| Vitest (in a Vitest package) | | | `npx --no-install vitest`, this file or watching | |
-| Lean (`.lean`) | | `lake build` | | |
+| Extension | Run | Check | Tests | Lint | Debug |
+| --- | --- | --- | --- | --- | --- |
+| Rust tests (in a Cargo package) | `cargo run`, `--release` | `cargo check`, `--all-targets` | `cargo test`, `--release` | `cargo clippy`, and failing on warnings | `rust-gdb`, `rust-lldb` |
+| Flint (in a Cargo package) | `flint run`, `--release` | `flint check`, `--all-targets` | `flint test`, `--release` | | `rust-gdb`, `rust-lldb` |
+| Blood tests (`.blood`) | `blood run`, `--release` (in a package with an `entry`), and this file (with a `fn main`) | `blood check` | `blood test` | `blood lint` | |
+| Bun (in a Bun package, `.ts`) | `bun run`, watching | `bunx --no-install tsc --noEmit` | `bun test`, watching | | `bun --inspect-brk`, this file |
+| Vitest (in a Vitest package) | | | `npx --no-install vitest`, this file or watching | | |
+| Lean (`.lean`) | | `lake build` | | | |
 
 No file has to be open: **Run** offers each of its programs, and the others run in its outer packages (the Cargo or Blood workspace, or each package when there are several), so `blood check`, `blood test` and `blood lint` cover the whole project. When there is more than one place, each entry of the list says its folder. Commands with `{file}` are offered only for an open file of their kind. Flint's commands need only its extension; they use the project's `./flint` when there is one. With Flint also chosen as the compiler, it takes Cargo's place in the Rust commands, except for Clippy, and each is listed once.
 
@@ -494,7 +496,7 @@ An extension of your own adds commands with an `actions.json` in its folder, ins
 }
 ```
 
-`kind` is `run`, `check`, `test` or `lint`; `{file}` is the open file, quoted; `contains` offers a command only for a file holding that text. `{cargo}` is the project's compiler, `cargo` or Flint. `"in_package": true`, used by the built-in ones, offers a command only inside a package the extension detected and runs it in that folder; leave it out of an extension that only has data files, which detects none, or the command never appears. `"project": true` keeps a command from ever being offered for the open file. Commands run from the workspace folder, with your permissions and no sandbox, so those of an installed extension are always listed before one runs. Each is one line of at most 300 characters, up to 32 per file. Install with `pr00fview --install <folder>` and switch it on in Extensions.
+`kind` is `run`, `check`, `test`, `lint` or `debug`; `{file}` is the open file, quoted; `contains` offers a command only for a file holding that text. `{cargo}` is the project's compiler, `cargo` or Flint. `"in_package": true`, used by the built-in ones, offers a command only inside a package the extension detected and runs it in that folder; leave it out of an extension that only has data files, which detects none, or the command never appears. `"project": true` keeps a command from ever being offered for the open file. Commands run from the workspace folder, with your permissions and no sandbox, so those of an installed extension are always listed before one runs. Each is one line of at most 300 characters, up to 32 per file. Install with `pr00fview --install <folder>` and switch it on in Extensions.
 
 The lower part of the sidebar lists **sessions**, as many as you want per project. Each holds its own terminals, which run your shell and keep running after you close Pr00fview. A session row counts, at its lower right, the terminals whose agent is still working, beside a turning mark, and says **Waiting for response** while any of them waits for you, which comes before anything else, or else **Done** once one has finished.
 
@@ -705,7 +707,7 @@ pr00fview --agents command list                                   # every comman
 pr00fview --agents command stop <number>                          # end a run of yours, or of a worker of yours
 ```
 
-A command's category says which button at the right of the bar of open files lists it: `--kind build`, `run`, `lint`, `check` or `test` (**Build** appears with its first command). Several commands may share one, and each is listed. Without `--kind`, a label equal to one of those names is in that category; any other command is run from **Tasks** or by agents. `command set` states the whole declaration: leaving `--kind` out again goes back to what the label says. A terminal service older than the window refuses `--kind`, declaring nothing, until it is restarted.
+A command's category says which button at the right of the bar of open files lists it: `--kind build`, `run`, `lint`, `check`, `test` or `debug` (**Build** appears with its first command). Several commands may share one, and each is listed. Without `--kind`, a label equal to one of those names is in that category; any other command is run from **Tasks** or by agents. `command set` states the whole declaration: leaving `--kind` out again goes back to what the label says. A terminal service older than the window refuses `--kind`, declaring nothing, until it is restarted.
 
 **Your own commands.** **Add** in the **Commands** card of **Tasks** takes a name, a line and a category, for the open folder. What you write is approved by writing it, for every worktree of the repository, like any other yes; a name already declared there is replaced.
 

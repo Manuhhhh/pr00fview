@@ -4285,3 +4285,66 @@ fn the_models_are_narrowed_by_typing_and_the_box_keeps_its_text() {
         .detach();
     });
 }
+
+#[test]
+fn a_debugger_has_terminals_apart_and_is_marked_while_it_holds_one() {
+    with_view(|v, cx| {
+        let host = FakeHost::default();
+        v.adopt_terminals(SavedList::default(), Box::new(host.clone()), cx);
+        host.answer([Update::Link(Link::Connected)]);
+        v.poll_terminals(cx);
+        v.root = Some("/work/app".into());
+        let folder = Path::new("/work/app");
+        let (run, _) = v.command_tab(folder, "cargo run", cx).unwrap();
+        assert!(!v.debugging());
+        let (debug, _) = v.debug_tab(folder, "gdb app", cx).unwrap();
+        let shared = v.terminals.sessions.get(v.terminals.selected.unwrap());
+        assert_eq!(shared.unwrap().name, "app · debug");
+        assert_eq!(v.terminals.sessions.len(), 2);
+        assert_eq!(v.terminals.dock_tab, Some(debug));
+        for tab in [run, debug] {
+            v.terminals.sessions.set_state(tab, TabState::Live);
+        }
+        assert!(v.debugging());
+        // Back at the prompt: the debugger is over.
+        host.answer([Update::Free(debug, Some(folder.into()))]);
+        v.poll_terminals(cx);
+        assert!(!v.debugging());
+        let (again, typed) = v.debug_tab(folder, "gdb app", cx).unwrap();
+        assert_eq!(again, debug);
+        assert!(typed.reused);
+    });
+}
+
+#[test]
+fn only_an_approved_declared_debugger_is_typed_into_a_terminal() {
+    with_view(|v, cx| {
+        let (host, _) = connected(v, cx);
+        let entry = |id, label: &str, kind, approved| CommandEntry {
+            declaration: Declaration {
+                id,
+                folder: "terminals".into(),
+                label: label.into(),
+                command: format!("gdb {label}"),
+                overrides: false,
+                kind,
+                approved,
+                longest: None,
+                last: None,
+            },
+            run: None,
+            log: None,
+        };
+        let listed = vec![
+            entry(1, "yes", Kind::Debug, true),
+            entry(2, "no", Kind::Debug, false),
+            entry(3, "run", Kind::Run, true),
+        ];
+        host.answer([Update::Commands(listed, Limit::default())]);
+        v.poll_terminals(cx);
+        let line = |label| v.debugger_line(Path::new("terminals"), label);
+        assert_eq!(line("yes").as_deref(), Some("gdb yes"));
+        assert_eq!(line("no"), None);
+        assert_eq!(line("run"), None);
+    });
+}
