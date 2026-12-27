@@ -279,10 +279,9 @@ impl ReviewView {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Stateful<Div>> {
-        self.terminals.closing?;
+        let id = self.terminals.closing?;
         let answers = self.close_answers();
-        // Without «Don't show again» the question is about an agent in progress.
-        let about_agent = !answers.contains(&CloseAnswer::DontAskAgain);
+        let about_agent = self.session_busy(id);
         let tabs = self.terminals.closing_tabs.len();
         let title = match tabs {
             0 => tr("¿Cerrar esta sesión?", "Close this session?"),
@@ -309,6 +308,37 @@ impl ReviewView {
                 "Their agents are still in progress. Closing them ends that work.",
             ),
         };
+        let workers = self.workers_warning(id).filter(|_| tabs == 0);
+        let body = match workers {
+            None => body.to_owned(),
+            Some((total, working)) => {
+                let warning = format!(
+                    "{}: {total} {}, {working} {}. {}",
+                    tr(
+                        "También se cerrarán sus workers",
+                        "Its workers will be closed too"
+                    ),
+                    tr("en total", "in total"),
+                    tr("trabajando", "working"),
+                    tr(
+                        "Se terminarán los procesos de sus terminales. Los worktrees y las \
+                         ramas se conservan.",
+                        "Their terminals' processes will be ended. Worktrees and branches are \
+                         kept.",
+                    ),
+                );
+                match about_agent {
+                    true => format!(
+                        "{} {warning}",
+                        tr(
+                            "Hay un agente en progreso en esta sesión.",
+                            "An agent is still in progress in this session."
+                        )
+                    ),
+                    false => warning,
+                }
+            }
+        };
         let buttons: Vec<_> = answers
             .iter()
             .enumerate()
@@ -332,12 +362,7 @@ impl ReviewView {
                     .on_click(cx.listener(move |v, _, _, cx| v.answer_close(answer, cx)))
             })
             .collect();
-        Some(modal_box(
-            "close-terminal-modal",
-            title,
-            body.into(),
-            buttons,
-        ))
+        Some(modal_box("close-terminal-modal", title, body, buttons))
     }
 
     /// What the bar calls a tab. With workers in it, each entry starts with its branch or
