@@ -1,14 +1,109 @@
 //! Pi's JSONL RPC. A prompt response acknowledges the command. Only agent_settled
 //! covers a whole run, including automatic retries, compaction and follow-ups.
 use super::{Action, Input, Protocol};
-use pr00fview_core::domain::session::{Ask, Choice, Happened, MAX_ASKS, ToolState};
+use pr00fview_core::domain::session::{Ask, Choice, Happened, MAX_ASKS, Model, Slash, ToolState};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 pub(super) const ARGS: &[&str] = &["--mode", "rpc", "--no-session"];
 
 #[derive(Default)]
+struct Discovery {
+    commands: Option<Vec<Slash>>,
+    models: Option<Vec<PiModel>>,
+    current: Option<PiModel>,
+    ready: bool,
+}
+
+struct PiModel {
+    provider: String,
+    id: String,
+    choice: Model,
+}
+
+impl PiModel {
+    fn parse(value: &Value) -> Option<Self> {
+        let provider = value["provider"].as_str()?;
+        let id = value["id"].as_str()?;
+        if provider.trim().is_empty() || id.trim().is_empty() {
+            return None;
+        }
+        let name = value["name"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(id);
+        // Model IDs often contain slashes. Escape the provider only, and send
+        // the original pair back to Pi without parsing the display key.
+        let key = provider.replace('%', "%25").replace('/', "%2F");
+        let mut efforts = Vec::new();
+        if value["reasoning"] == true {
+            let map = &value["thinkingLevelMap"];
+            for level in ["off", "minimal", "low", "medium", "high", "xhigh", "max"] {
+                // A null mapping hides a level. The top two are opt-in.
+                if map
+                    .get(level)
+                    .map_or(!matches!(level, "xhigh" | "max"), Value::is_string)
+                {
+                    efforts.push(level.to_owned());
+                }
+            }
+        }
+        Some(Self {
+            provider: provider.into(),
+            id: id.into(),
+            choice: Model {
+                id: format!("{key}/{id}"),
+                name: format!("{name} ({provider})"),
+                efforts,
+            },
+        })
+    }
+}
+
+fn commands(data: &Value) -> Vec<Slash> {
+    data["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let name = item["name"].as_str()?.trim().trim_start_matches('/');
+            if name.is_empty() || name.contains(char::is_whitespace) {
+                return None;
+            }
+            Some(Slash {
+                name: name.into(),
+                about: item["description"].as_str().unwrap_or_default().into(),
+            })
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct Tune {
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+enum Change {
+    Model(String),
+    Effort(String),
+}
+
+fn refused(model: bool, effort: bool, why: String) -> Action {
+    Action::Tell(Happened::Refused { model, effort, why })
+}
+
+#[derive(Default)]
 pub(super) struct Pi {
+    initializing: bool,
+    discovery: Option<Discovery>,
+    models: Vec<PiModel>,
+    current: Option<String>,
+    effort: Option<String>,
+    tune: Tune,
+    changing: Option<Change>,
+    next_change: u64,
+    waiting: Option<String>,
     turn: u64,
     prompt_id: String,
     running: bool,
@@ -25,6 +120,203 @@ fn cancelled(id: &str) -> Action {
 }
 
 impl Pi {
+    fn start(&mut self, data: &Value, out: &mut Vec<Action>) {
+        // Older bridges acknowledge get_state with no session data and only
+        // accept prompts from here on.
+        if data.as_object().is_none_or(|state| state.is_empty()) {
+            out.push(Action::Tell(Happened::Ready));
+            return;
+        }
+        self.effort = data["thinkingLevel"].as_str().map(str::to_owned);
+        self.discovery = Some(Discovery {
+            current: PiModel::parse(&data["model"]),
+            ..Discovery::default()
+        });
+        out.push(Action::Send(json!({"id":"commands","type":"get_commands"})));
+        out.push(Action::Send(
+            json!({"id":"models","type":"get_available_models"}),
+        ));
+        // A known request gives us a way to signal Ready even if this Pi
+        // silently ignores an optional command. Late replies can still arrive.
+        out.push(Action::Send(json!({"id":"ready","type":"get_state"})));
+    }
+
+    fn discover(&mut self, id: &str, data: &Value, out: &mut Vec<Action>) {
+        let Some(mut discovery) = self.discovery.take() else {
+            return;
+        };
+        match id {
+            "commands" => discovery.commands = Some(commands(data)),
+            "models" => {
+                discovery.models = Some(
+                    data["models"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(PiModel::parse)
+                        .collect(),
+                )
+            }
+            "ready" if !discovery.ready => {
+                discovery.ready = true;
+                out.push(Action::Tell(Happened::Ready));
+            }
+            _ => {}
+        }
+        let Discovery {
+            commands: Some(commands),
+            models: Some(models),
+            current,
+            ready,
+        } = discovery
+        else {
+            self.discovery = Some(discovery);
+            return;
+        };
+        // Prefer catalog metadata when get_state only gave an ID, but keep
+        // the current model even if it's absent from get_available_models.
+        self.models = models;
+        if let Some(current) = current {
+            self.current = Some(current.choice.id.clone());
+            if let Some(i) = self
+                .models
+                .iter()
+                .position(|m| m.choice.id == current.choice.id)
+            {
+                self.models[..=i].rotate_right(1);
+            } else {
+                self.models.insert(0, current);
+            }
+        }
+        let mut seen = HashSet::new();
+        self.models.retain(|m| seen.insert(m.choice.id.clone()));
+        out.push(Action::Tell(Happened::Catalog {
+            commands,
+            models: self.models.iter().map(|m| m.choice.clone()).collect(),
+        }));
+        self.report_effort(out);
+        if !ready {
+            out.push(Action::Tell(Happened::Ready));
+        }
+    }
+
+    fn report_effort(&mut self, out: &mut Vec<Action>) {
+        self.effort = self.effort.take().filter(|level| self.supports(level));
+        out.push(Action::Tell(Happened::Effort(self.effort.clone())));
+    }
+
+    // Pi handles commands asynchronously. Apply changes between turns, one
+    // at a time, so a prompt cannot race set_model or use the previous effort.
+    fn advance(&mut self, out: &mut Vec<Action>) {
+        if self.running || self.changing.is_some() {
+            return;
+        }
+        if let Some(id) = self.tune.model.take()
+            && self.current.as_ref() != Some(&id)
+        {
+            if let Some(model) = self.models.iter().find(|m| m.choice.id == id) {
+                self.next_change += 1;
+                self.changing = Some(Change::Model(id));
+                out.push(Action::Send(
+                    json!({"type":"set_model","id":format!("tune-{}",self.next_change),
+                    "provider":model.provider,"modelId":model.id}),
+                ));
+                return;
+            }
+            out.push(refused(
+                true,
+                self.tune.effort.take().is_some(),
+                format!("Unknown Pi model: {id}"),
+            ));
+        }
+        if let Some(level) = self.tune.effort.take() {
+            if self.supports(&level) {
+                self.next_change += 1;
+                out.push(Action::Send(
+                    json!({"type":"set_thinking_level","id":format!("tune-{}",self.next_change),
+                    "level":level}),
+                ));
+                self.changing = Some(Change::Effort(level));
+                return;
+            }
+            out.push(refused(
+                false,
+                true,
+                format!("Unsupported Pi thinking level: {level}"),
+            ));
+        }
+        if let Some(text) = self.waiting.take() {
+            self.turn += 1;
+            self.prompt_id = self.turn.to_string();
+            self.running = true;
+            self.message += 1;
+            self.streamed = 0;
+            self.failure = None;
+            out.push(Action::Send(
+                json!({"id":self.prompt_id,"type":"prompt","message":text}),
+            ));
+        }
+    }
+
+    fn supports(&self, level: &str) -> bool {
+        self.models.iter().any(|m| {
+            Some(&m.choice.id) == self.current.as_ref()
+                && m.choice.efforts.iter().any(|e| e == level)
+        })
+    }
+
+    fn changed(&mut self, frame: &Value, error: impl Fn() -> String, out: &mut Vec<Action>) {
+        let success = frame["success"] == true;
+        match (&self.changing, frame["command"].as_str()) {
+            (Some(Change::Model(id)), Some("set_model")) => {
+                let applied = PiModel::parse(&frame["data"]);
+                if success && applied.is_none_or(|m| m.choice.id == *id) {
+                    self.current = Some(id.clone());
+                    if self
+                        .effort
+                        .as_ref()
+                        .is_some_and(|level| !self.supports(level))
+                    {
+                        self.effort = None;
+                        out.push(Action::Tell(Happened::Effort(None)));
+                    }
+                    // Pi can adjust the level on a model switch. Read it back
+                    // unless the next request is about to set it explicitly.
+                    if self
+                        .tune
+                        .effort
+                        .as_ref()
+                        .is_none_or(|level| !self.supports(level))
+                    {
+                        out.push(Action::Send(
+                            json!({"type":"get_state","id":format!("state-{}",self.next_change)}),
+                        ));
+                    }
+                } else if self.tune.model.is_none() {
+                    out.push(refused(
+                        true,
+                        self.tune.effort.take().is_some(),
+                        if success {
+                            "Pi selected a different model".into()
+                        } else {
+                            error()
+                        },
+                    ));
+                }
+            }
+            (Some(Change::Effort(level)), Some("set_thinking_level")) => {
+                if success {
+                    self.effort = Some(level.clone());
+                    out.push(Action::Tell(Happened::Effort(self.effort.clone())));
+                } else if self.tune.effort.is_none() {
+                    out.push(refused(false, true, error()));
+                }
+            }
+            _ => return,
+        }
+        self.changing = None;
+    }
+
     fn finish(&mut self, why: Option<String>, out: &mut Vec<Action>) {
         self.running = false;
         self.aborting = false;
@@ -34,6 +326,11 @@ impl Pi {
 
     fn response(&mut self, frame: &Value, out: &mut Vec<Action>) -> Result<(), String> {
         let success = frame["success"] == true;
+        let data = if success {
+            &frame["data"]
+        } else {
+            &Value::Null
+        };
         let error = || {
             frame["error"]
                 .as_str()
@@ -41,11 +338,34 @@ impl Pi {
                 .to_owned()
         };
         match frame["command"].as_str() {
-            Some("get_state") if self.turn == 0 && frame["id"] == "init" => {
+            Some("get_state") if self.initializing && frame["id"] == "init" => {
+                self.initializing = false;
                 if !success {
                     return Err(error());
                 }
-                out.push(Action::Tell(Happened::Ready));
+                self.start(data, out);
+            }
+            Some("get_state") if frame["id"] == "ready" => {
+                self.discover("ready", &Value::Null, out)
+            }
+            Some("get_commands") if frame["id"] == "commands" => {
+                self.discover("commands", data, out);
+            }
+            Some("get_available_models") if frame["id"] == "models" => {
+                self.discover("models", data, out);
+            }
+            Some("set_model" | "set_thinking_level")
+                if frame["id"] == format!("tune-{}", self.next_change) =>
+            {
+                self.changed(frame, error, out);
+            }
+            Some("get_state")
+                if success && frame["id"] == format!("state-{}", self.next_change) =>
+            {
+                if let Some(level) = data["thinkingLevel"].as_str() {
+                    self.effort = Some(level.to_owned());
+                    self.report_effort(out);
+                }
             }
             Some("prompt") if self.running && !self.aborting && frame["id"] == self.prompt_id => {
                 if !success {
@@ -214,17 +534,18 @@ impl Protocol for Pi {
     fn handle(&mut self, input: Input) -> Result<Vec<Action>, String> {
         let mut out = Vec::new();
         match input {
-            Input::Start(_) => out.push(Action::Send(json!({"id":"init","type":"get_state"}))),
-            Input::Prompt(text) => {
-                self.turn += 1;
-                self.prompt_id = self.turn.to_string();
-                self.running = true;
-                self.message += 1;
-                self.streamed = 0;
-                self.failure = None;
-                out.push(Action::Send(
-                    json!({"id":self.prompt_id,"type":"prompt","message":text}),
-                ));
+            Input::Start(_) => {
+                self.initializing = true;
+                out.push(Action::Send(json!({"id":"init","type":"get_state"})));
+            }
+            Input::Prompt(text) => self.waiting = Some(text),
+            Input::Tune(model, effort) => {
+                if model.is_some() {
+                    self.tune.model = model;
+                }
+                if effort.is_some() {
+                    self.tune.effort = effort;
+                }
             }
             Input::Answer(ask, choice) => {
                 if let Some(id) = self.pending.remove(&ask) {
@@ -242,14 +563,14 @@ impl Protocol for Pi {
                     json!({"id":format!("abort-{}",self.turn),"type":"abort"}),
                 ));
             }
+            Input::Cancel if self.waiting.take().is_some() => {
+                self.finish(Some("Cancelled".into()), &mut out)
+            }
             Input::Cancel => {}
-            Input::Steer(_)
-            | Input::Mode(_)
-            | Input::Reply(..)
-            | Input::Tune(..)
-            | Input::Background => {}
+            Input::Steer(_) | Input::Mode(_) | Input::Reply(..) | Input::Background => {}
             Input::Frame(frame) => self.event(&frame, &mut out)?,
         }
+        self.advance(&mut out);
         Ok(out)
     }
 }
@@ -260,6 +581,252 @@ mod tests {
 
     fn frame(pi: &mut Pi, frame: Value) -> Vec<Action> {
         pi.handle(Input::Frame(frame)).unwrap()
+    }
+
+    fn response(pi: &mut Pi, id: &str, command: &str, data: Value) -> Vec<Action> {
+        frame(
+            pi,
+            json!({"type":"response","id":id,"command":command,"success":true,"data":data}),
+        )
+    }
+
+    fn discover(pi: &mut Pi) {
+        pi.handle(Input::Start(Default::default())).unwrap();
+        let current = json!({"provider":"b","id":"org/one","name":"One","reasoning":true,
+            "thinkingLevelMap":{"minimal":null,"xhigh":"extra"}});
+        let start = response(
+            pi,
+            "init",
+            "get_state",
+            json!({"model":{"provider":"b","id":"org/one"},"thinkingLevel":"xhigh"}),
+        );
+        assert!(
+            matches!(start.as_slice(), [Action::Send(c), Action::Send(m), ..]
+            if c["type"] == "get_commands" && m["type"] == "get_available_models")
+        );
+        let models = json!({"models":[{"provider":"a","id":"org/one","reasoning":false},
+            current, current, {"id":"missing-provider"}, {"provider":"c","id":"two","reasoning":true}]});
+        assert!(response(pi, "models", "get_available_models", models).is_empty());
+        let ready = response(
+            pi,
+            "commands",
+            "get_commands",
+            json!({"commands":[
+            {"name":"skill:review","description":"Review"}, {"name":""}, {}]}),
+        );
+        assert!(matches!(ready.as_slice(), [
+            Action::Tell(Happened::Catalog{commands,models}),
+            Action::Tell(Happened::Effort(Some(level))),
+            Action::Tell(Happened::Ready)
+        ] if commands.len() == 1 && commands[0].name == "skill:review" && commands[0].about == "Review"
+            && models.len() == 3 && models[0].id == "b/org/one" && models[1].id == "a/org/one"
+            && models[0].efforts == ["off","low","medium","high","xhigh"]
+            && models[1].efforts.is_empty() && level == "xhigh"));
+    }
+
+    #[test]
+    fn discovers_commands_and_provider_qualified_models_before_ready() {
+        discover(&mut Pi::default());
+    }
+
+    #[test]
+    fn changes_for_the_next_turn_wait_for_settlement_and_both_acknowledgements() {
+        let mut pi = Pi::default();
+        discover(&mut pi);
+        pi.handle(Input::Prompt("first".into())).unwrap();
+        assert!(
+            pi.handle(Input::Tune(Some("c/two".into()), None))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            pi.handle(Input::Tune(None, Some("medium".into())))
+                .unwrap()
+                .is_empty()
+        );
+        let end = frame(&mut pi, json!({"type":"agent_settled"}));
+        assert!(
+            matches!(end.as_slice(), [Action::Tell(Happened::Stopped{why:None}), Action::Send(f)]
+            if f == &json!({"type":"set_model","id":"tune-1","provider":"c","modelId":"two"}))
+        );
+        assert!(pi.handle(Input::Prompt("next".into())).unwrap().is_empty());
+        assert!(response(&mut pi, "tune-2", "set_model", json!({})).is_empty());
+        let effort = response(
+            &mut pi,
+            "tune-1",
+            "set_model",
+            json!({"provider":"c","id":"two"}),
+        );
+        assert!(
+            matches!(effort.as_slice(),[Action::Tell(Happened::Effort(None)), Action::Send(f)] if f ==
+            &json!({"type":"set_thinking_level","id":"tune-2","level":"medium"}))
+        );
+        let sent = response(&mut pi, "tune-2", "set_thinking_level", Value::Null);
+        assert!(
+            matches!(sent.as_slice(),[Action::Tell(Happened::Effort(Some(level))),Action::Send(f)]
+            if level == "medium" && f["type"] == "prompt" && f["message"] == "next")
+        );
+    }
+
+    #[test]
+    fn switching_provider_preserves_the_raw_id_and_clears_incompatible_effort() {
+        let mut pi = Pi::default();
+        discover(&mut pi);
+        let sent = pi
+            .handle(Input::Tune(Some("a/org/one".into()), None))
+            .unwrap();
+        assert!(matches!(sent.as_slice(), [Action::Send(f)]
+            if f["provider"] == "a" && f["modelId"] == "org/one"));
+        let changed = response(
+            &mut pi,
+            "tune-1",
+            "set_model",
+            json!({"provider":"a","id":"org/one"}),
+        );
+        assert!(
+            matches!(changed.as_slice(),[Action::Tell(Happened::Effort(None)), Action::Send(f)]
+            if f["type"] == "get_state")
+        );
+        let refused = pi.handle(Input::Tune(None, Some("high".into()))).unwrap();
+        assert!(matches!(
+            refused.as_slice(),
+            [Action::Tell(Happened::Refused {
+                model: false,
+                effort: true,
+                ..
+            })]
+        ));
+    }
+
+    #[test]
+    fn a_late_state_cannot_overwrite_a_newer_effort() {
+        let mut pi = Pi::default();
+        discover(&mut pi);
+        pi.handle(Input::Tune(Some("c/two".into()), None)).unwrap();
+        let changed = response(
+            &mut pi,
+            "tune-1",
+            "set_model",
+            json!({"provider":"c","id":"two"}),
+        );
+        assert!(matches!(changed.last(), Some(Action::Send(f)) if f["id"] == "state-1"));
+        pi.handle(Input::Tune(None, Some("high".into()))).unwrap();
+        let applied = response(&mut pi, "tune-2", "set_thinking_level", Value::Null);
+        assert!(
+            matches!(applied.as_slice(), [Action::Tell(Happened::Effort(Some(level)))] if level == "high")
+        );
+        assert!(
+            response(
+                &mut pi,
+                "state-1",
+                "get_state",
+                json!({"thinkingLevel":"low"})
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn invalid_choices_and_rpc_failures_are_nonfatal_and_do_not_apply_dependent_effort() {
+        let mut pi = Pi::default();
+        discover(&mut pi);
+        let unknown = pi
+            .handle(Input::Tune(Some("org/one".into()), None))
+            .unwrap();
+        assert!(matches!(
+            unknown.as_slice(),
+            [Action::Tell(Happened::Refused {
+                model: true,
+                effort: false,
+                ..
+            })]
+        ));
+        for level in ["minimal", "max", "invalid"] {
+            let invalid = pi.handle(Input::Tune(None, Some(level.into()))).unwrap();
+            assert!(matches!(
+                invalid.as_slice(),
+                [Action::Tell(Happened::Refused {
+                    model: false,
+                    effort: true,
+                    ..
+                })]
+            ));
+        }
+        pi.handle(Input::Tune(Some("c/two".into()), Some("low".into())))
+            .unwrap();
+        let failed = frame(
+            &mut pi,
+            json!({"type":"response","command":"set_model","id":"tune-1",
+            "success":false,"error":"unavailable"}),
+        );
+        assert!(
+            matches!(failed.as_slice(),[Action::Tell(Happened::Refused {model:true,effort:true,why})]
+            if why.contains("unavailable"))
+        );
+        pi.handle(Input::Tune(None, Some("low".into()))).unwrap();
+        assert!(pi.handle(Input::Prompt("later".into())).unwrap().is_empty());
+        let failed = frame(
+            &mut pi,
+            json!({"type":"response","command":"set_thinking_level","id":"tune-2",
+            "success":false,"error":"denied"}),
+        );
+        assert!(
+            matches!(failed.as_slice(),[Action::Tell(Happened::Refused {model:false,effort:true,why}),
+            Action::Send(f)] if why.contains("denied") && f["message"] == "later")
+        );
+    }
+
+    #[test]
+    fn unsupported_discovery_and_late_replies_do_not_hold_or_repeat_ready() {
+        let mut pi = Pi::default();
+        pi.handle(Input::Start(Default::default())).unwrap();
+        response(
+            &mut pi,
+            "init",
+            "get_state",
+            json!({"model":{"provider":"p","id":"m"}}),
+        );
+        let ready = response(&mut pi, "ready", "get_state", json!({}));
+        assert!(matches!(ready.as_slice(), [Action::Tell(Happened::Ready)]));
+        assert!(
+            frame(
+                &mut pi,
+                json!({"type":"response","id":"commands","command":"get_commands",
+            "success":false,"error":"unsupported"})
+            )
+            .is_empty()
+        );
+        let late = frame(
+            &mut pi,
+            json!({"type":"response","id":"models","command":"get_available_models",
+            "success":false,"error":"unsupported"}),
+        );
+        assert!(
+            matches!(late.as_slice(),[Action::Tell(Happened::Catalog{commands,models}),
+            Action::Tell(Happened::Effort(None))] if commands.is_empty() && models[0].id == "p/m")
+        );
+        assert!(response(&mut pi, "ready", "get_state", json!({})).is_empty());
+    }
+
+    #[test]
+    fn cancelling_a_waiting_prompt_never_starts_it_after_a_late_ack() {
+        let mut pi = Pi::default();
+        discover(&mut pi);
+        pi.handle(Input::Tune(None, Some("low".into()))).unwrap();
+        assert!(
+            pi.handle(Input::Prompt("cancel me".into()))
+                .unwrap()
+                .is_empty()
+        );
+        let cancel = pi.handle(Input::Cancel).unwrap();
+        assert!(
+            matches!(cancel.as_slice(), [Action::Tell(Happened::Stopped {why:Some(why)})]
+            if why == "Cancelled")
+        );
+        let late = response(&mut pi, "tune-1", "set_thinking_level", Value::Null);
+        assert!(
+            matches!(late.as_slice(), [Action::Tell(Happened::Effort(Some(level)))] if level == "low")
+        );
     }
 
     #[test]
