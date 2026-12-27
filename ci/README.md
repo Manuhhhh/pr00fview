@@ -1,8 +1,8 @@
 # Quality gates (`ci/quality.sh`)
 
-One script runs every quality gate, locally and in GitLab: toolchain preflight, locked fetch,
-rustfmt check, clippy with warnings denied, and the workspace tests, which include the
-dependency-boundary architecture suite. GitLab runs it as the `quality` job in `.gitlab-ci.yml`.
+One script runs every quality gate, locally and in GitLab: toolchain preflight, the launcher
+check (`ci/test-flint.sh`), locked fetch, rustfmt check, clippy with warnings denied, and the
+workspace tests, which include the dependency-boundary architecture suite. GitLab runs it as the `quality` job in `.gitlab-ci.yml`.
 
 ## Quick path
 

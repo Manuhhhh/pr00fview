@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Quality gate: toolchain and native-lib preflight, locked fetch, rustfmt check,
-# strict clippy, workspace tests (which include the dependency-boundary architecture suite).
+# Quality gate: toolchain and native-lib preflight, launcher check (ci/test-flint.sh),
+# locked fetch, rustfmt check, strict clippy, workspace tests (which include the
+# dependency-boundary architecture suite).
 #
 # Usage (from any directory):
 #   bash ci/quality.sh                          # online, as in GitLab CI
@@ -66,6 +67,7 @@ fi
 # from Cargo.lock, which an offline cache does not hold. The build needs only the host.
 HOST="$(rustc -vV | sed -n 's/^host: //p')"
 
+run "flint launcher" bash ci/test-flint.sh
 run "fetch (locked, host target)" cargo fetch --locked --target "$HOST"
 run "fmt" cargo fmt --all --check
 run "clippy (workspace, all targets, deny warnings)" \

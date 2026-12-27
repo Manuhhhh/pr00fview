@@ -171,7 +171,7 @@ pub(super) const PLAN: &str = " [Pr00fview] For each user goal until parallel pl
     P command list, P command set for missing commands, then P command run <label> --wait \
     with long timeout or in background. Quick work stays in shell. \
     Keep simple or conflicting work sequential. Split substantial work into independent tasks \
-    with disjoint files, clear deliverables and checks. Put dependency numbers in titles. \
+    with disjoint files, clear deliverables and checks. Record dependencies with P task add \"<title>\" --after <number>. \
     Group parallel tasks via P task add \"<title>\" --batch <wave>. Avoid nested workers. \
     For approved work launch ready unclaimed tasks concurrently, one branch and worktree each, \
     via P spawn <branch> \"<scope, checks and reporting>\" --task <number>, never git worktree \
