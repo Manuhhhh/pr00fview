@@ -76,6 +76,8 @@ pub(super) enum Field {
     SliderValue,
     /// The search over the extension cards.
     ExtensionSettings,
+    /// The search over the keybinds.
+    KeySearch,
     /// The link of a repository to install extensions from.
     ExtensionLink,
     /// The name of the branch of a new worktree.
@@ -108,7 +110,7 @@ fn is_space(typed: &Keystroke) -> bool {
 }
 
 impl Field {
-    const ALL: [Self; 24] = [
+    const ALL: [Self; 25] = [
         Self::Files,
         Self::Code,
         Self::Theorems,
@@ -129,6 +131,7 @@ impl Field {
         Self::ImageName,
         Self::SliderValue,
         Self::ExtensionSettings,
+        Self::KeySearch,
         Self::ExtensionLink,
         Self::Worktree,
         Self::WorktreeStart,
@@ -209,7 +212,7 @@ pub(super) struct Navigator {
     /// The brief message at the bottom, and how many have been shown.
     pub(in crate::ui) banner: Option<String>,
     pub(in crate::ui) banners: u64,
-    inputs: [Entity<Editor>; 24],
+    inputs: [Entity<Editor>; Field::ALL.len()],
     pub(super) files: Arc<Vec<PathBuf>>,
     pub(super) catalog: catalog::Catalog,
     pub(super) has_lean: bool,
@@ -300,7 +303,8 @@ impl Navigator {
                     | Field::SoundName
                     | Field::ImageName
                     | Field::SliderValue
-                    | Field::ExtensionSettings => cx.notify(),
+                    | Field::ExtensionSettings
+                    | Field::KeySearch => cx.notify(),
                     Field::ExtensionLink => view.link_changed(cx),
                     Field::Worktree => view.plan_worktree(cx),
                     Field::PrBase => view.pull_base_changed(cx),
@@ -1329,6 +1333,7 @@ impl ReviewView {
                     | Field::ImageName
                     | Field::SliderValue
                     | Field::ExtensionSettings
+                    | Field::KeySearch
                     | Field::Worktree
                     | Field::WorktreeStart
                     | Field::Terminals => {}

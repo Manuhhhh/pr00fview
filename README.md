@@ -878,6 +878,9 @@ If a chosen font is no longer installed, the default one is used and a notice sa
 ## Keyboard shortcuts
 
 **Settings → Keybinds** lists the keys of every command under the place where they work.
+Type words from a command name in the search box to filter the list. To search by assigned keys,
+start with `key:`. For example, `key:t` finds shortcuts that use T, and `key:ctrl+shift` finds
+shortcuts that use both modifiers in the same combination.
 Click the box with the keys and press the new ones: **Esc** or another click cancels, and
 **Remove**, shown meanwhile, leaves the command without any. **Reset** gives back the usual ones
 of a command, and **Reset all** those of every one. Changes apply at once
