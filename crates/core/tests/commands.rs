@@ -474,17 +474,27 @@ fn a_queued_or_running_command_of_a_removed_folder_is_kept_and_counted() {
 }
 
 #[test]
-fn a_gone_folder_loses_only_what_can_be_had_again() {
+fn a_folder_that_is_not_absolute_forgets_nothing() {
+    let mut queue = Queue::default();
+    let id = queue.declare(Path::new(W), "lint", "l", false).unwrap();
+    for folder in ["", "w", "."] {
+        assert_eq!(queue.forget_under(Path::new(folder)), (vec![], 0));
+    }
+    assert!(queue.declaration(id).is_some());
+}
+
+#[test]
+fn a_gone_folder_loses_only_what_was_never_approved() {
     let mut queue = Queue::default();
     let w = Path::new(W);
-    let kept_by_repository = granted(&mut queue);
+    let granted_here = granted(&mut queue);
     let unapproved = queue.declare(w, "lint", "l", false).unwrap();
     let only_here = approved(&mut queue, "build", "b");
     let elsewhere = queue.declare(Path::new(X), "lint", "l", false).unwrap();
-    assert_eq!(
-        queue.forget_gone(|folder| folder == w),
-        vec![kept_by_repository, unapproved]
-    );
+    // The repository of a gone folder cannot be told: the same line granted by an
+    // unrelated one looks like its own, so no approved declaration is forgotten.
+    assert_eq!(queue.forget_gone(|folder| folder == w), vec![unapproved]);
+    assert!(queue.declaration(granted_here).is_some());
     assert!(queue.declaration(only_here).is_some());
     assert!(queue.declaration(elsewhere).is_some());
 }

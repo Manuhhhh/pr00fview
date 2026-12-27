@@ -467,18 +467,22 @@ impl Queue {
 
     /// Forgets what was declared in `folder`, which was removed, or below it. The grants of
     /// the repository stay. What is queued or running is kept: it has yet to say how it ends.
-    /// What was forgotten, and how many queued or running commands were kept.
+    /// What was forgotten, and how many queued or running commands were kept. A folder that
+    /// is not absolute names none: every path starts with the empty one.
     pub fn forget_under(&mut self, folder: &Path) -> (Vec<u64>, usize) {
+        if !folder.is_absolute() {
+            return (Vec::new(), 0);
+        }
         let busy = self.busy_folders().filter(|at| at.starts_with(folder));
         let busy = busy.count();
         (self.forget(|_, d| d.folder.starts_with(folder)), busy)
     }
 
-    /// Forgets what was declared in folders that are `gone` and can be had again: what was
-    /// never approved, and what the repository keeps its yes for. A folder may only be out of
-    /// reach for a while, so an approval held nowhere else stays.
+    /// Forgets what was declared and never approved in folders that are `gone`. A folder may
+    /// only be out of reach for a while, and the repository of a gone one cannot be told, so
+    /// a grant of the same line may be another repository's: approvals stay.
     pub fn forget_gone(&mut self, gone: impl Fn(&Path) -> bool) -> Vec<u64> {
-        self.forget(|queue, d| (!d.approved || queue.kept_by_grant(d)) && gone(&d.folder))
+        self.forget(|_, d| !d.approved && gone(&d.folder))
     }
 
     /// Forgets the declarations `which` picks, but those queued or running.
