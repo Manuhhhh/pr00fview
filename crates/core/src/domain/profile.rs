@@ -65,6 +65,147 @@ pub fn chosen<'a>(profiles: &'a [Profile], stored: &str) -> Result<Option<&'a Pr
     }
 }
 
+/// An edit the user asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    Create(Profile),
+    /// Gives the profile of this name these setups.
+    Set(Profile),
+    Rename {
+        name: String,
+        to: String,
+    },
+    Duplicate {
+        name: String,
+        to: String,
+    },
+    Delete {
+        name: String,
+    },
+    /// The default for what is new, `None` for no profile.
+    SetDefault(Option<String>),
+}
+
+/// Why an edit is not made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    EmptyName,
+    NameTaken,
+    /// No profile has the name the edit is about.
+    Missing,
+}
+
+/// What an edit does to the list, by position in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Effect {
+    Keep,
+    /// Adds one, a copy of the one at `like` when given.
+    Append {
+        profile: Profile,
+        like: Option<usize>,
+    },
+    Replace {
+        at: usize,
+        profile: Profile,
+    },
+    Remove {
+        at: usize,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Planned {
+    pub effect: Effect,
+    /// The default to store, empty for none. `None` leaves it as it is.
+    pub default: Option<String>,
+}
+
+/// What `change` does to `profiles`, with `default` the stored default. A renamed default
+/// follows its profile; a deleted one leaves none, never another.
+pub fn plan(profiles: &[Profile], default: &str, change: &Change) -> Result<Planned, Refused> {
+    let default = default.trim();
+    let at = |name: &str| {
+        let found = profiles.iter().position(|profile| profile.name == name);
+        found.ok_or(Refused::Missing)
+    };
+    // A name for the profile at `own`, if it has a place already.
+    let free = |name: &str, own: Option<usize>| match name.trim() {
+        "" => Err(Refused::EmptyName),
+        name => match at(name) {
+            Ok(other) if Some(other) != own => Err(Refused::NameTaken),
+            _ => Ok(name.to_owned()),
+        },
+    };
+    let mut stored = None;
+    let effect = match change {
+        Change::Create(new) => Effect::Append {
+            profile: tidy(new, free(&new.name, None)?),
+            like: None,
+        },
+        Change::Set(new) => Effect::Replace {
+            at: at(&new.name)?,
+            profile: tidy(new, new.name.clone()),
+        },
+        Change::Rename { name, to } => {
+            let index = at(name)?;
+            let to = free(to, Some(index))?;
+            if default == name && *name != to {
+                stored = Some(to.clone());
+            }
+            Effect::Replace {
+                at: index,
+                profile: Profile {
+                    name: to,
+                    ..profiles[index].clone()
+                },
+            }
+        }
+        Change::Duplicate { name, to } => {
+            let index = at(name)?;
+            Effect::Append {
+                profile: Profile {
+                    name: free(to, None)?,
+                    ..profiles[index].clone()
+                },
+                like: Some(index),
+            }
+        }
+        Change::Delete { name } => {
+            let index = at(name)?;
+            if default == name {
+                stored = Some(String::new());
+            }
+            Effect::Remove { at: index }
+        }
+        Change::SetDefault(name) => {
+            if let Some(name) = name {
+                at(name)?;
+            }
+            stored = Some(name.clone().unwrap_or_default());
+            Effect::Keep
+        }
+    };
+    Ok(Planned {
+        effect,
+        default: stored,
+    })
+}
+
+/// `profile` named `name`, an empty model or effort taken as not asked.
+fn tidy(profile: &Profile, name: String) -> Profile {
+    let mut profile = Profile {
+        name,
+        ..profile.clone()
+    };
+    for setup in [&mut profile.orchestrator, &mut profile.workers] {
+        let tuning = &mut setup.tuning;
+        for asked in [&mut tuning.model, &mut tuning.effort] {
+            asked.take_if(|text| text.is_empty());
+        }
+    }
+    profile
+}
+
 /// The chosen profile is not among those that were read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Missing;
