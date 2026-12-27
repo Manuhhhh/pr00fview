@@ -173,6 +173,9 @@ pub enum Happened {
     /// What the agent calls the point right before the prompt of the turn under way: the
     /// conversation can be taken back to it. Never sent by an agent that cannot do that.
     Checkpoint(String),
+    /// The agent did or did not go back to a checkpoint it was asked to. Never applied:
+    /// the owner of the conversation takes it back with [`Conversation::rewind`].
+    Rewound(Result<(), String>),
     Ready,
     Said {
         message: String,
@@ -262,6 +265,9 @@ pub struct Conversation {
     /// The prompts the conversation can be taken back to: the place of each in `entries`
     /// and what the agent calls the point before it, oldest first.
     pub checkpoints: Vec<(usize, String)>,
+    /// The place of the last prompt that began a turn: what [`Happened::Checkpoint`] is
+    /// about, whatever was added to the turn since.
+    pub prompted: Option<usize>,
 }
 
 /// At most `limit` bytes, cut between characters.
@@ -390,19 +396,27 @@ impl Conversation {
         self.stopping = false;
         self.since = 0;
         self.push(Entry::Prompt(text.into()));
+        self.prompted = self.entries.len().checked_sub(1);
         true
+    }
+
+    /// What the agent calls the point before the prompt at `at`, when the conversation can
+    /// be taken back to it now: not while a turn runs or waits for an answer.
+    pub fn checkpoint(&self, at: usize) -> Option<&str> {
+        if self.phase != Phase::Ready || !self.asks.is_empty() {
+            return None;
+        }
+        let found = self.checkpoints.iter().find(|c| c.0 == at)?;
+        Some(&found.1)
     }
 
     /// Forgets the prompt at `at` and all that followed, and gives what the agent calls the
     /// point before it. `None` while a turn runs or for a place without a checkpoint.
     pub fn rewind(&mut self, at: usize) -> Option<String> {
-        if self.phase != Phase::Ready || !self.asks.is_empty() {
-            return None;
-        }
-        let found = self.checkpoints.iter().position(|c| c.0 == at)?;
-        let id = self.checkpoints[found].1.clone();
-        self.checkpoints.truncate(found);
+        let id = self.checkpoint(at)?.to_owned();
+        self.checkpoints.retain(|c| c.0 < at);
         self.entries.truncate(at);
+        self.prompted = None;
         Some(id)
     }
 
@@ -584,9 +598,9 @@ impl Conversation {
             return;
         }
         match happened {
-            Happened::Steering | Happened::Steered(_) => {}
+            Happened::Steering | Happened::Steered(_) | Happened::Rewound(_) => {}
             Happened::Checkpoint(id) => {
-                let last = self.entries.iter().rposition(|e| matches!(e, Entry::Prompt(_)));
+                let last = self.prompted;
                 if let Some(at) = last.filter(|at| self.checkpoints.iter().all(|c| c.0 != *at)) {
                     self.checkpoints.push((at, id));
                 }
@@ -640,7 +654,10 @@ impl Conversation {
             }
             Happened::Session(id) if id.len() <= MAX_LABEL => self.session = Some(id),
             Happened::Session(_) => {}
-            Happened::Recalled(text) => self.push(Entry::Prompt(clean(&text))),
+            Happened::Recalled(text) => {
+                self.push(Entry::Prompt(clean(&text)));
+                self.prompted = self.entries.len().checked_sub(1);
+            }
             // What a report does not say stays: a continued conversation starts a new process.
             Happened::Usage(usage) => {
                 let old = self.usage.unwrap_or_default();
@@ -823,11 +840,22 @@ impl Conversation {
     }
 
     fn trim(&mut self) {
+        let before = self.entries.len();
         let extra = self.entries.len().saturating_sub(MAX_ENTRIES);
         self.entries.drain(..extra);
         let mut total: usize = self.entries.iter().map(Entry::len).sum();
         while total > MAX_TEXT && self.entries.len() > 1 {
             total -= self.entries.remove(0).len();
+        }
+        // Places in `entries` move with what was dropped from their start.
+        let dropped = before - self.entries.len();
+        if dropped > 0 {
+            self.checkpoints.retain_mut(|c| {
+                let kept = c.0.checked_sub(dropped);
+                c.0 = kept.unwrap_or_default();
+                kept.is_some()
+            });
+            self.prompted = self.prompted.and_then(|at| at.checked_sub(dropped));
         }
         if total > MAX_TEXT
             && let Some(Entry::Prompt(text) | Entry::Notice(text) | Entry::Message { text, .. }) =
@@ -1349,6 +1377,27 @@ mod tests {
         assert_eq!(c.rewind(1).as_deref(), Some("b"));
         assert_eq!(c.entries, [Entry::Prompt("one".into())]);
         assert_eq!(c.checkpoints, [(0, "a".into())]);
+    }
+
+    #[test]
+    fn a_checkpoint_is_of_the_prompt_that_began_the_turn_and_follows_dropped_entries() {
+        let mut c = ready();
+        assert!(c.prompt("one"));
+        c.record_steer("more".into());
+        c.apply(Happened::Checkpoint("a".into()));
+        assert_eq!(c.checkpoints, [(0, "a".into())]);
+        c.apply(Happened::Stopped { why: None });
+        assert!(c.prompt("two"));
+        c.apply(Happened::Checkpoint("b".into()));
+        for n in 0..MAX_ENTRIES - 1 {
+            c.apply(Happened::Said {
+                message: n.to_string(),
+                text: "x".into(),
+            });
+        }
+        // Both entries of the first turn are gone, the second prompt is now first.
+        assert_eq!(c.checkpoints, [(0, "b".into())]);
+        assert_eq!(c.entries[0], Entry::Prompt("two".into()));
     }
 
     #[test]

@@ -25,6 +25,8 @@ pub(super) struct Codex {
     chosen: Tuning,
     next_ask: u64,
     turn: Option<Turn>,
+    /// Only a thread with paginated history can be reverted.
+    reverts: bool,
 }
 
 #[derive(Default)]
@@ -185,7 +187,17 @@ impl Protocol for Codex {
                 .into_iter()
                 .collect()),
             // No modes here: what is granted is granted by Pr00fview.
-            Input::Mode(_) | Input::Reply(..) | Input::Background => Ok(Vec::new()),
+            Input::Mode(_) | Input::Reply(..) | Input::Background | Input::Seed(_) => {
+                Ok(Vec::new())
+            }
+            Input::Rewind(turn) => {
+                if !self.reverts || self.turn.is_some() || self.pending.is_some() {
+                    let why = "Codex cannot go back now".into();
+                    return Ok(vec![Action::Tell(Happened::Rewound(Err(why)))]);
+                }
+                let params = json!({"threadId":self.thread,"beforeTurnId":turn});
+                Ok(vec![self.call("thread/revert", params)])
+            }
             Input::Frame(v) => self.frame(v),
         }
     }
@@ -230,13 +242,16 @@ impl Codex {
             return Ok(vec![]);
         };
         turn.id = identifier(value)?.to_owned();
-        if turn.cancelling {
-            return Ok(vec![self.interrupt()]);
+        let mut out = Vec::new();
+        if self.reverts {
+            out.push(Action::Tell(Happened::Checkpoint(turn.id.clone())));
         }
-        Ok(turn
-            .waiting
-            .take()
-            .map_or_else(Vec::new, |text| self.steer(text)))
+        if turn.cancelling {
+            out.push(self.interrupt());
+        } else if let Some(text) = turn.waiting.take() {
+            out.extend(self.steer(text));
+        }
+        Ok(out)
     }
 
     fn ready() -> [Action; 2] {
@@ -472,6 +487,16 @@ impl Codex {
         if matches!(method, "model/list" | "skills/list") {
             return Ok(self.discovery(method, &v));
         }
+        if method == "thread/revert" {
+            // A refusal leaves the thread as it was.
+            let done = match v["error"].is_null() {
+                true => Ok(()),
+                false => Err(nonempty(&v["error"]["message"])
+                    .unwrap_or("Codex refused")
+                    .to_owned()),
+            };
+            return Ok(vec![Action::Tell(Happened::Rewound(done))]);
+        }
         if !v["error"].is_null() {
             if method == "turn/start" {
                 return Ok(self.failed_turn(&v["error"]));
@@ -487,8 +512,7 @@ impl Codex {
                     "cwd": self.cwd,
                     "approvalPolicy": "on-request",
                     "approvalsReviewer": "user",
-                    "sandbox": "workspace-write",
-                    "ephemeral": true
+                    "sandbox": "workspace-write"
                 });
                 Ok(vec![
                     Action::Send(json!({"method":"initialized","params":{}})),
@@ -497,6 +521,7 @@ impl Codex {
             }
             "thread/start" => {
                 self.thread = identifier(&result["thread"])?.to_owned();
+                self.reverts = result["thread"]["historyMode"] == "paginated";
                 // Older peers may return only a thread id, without model metadata.
                 if result.get("model").is_none() && result.get("modelProvider").is_none() {
                     return Ok(Self::ready().into());

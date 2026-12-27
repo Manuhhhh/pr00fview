@@ -1359,6 +1359,7 @@ impl Service {
             }
         }
         self.give_up_steers();
+        self.give_up_rewinds();
         self.tell_reports();
         self.submit_messages();
         self.leave_planning();
@@ -1440,13 +1441,22 @@ impl Service {
         let probe = self.watched().next().map(|_| self.probed + PROBE);
         // Nothing tells when the last group of an agent is gone, so it is looked at.
         let command = (self.commands.running() || acp::ending()).then(|| now + commands::LOOK);
-        [kill, frame, sync, idle, probe, command, self.next_unanswered()]
-            .into_iter()
-            .flatten()
-            .min()
-            .map_or(Duration::from_secs(60), |at| {
-                at.saturating_duration_since(now)
-            })
+        [
+            kill,
+            frame,
+            sync,
+            idle,
+            probe,
+            command,
+            self.next_unanswered(),
+            self.next_unrewound(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .map_or(Duration::from_secs(60), |at| {
+            at.saturating_duration_since(now)
+        })
     }
 
     fn run(mut self, received: Receiver<Work>, grace: Duration) {

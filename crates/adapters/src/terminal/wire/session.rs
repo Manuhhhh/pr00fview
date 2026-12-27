@@ -337,6 +337,8 @@ pub(super) fn decode_conversation(value: &Value) -> Option<Conversation> {
         checkpoints: read_list(&value["checkpoints"], |c| {
             Some((usize::try_from(c[0].as_u64()?).ok()?, c[1].as_str()?.into()))
         }),
+        // Only the service takes checkpoints.
+        prompted: None,
         reclaimed: read_list(&value["reclaimed"], |q| q.as_str().map(String::from)),
         reclaims: value["reclaims"].as_u64().unwrap_or(0),
         // Only the service adds to a turn.
@@ -439,6 +441,7 @@ mod tests {
             reclaimed: vec!["back".into()],
             reclaims: 2,
             checkpoints: vec![(0, "before".into())],
+            prompted: None,
             stopping: false,
             since: 7,
             compacting: true,

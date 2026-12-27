@@ -23,6 +23,13 @@ pub trait AgentSession: Send {
     fn tune(&self, model: Option<&str>, effort: Option<&str>);
     /// Leaves the command that runs going on by itself. Nothing where not supported.
     fn background(&self);
+    /// Forgets everything from the point called `point` on, by the name the agent gave
+    /// it, and answers with [`Happened::Rewound`](crate::domain::session::Happened). Only
+    /// for an agent that does it while running; its owner starts the others again.
+    fn rewind(&self, _point: &str) {}
+    /// The point the next prompt can be taken back to, for a continued conversation
+    /// whose agent does not tell it.
+    fn seed(&self, _point: &str) {}
     /// Stops the turn; a permission still waiting is answered as cancelled.
     fn cancel(&self);
 }
