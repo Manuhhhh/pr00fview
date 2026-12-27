@@ -19,6 +19,8 @@ pub(in crate::ui) use list::{ABOVE_WORKSPACES, activity_text};
 #[cfg(all(test, target_os = "linux"))]
 pub(in crate::ui) use overview::TaskRow;
 mod screen;
+mod task_popups;
+pub(in crate::ui) use task_popups::TaskPopups;
 pub(in crate::ui) mod to_worker;
 mod view;
 

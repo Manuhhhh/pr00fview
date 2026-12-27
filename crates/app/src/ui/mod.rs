@@ -722,6 +722,7 @@ struct ReviewView {
     lsp: lsp::Lsp,
     editing: editor_menu::EditorMenu,
     new_terminal: new_terminal::NewTerminal,
+    task_popups: terminals::TaskPopups,
     execution: execution::State,
     saving_language: bool,
     /// Preferences waiting to be written, and whether a write is running.
@@ -3141,6 +3142,7 @@ impl Render for ReviewView {
             .children(self.rename_field(cx))
             .children(self.window_menu(cx))
             .children(self.sound_modal(window, cx))
+            .children(self.task_popups(window, cx))
             .children(self.link_modal(cx))
             .children(self.worktrees_modal(cx))
             .children(self.toasts(cx))
@@ -3314,6 +3316,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService, instance:
                         lsp: Default::default(),
                         editing: Default::default(),
                         new_terminal: Default::default(),
+                        task_popups: Default::default(),
                         execution: Default::default(),
                         nav: Navigator::new(cx),
                         chat: chat::Chat::new(cx),

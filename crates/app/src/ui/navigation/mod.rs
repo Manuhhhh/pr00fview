@@ -57,6 +57,7 @@ pub(super) enum Field {
     Commit,
     History,
     HistoryFile,
+    TaskHistory,
     Branch,
     PrBase,
     PrTitle,
@@ -108,7 +109,7 @@ fn is_space(typed: &Keystroke) -> bool {
 }
 
 impl Field {
-    const ALL: [Self; 24] = [
+    const ALL: [Self; 25] = [
         Self::Files,
         Self::Code,
         Self::Theorems,
@@ -117,6 +118,7 @@ impl Field {
         Self::Commit,
         Self::History,
         Self::HistoryFile,
+        Self::TaskHistory,
         Self::Branch,
         Self::PrBase,
         Self::PrTitle,
@@ -209,7 +211,7 @@ pub(super) struct Navigator {
     /// The brief message at the bottom, and how many have been shown.
     pub(in crate::ui) banner: Option<String>,
     pub(in crate::ui) banners: u64,
-    inputs: [Entity<Editor>; 24],
+    inputs: [Entity<Editor>; 25],
     pub(super) files: Arc<Vec<PathBuf>>,
     pub(super) catalog: catalog::Catalog,
     pub(super) has_lean: bool,
@@ -1021,6 +1023,7 @@ impl ReviewView {
             .as_ref()
             .is_some_and(|d| d.editor.focus_handle(cx).is_focused(window));
         let covered = self.discard.is_some()
+            || self.task_popup_open()
             || self.terminals.closing.is_some()
             || self.terminals.to_worker.is_some()
             || self.worktrees.open.is_some()
@@ -1061,6 +1064,13 @@ impl ReviewView {
             self.welcome_key(&typed.key, window, cx);
             window.prevent_default();
             cx.stop_propagation();
+            return;
+        }
+        if self.task_popup_open() {
+            if self.task_popup_key(&typed.key, cx) {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
             return;
         }
         // Opening from the keyboard: Shift+Enter asks for a new window.
@@ -1319,6 +1329,7 @@ impl ReviewView {
                     | Field::Changes
                     | Field::History
                     | Field::HistoryFile
+                    | Field::TaskHistory
                     | Field::PrTitle
                     | Field::PrBody
                     | Field::Color

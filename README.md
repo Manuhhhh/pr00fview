@@ -811,6 +811,8 @@ The buttons at the top of the panel switch between **Diff** and **Tasks**. The c
 
 **Tasks** shows [the task list](#the-task-list) of the project of the terminal on screen and, floating under it, the **Commands** card of the [declared commands](#commands-agents-declare): what is running, what is queued, the result of the others and those ready to run, each tinted by its state, with a turning mark while it runs, **Stop** for what is running or queued and **Run** for the rest. **Add** writes a new one. The arrow in its header collapses and expands the card, and dragging its top border changes its height. Approval and the permission levels are in the **Permissions** button of the footer. With AI agents off the card is all the view holds; with declared commands off there is no card, except while something is still queued or running.
 
+Right-click a task and choose **Open details** to read its full title, state, batch and branch. **History** in the corner of **Tasks** lists every task in the project, newest first, including completed batches. Search by number, title, batch or branch. Select a result to read it. **Close** or **Esc** returns to the filtered list.
+
 ### Notes for an agent
 
 Write what you see in a diff on its lines and leave all of it, together, in the prompt of an agent.
