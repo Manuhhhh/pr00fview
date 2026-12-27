@@ -2727,8 +2727,17 @@ fn commands(seen: &Seen) -> &[CommandEntry] {
         .unwrap_or_default()
 }
 
+/// The user's yes to the line listed at `at`, returning once the service has applied it:
+/// the window and the agents speak over separate connections, which nothing else orders.
+fn approve(host: &Host, seen: &mut Seen, at: usize) {
+    send_approval(host, &commands(seen)[at]);
+    seen.until(host, "the approval", |s| {
+        commands(s)[at].declaration.approved
+    });
+}
+
 /// The user's yes, in the window, to what `entry` shows.
-fn approve(host: &Host, entry: &CommandEntry) {
+fn send_approval(host: &Host, entry: &CommandEntry) {
     let shown = &entry.declaration;
     host.send(Command::Commands(CommandAction::Approve {
         folder: shown.folder.clone(),
@@ -2760,10 +2769,7 @@ fn a_declared_folder_is_resolved_and_a_log_that_grows_without_end_is_emptied() {
     seen.until(&host, "the declaration", |s| commands(s).len() == 1);
     assert_eq!(commands(&seen)[0].declaration.folder, work);
 
-    approve(&host, &commands(&seen)[0]);
-    seen.until(&host, "the approval", |s| {
-        commands(s)[0].declaration.approved
-    });
+    approve(&host, &mut seen, 0);
     assert_eq!(agents::run_command(&me, &link, "test").unwrap(), id);
     until("the output", || work.join("printed").exists());
     let log = agents::listed(&me).unwrap()[0].log.clone().unwrap();
@@ -2817,7 +2823,13 @@ fn reusable_command_runs_literal_arguments_and_can_run_without_them() {
             .first()
             .is_some_and(|e| e.declaration.allow_args)
     });
-    approve(&host, &commands(&seen)[0]);
+    let told = |s: &Seen| {
+        let lists = s.updates.iter();
+        lists.filter(|u| matches!(u, Update::Commands(..))).count()
+    };
+    let before = told(&seen);
+    send_approval(&host, &commands(&seen)[0]);
+    seen.until(&host, "the answer", |s| told(s) > before);
     refused(
         agents::run_command(&me, &work, "test"),
         agents::Refused::NotApproved,
@@ -2871,10 +2883,7 @@ fn a_declared_command_runs_only_as_the_user_approved_it() {
     assert!(!commands(&seen)[0].declaration.approved);
     assert!(!ran.exists());
 
-    approve(&host, &commands(&seen)[0]);
-    seen.until(&host, "the approval", |s| {
-        commands(s)[0].declaration.approved
-    });
+    approve(&host, &mut seen, 0);
     // Approving runs nothing.
     assert!(!ran.exists());
     assert_eq!(agents::run_command(&me, &work, "test").unwrap(), id);
@@ -2947,7 +2956,7 @@ fn past_its_limit_the_orchestrator_is_told_and_nothing_stops_until_it_says() {
     .unwrap();
     it.seen
         .until(&it.host, "the declaration", |s| !commands(s).is_empty());
-    approve(&it.host, &commands(&it.seen)[0]);
+    approve(&it.host, &mut it.seen, 0);
     agents::run_command(&it.worker, &folder, "test").unwrap();
     it.seen.until(&it.host, "a passing run", |s| {
         commands(s)[0].declaration.longest.is_some()
@@ -2990,7 +2999,7 @@ fn a_change_while_it_runs_leaves_the_running_line_shown_as_running() {
     let work = sandbox.work().canonicalize().unwrap();
     let id = agents::declare(&me, &work, "test", "sleep 5", false, None).unwrap();
     seen.until(&host, "the declaration", |s| commands(s).len() == 1);
-    approve(&host, &commands(&seen)[0]);
+    approve(&host, &mut seen, 0);
     agents::run_command(&me, &work, "test").unwrap();
     seen.until(&host, "it running", |s| commands(s)[0].run.is_some());
 
@@ -3022,7 +3031,7 @@ fn only_who_asked_and_its_orchestrator_stop_a_command_and_the_user_always() {
     let id = agents::declare(&it.boss, &folder, "watch", "sleep 60", false, None).unwrap();
     it.seen
         .until(&it.host, "the declaration", |s| !commands(s).is_empty());
-    approve(&it.host, &commands(&it.seen)[0]);
+    approve(&it.host, &mut it.seen, 0);
     agents::run_command(&it.boss, &folder, "watch").unwrap();
     // The worker neither asked nor spawned who did.
     refused(
@@ -4651,10 +4660,7 @@ fn one_approval_covers_every_worktree_until_the_line_changes_or_it_is_removed() 
 
     let id = agents::declare(&me, &work, "test", "touch ran", false, None).unwrap();
     seen.until(&host, "the declaration", |s| commands(s).len() == 1);
-    approve(&host, &commands(&seen)[0]);
-    seen.until(&host, "the approval", |s| {
-        commands(s)[0].declaration.approved
-    });
+    approve(&host, &mut seen, 0);
     // Never declared in the other worktree: it runs there, in its own folder.
     let there = agents::run_command(&me, &other, "test").unwrap();
     assert_ne!(there, id);
@@ -4746,10 +4752,7 @@ fn removing_takes_the_approval_back_when_a_covered_worktree_is_gone() {
         let (work, other) = two_worktrees(&sandbox);
         let id = agents::declare(&me, &work, "test", "touch ran", false, None).unwrap();
         seen.until(&host, "the declaration", |s| commands(s).len() == 1);
-        approve(&host, &commands(&seen)[0]);
-        seen.until(&host, "the approval", |s| {
-            commands(s)[0].declaration.approved
-        });
+        approve(&host, &mut seen, 0);
         let there = agents::run_command(&me, &other, "test").unwrap();
         until("it to end", || {
             agents::listed(&me).unwrap().iter().all(|e| e.run.is_none())
@@ -4776,10 +4779,7 @@ fn a_removed_worktree_loses_its_commands_and_leaves_the_others_the_approval() {
     agents::declare(&me, &work, "lint", "true", false, None).unwrap();
     agents::declare(&me, &other, "test", "true", false, None).unwrap();
     seen.until(&host, "the declarations", |s| commands(s).len() == 2);
-    approve(&host, &commands(&seen)[1]);
-    seen.until(&host, "the approval", |s| {
-        commands(s)[1].declaration.approved
-    });
+    approve(&host, &mut seen, 1);
 
     // A folder that is not absolute names nothing: every path starts with the empty one.
     for folder in ["", "gone"] {
@@ -6065,10 +6065,7 @@ fn a_window_hears_which_of_its_tabs_declared_or_ran_each_command() {
 
     agents::declare(&inside(1), &work, "test", "true", false, None).unwrap();
     seen.until(&host, "the declarer", |s| used(s, "test") == Some(vec![1]));
-    approve(&host, &commands(&seen)[0]);
-    seen.until(&host, "the approval", |s| {
-        commands(s)[0].declaration.approved
-    });
+    approve(&host, &mut seen, 0);
     assert_eq!(used(&seen, "test"), Some(vec![1]), "approving is no use");
 
     agents::run_command(&inside(2), &work, "test").unwrap();
