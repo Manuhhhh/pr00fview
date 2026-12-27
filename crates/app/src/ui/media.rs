@@ -252,7 +252,9 @@ impl ReviewView {
             return self.pause_media(cx);
         }
         // At its end it starts over.
-        let from = match player.millis + 200 >= player.video.millis {
+        // With no known duration nothing is near the end.
+        let whole = player.video.millis;
+        let from = match whole > 0 && player.millis + 200 >= whole {
             true => 0,
             false => player.millis,
         };
@@ -347,6 +349,10 @@ impl ReviewView {
             return false;
         }
         if progress.ended {
+            // Where it ends is not known beforehand: playing again starts over.
+            if player.video.millis == 0 {
+                player.millis = 0;
+            }
             self.pause_media(cx);
             return false;
         }
@@ -510,7 +516,10 @@ impl ReviewView {
     }
 
     pub(super) fn full_screen_shown(&self) -> bool {
-        self.media.full.is_some() && (self.media_shown() || self.svg_shown())
+        self.media.full.is_some()
+            && !self.terminals.shown
+            && !self.settings_shown()
+            && (self.media_shown() || self.svg_shown())
     }
 
     pub(super) fn enter_full_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -955,6 +964,10 @@ mod tests {
             assert!(v.code_covered(), "the code is not on screen");
             v.enter_full_screen(w, cx);
             assert!(v.full_screen_shown());
+            // Over a terminal there is nothing of it to leave or to cover.
+            v.terminals.shown = true;
+            assert!(!v.full_screen_shown());
+            v.terminals.shown = false;
             assert!(v.media_key("escape", w, cx));
             assert!(!v.full_screen_shown() && v.media_shown());
             assert!(v.media_key("escape", w, cx));
