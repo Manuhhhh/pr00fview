@@ -226,7 +226,12 @@ fn main() {
                 kind,
                 allow_args,
             } => agents::command_set(label, command, *overrides, *kind, *allow_args),
-            cli::CommandMode::Run { label, wait, args } => agents::command_run(label, *wait, args),
+            cli::CommandMode::Run {
+                label,
+                wait,
+                verbose,
+                args,
+            } => agents::command_run(label, *wait, *verbose, args),
             cli::CommandMode::Stop(id) => agents::command_stop(*id),
             cli::CommandMode::List { all } => agents::command_list(*all),
         }),
