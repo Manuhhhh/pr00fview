@@ -2,8 +2,14 @@
 //! Allowing everything is never kept: it ends with the last window. A choice that cannot
 //! be stored or read is simply not remembered.
 
-use crate::preferences::{preference, save_preference};
+use super::Name;
+use crate::{
+    platform::{self, Folder},
+    preferences::{preference, save_preference, write_private},
+    sha256::sha256_hex,
+};
 use pr00fview_core::domain::agent::Agent;
+use std::{fs, io, path::PathBuf};
 
 const EDITS: &str = "chat-edits";
 const PLANNING: &str = "chat-planning";
@@ -66,5 +72,34 @@ pub(super) fn forget_tuning(agent: Agent, chosen: bool, level: bool) {
     }
     if level {
         store(&effort(agent), "");
+    }
+}
+
+/// A window from before resume can reopen a worker without saying it was one.
+/// Only its list and tab identify it. Never use a client-supplied list as a path.
+fn worker_file((list, tab): &Name) -> io::Result<PathBuf> {
+    let state = platform::folder(Folder::State)
+        .ok_or_else(|| io::Error::other("No user state directory"))?;
+    let key = sha256_hex(list.as_bytes());
+    Ok(state
+        .join("pr00fview/worker-tabs")
+        .join(format!("{key}-{tab}")))
+}
+
+pub(super) fn remember_worker(name: &Name) -> io::Result<()> {
+    write_private(&worker_file(name)?, b"")
+}
+
+pub(super) fn was_worker(name: &Name) -> bool {
+    // If the marker cannot be checked, do not grant global edits.
+    worker_file(name)
+        .and_then(|path| path.try_exists())
+        .unwrap_or(true)
+}
+
+/// Only closing the tab ends the restriction. A shutdown or a restart keeps it.
+pub(super) fn forget_worker(name: &Name) {
+    if let Ok(path) = worker_file(name) {
+        let _ = fs::remove_file(path);
     }
 }

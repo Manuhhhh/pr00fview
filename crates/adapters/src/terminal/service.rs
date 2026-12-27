@@ -19,7 +19,7 @@ use pr00fview_core::{
     },
     ports::{
         sound::Sounds,
-        terminal::{Command, Fault, MouseAction, SelectPoint, Undelivered, Update},
+        terminal::{Command, CommandAction, Fault, MouseAction, SelectPoint, Undelivered, Update},
     },
 };
 use serde_json::Value;
@@ -88,6 +88,9 @@ struct Client {
     stale: bool,
     /// A window shows the list; a program asking a question only greets it.
     window: bool,
+    /// Capabilities of this particular window, absent in older greetings.
+    confirm_worker: bool,
+    command_kinds: bool,
     published: Instant,
 }
 
@@ -392,6 +395,8 @@ impl Service {
                 size: (80, 24),
                 stale: false,
                 window: false,
+                confirm_worker: false,
+                command_kinds: false,
                 published: Instant::now() - FRAME,
             },
         );
@@ -449,6 +454,8 @@ impl Service {
                 (Some(version), Some(list)) => {
                     client.greeted = version == wire::VERSION;
                     client.list = list.to_string();
+                    client.confirm_worker = message["confirm_worker"] == true;
+                    client.command_kinds = message["command_kinds"] == true;
                     self.post(id, wire::welcome());
                 }
                 _ => {
@@ -474,7 +481,16 @@ impl Service {
         match command {
             // Only a client that said it is a window approves. Nothing checks that it is one:
             // any program of the user can say so, so this is not a sandbox.
-            Command::Commands(action) if window => self.command_action(action),
+            Command::Commands(action) if window => {
+                let legacy = !client.command_kinds && message.get("kind").is_none();
+                if let CommandAction::Approve { kind, .. } = &action
+                    && !legacy
+                    && message["kind"] != kind.name()
+                {
+                    return;
+                }
+                self.command_action(action, legacy);
+            }
             Command::Commands(_) => {}
             // Command lines may hold what only the user should read, as `status` gives an
             // orchestrator its own workers only.
@@ -518,7 +534,11 @@ impl Service {
                 for tab in gone {
                     self.send(id, &Update::Dismiss(tab));
                 }
-                self.restore_edits();
+                if message["ask"] == true {
+                    self.choose_edits(false);
+                } else {
+                    self.restore_edits();
+                }
                 self.send_commands(id);
                 self.send_agents(id, &list);
                 // Nothing was looked at while no window was there.
@@ -547,6 +567,7 @@ impl Service {
                 }
                 self.close_agent(&name);
                 self.close(&name);
+                remembered::forget_worker(&name);
             }
             Command::Show(tab) => {
                 client.shown = tab;
@@ -564,7 +585,7 @@ impl Service {
                 }
             }
             Command::Key(press) => {
-                let asked = shown.as_ref().filter(|_| window);
+                let asked = shown.as_ref().filter(|_| window && client.confirm_worker);
                 if let Some(name) = asked.filter(|name| self.sends_to_worker(name, &press)) {
                     let text = self.terminals.get(name).and_then(|t| t.message.clone());
                     let update = Update::Confirm { tab: name.1, text };
@@ -578,7 +599,14 @@ impl Service {
                     key: "enter".into(),
                     ..KeyPress::default()
                 };
-                self.key(Some((list, tab)), &enter);
+                // The worker may now be asking for a permission or have left.
+                let name = (list, tab);
+                if self.sends_to_worker(&name, &enter) {
+                    self.key(Some(name), &enter);
+                } else {
+                    let why = "The worker's prompt changed. Check it before sending again.";
+                    self.send(id, &Update::Failed(Fault::Service(why.into())));
+                }
             }
             Command::Enter { .. } => {}
             Command::Relay { tab, text } if window => {
@@ -586,7 +614,7 @@ impl Service {
                 self.probe(&name);
                 match self.relay(&name, &text) {
                     Ok(()) => {
-                        self.clear_draft(&name);
+                        self.clear_draft(&name, &text);
                         self.send(id, &Update::Relayed(tab));
                     }
                     Err(why) => {
@@ -627,9 +655,17 @@ impl Service {
                 at,
                 alt,
                 control,
-            } => self.input(shown, |emulator| {
-                emulator.mouse_report(button, action, at, alt, control)
-            }),
+            } => {
+                self.input(shown, |terminal| {
+                    let report = terminal
+                        .emulator
+                        .mouse_report(button, action, at, alt, control)?;
+                    // The program can move the insertion point without a key press.
+                    terminal.message = None;
+                    terminal.doubtful |= terminal.backslash;
+                    Some(report)
+                });
+            }
             Command::Copy => {
                 if let Some(text) = shown
                     .and_then(|name| self.terminals.get(&name))
@@ -1027,7 +1063,7 @@ impl Service {
         self.redraw(name);
     }
 
-    fn input(&mut self, name: Option<Name>, bytes: impl FnOnce(&Emulator) -> Option<Vec<u8>>) {
+    fn input(&mut self, name: Option<Name>, bytes: impl FnOnce(&mut Terminal) -> Option<Vec<u8>>) {
         let Some(name) = name else {
             return;
         };
@@ -1037,7 +1073,7 @@ impl Service {
         if terminal.state != TabState::Live {
             return;
         }
-        if let Some(bytes) = bytes(&terminal.emulator)
+        if let Some(bytes) = bytes(terminal)
             && terminal.input.try_send(bytes).is_ok()
         {
             terminal.typed = Instant::now();
@@ -1094,12 +1130,15 @@ impl Service {
     }
 
     /// Takes back a message of one line that went another way.
-    fn clear_draft(&mut self, name: &Name) {
+    fn clear_draft(&mut self, name: &Name, text: &str) {
         let Some(terminal) = self.terminals.get(name) else {
             return;
         };
-        let one_line = terminal.message.as_ref().is_some_and(|m| !m.contains('\n'));
-        if cfg!(windows) || !one_line {
+        if cfg!(windows)
+            || text.contains(['\n', '\r'])
+            || terminal.message.as_deref() != Some(text)
+            || terminal.presence.and_then(|p| p.activity) == Some(Activity::AwaitingReply)
+        {
             return;
         }
         for key in ["e", "u"] {
@@ -1108,8 +1147,8 @@ impl Service {
                 control: true,
                 ..KeyPress::default()
             };
-            self.input(Some(name.clone()), |emulator| {
-                encode_key(&press, emulator.app_cursor())
+            self.input(Some(name.clone()), |terminal| {
+                encode_key(&press, terminal.emulator.app_cursor())
             });
         }
         if let Some(terminal) = self.terminals.get_mut(name) {
@@ -1161,7 +1200,9 @@ impl Service {
                 terminal.typed_text(text);
             }
         }
-        self.input(name, |emulator| encode_key(press, emulator.app_cursor()));
+        self.input(name, |terminal| {
+            encode_key(press, terminal.emulator.app_cursor())
+        });
     }
 
     fn paste(&mut self, id: u64, name: Option<Name>, text: &str) {
@@ -1179,8 +1220,8 @@ impl Service {
                 }
             }
         }
-        self.input(name, |emulator| {
-            Some(encode_paste(text, emulator.bracketed_paste()))
+        self.input(name, |terminal| {
+            Some(encode_paste(text, terminal.emulator.bracketed_paste()))
         });
     }
 
@@ -1220,6 +1261,7 @@ impl Service {
         match bytes {
             Some(bytes) => {
                 if terminal.input.try_send(bytes).is_ok() {
+                    terminal.message = None;
                     terminal.typed = Instant::now();
                 }
             }

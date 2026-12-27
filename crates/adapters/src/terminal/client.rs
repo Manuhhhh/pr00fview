@@ -60,6 +60,9 @@ pub(super) struct Client {
     agent_resume: bool,
     agent_mode: bool,
     command_kinds: bool,
+    /// Apply a disconnected choice of Ask before the service restores permissions.
+    ask_on_connect: bool,
+    supports_ask_on_connect: bool,
     /// The connected service ends everything when asked.
     shutdown: bool,
     /// It was asked to, and has not left yet.
@@ -131,6 +134,8 @@ impl Client {
             agent_resume: false,
             agent_mode: false,
             command_kinds: false,
+            ask_on_connect: false,
+            supports_ask_on_connect: false,
             shutdown: false,
             stopping: false,
             ending: false,
@@ -243,6 +248,7 @@ impl Client {
         self.agent_resume = welcome["agent_resume"] == true;
         self.agent_mode = welcome["agent_mode"] == true;
         self.command_kinds = welcome["command_kinds"] == true;
+        self.supports_ask_on_connect = welcome["ask_on_connect"] == true;
         self.shutdown = welcome["shutdown"] == true;
         self.acp_profiles = welcome["acp_profiles"] == true;
         self.native_agents = welcome["native_agents"]
@@ -287,6 +293,12 @@ impl Client {
                     self.request(&Command::Resize { columns, rows });
                 }
                 self.request(&Command::Connect);
+                if self.ask_on_connect {
+                    if !self.supports_ask_on_connect {
+                        self.request(&Command::Commands(CommandAction::AcceptEdits(false)));
+                    }
+                    self.ask_on_connect = self.current().is_none();
+                }
                 if self.shown.is_some() {
                     self.request(&Command::Show(self.shown));
                 }
@@ -306,9 +318,12 @@ impl Client {
         let Connection::Up { stream, .. } = &mut self.connection else {
             return;
         };
-        let Some(message) = wire::encode_command(command) else {
+        let Some(mut message) = wire::encode_command(command) else {
             return;
         };
+        if self.ask_on_connect && matches!(command, Command::Connect) {
+            message["ask"] = true.into();
+        }
         if wire::write_frame(stream, &message).is_err() {
             self.lost();
         }
@@ -336,6 +351,13 @@ impl Client {
             }
             Command::Connect => {
                 if !matches!(self.connection, Connection::Up { .. }) {
+                    self.connect();
+                }
+                return;
+            }
+            Command::Commands(CommandAction::AcceptEdits(false)) if self.current().is_none() => {
+                self.ask_on_connect = true;
+                if !matches!(self.connection, Connection::Retrying { .. }) {
                     self.connect();
                 }
                 return;

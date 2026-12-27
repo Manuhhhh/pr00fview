@@ -3448,13 +3448,26 @@ fn a_restored_worker_does_not_get_what_was_allowed_every_chat() {
     host.send(Command::Show(Some(1)));
     agent(&host, restored(1, false));
     seen.until(&host, "the chat", |s| mode_of(s, 1).is_some());
-    host.send(Command::Commands(CommandAction::Yolo(true)));
-    let yolo = Some(Some("yolo".to_owned()));
-    seen.until(&host, "yolo", |s| mode_of(s, 1) == yolo);
-    for (tab, worker, mode) in [(2, true, Some(None)), (3, false, yolo.clone())] {
+    host.send(Command::Commands(CommandAction::AcceptEdits(true)));
+    let edits = Some(Some("acceptEdits".to_owned()));
+    seen.until(&host, "edits accepted", |s| mode_of(s, 1) == edits);
+    for (tab, worker, mode) in [(2, true, Some(None)), (3, false, edits)] {
         host.send(Command::Show(Some(tab)));
         agent(&host, restored(tab, worker));
         seen.until(&host, "the restored chat", |s| mode_of(s, tab) == mode);
+    }
+    host.send(Command::Show(Some(2)));
+    worker_follows_yolo(&host, &mut seen);
+}
+
+/// Even with edits accepted globally, only yolo reaches the worker in tab 2.
+fn worker_follows_yolo(host: &Host, seen: &mut Seen) {
+    for (on, mode) in [(true, Some("yolo")), (false, None)] {
+        host.send(Command::Commands(CommandAction::Yolo(on)));
+        seen.until(host, "the worker's mode", |s| {
+            s.conversation(2)
+                .is_some_and(|c| c.phase == Phase::Ready && c.options.mode.as_deref() == mode)
+        });
     }
 }
 
@@ -4425,7 +4438,13 @@ fn a_worker_of_an_integrated_chat_is_an_integrated_chat_that_yolo_covers() {
     seen.until(&host, "its permission answered", |s| {
         s.conversation(2).is_some_and(|c| {
             let ran = c.entries.iter().any(|e| {
-                matches!(e, Entry::Tool { state: ToolState::Done, .. })
+                matches!(
+                    e,
+                    Entry::Tool {
+                        state: ToolState::Done,
+                        ..
+                    }
+                )
             });
             ran && c.asks.is_empty() && c.phase == Phase::Ready
         })
@@ -4779,6 +4798,7 @@ fn a_worker_chat_keeps_its_limit_when_the_service_restarts() {
         cwd: cwd.into(),
         agent: Agent::ClaudeCode,
         first: None,
+        resume: None,
     };
     let list;
     {
@@ -4812,14 +4832,44 @@ fn a_worker_chat_keeps_its_limit_when_the_service_restarts() {
 
     let (_, host) = sandbox.window("c");
     host.send(Command::Connect);
-    host.send(Command::Commands(CommandAction::Yolo(true)));
-    host.send(Command::Show(Some(2)));
-    agent(&host, chat(2, &folder));
+    host.send(Command::Commands(CommandAction::AcceptEdits(true)));
     let mut seen = Seen::default();
+    seen.until(&host, "global edits enabled", |s| {
+        s.updates
+            .iter()
+            .any(|u| matches!(u, Update::AcceptEdits(true)))
+    });
+    host.send(Command::Show(Some(2)));
+    // No resume id or worker flag. An old window only knows the tab and folder.
+    let mut old = old_window(&sandbox, &list);
+    frame(
+        &mut old,
+        &serde_json::json!({
+            "do": "agent", "act": "start-profile", "tab": 2, "cwd": folder,
+            "profile": Agent::ClaudeCode.command(),
+        })
+        .to_string(),
+    );
     seen.until(&host, "the worker again", |s| {
         s.conversation(2).is_some_and(|c| c.phase == Phase::Ready)
     });
     assert_eq!(seen.conversation(2).unwrap().options.mode, None);
+    worker_follows_yolo(&host, &mut seen);
+
+    // Another chat in the same folder is independent. Closing the worker ends
+    // the restriction even if a window later reuses its tab number.
+    for tab in [3, 2] {
+        if tab == 2 {
+            host.send(Command::Close { tab });
+        }
+        host.send(Command::Show(Some(tab)));
+        agent(&host, chat(tab, &folder));
+        seen.until(&host, "a regular chat", |s| {
+            s.conversation(tab).is_some_and(|c| {
+                c.phase == Phase::Ready && c.options.mode.as_deref() == Some("acceptEdits")
+            })
+        });
+    }
 }
 
 #[test]
@@ -4832,14 +4882,26 @@ fn a_window_from_before_categories_can_approve_a_command_of_another_one() {
     let name = fs::read_to_string(work.join("me")).unwrap();
     let mut old = old_window(&sandbox, name.split_once(':').unwrap().1);
     let folder = agents::listed(&me).unwrap()[0].declaration.folder.clone();
-    frame(
-        &mut old,
-        &serde_json::json!({
+    let approve = |command: &str, overrides| {
+        serde_json::json!({
             "do": "queue", "what": "approve", "folder": folder, "label": "compile",
-            "command": "make", "overrides": false,
+            "command": command, "overrides": overrides,
         })
-        .to_string(),
-    );
+        .to_string()
+    };
+    frame(&mut old, &approve("make other", false));
+    frame(&mut old, &approve("make", true));
+    // Wait for a reply on the same connection, after both stale approvals.
+    frame(&mut old, r#"{"do":"processes","tabs":[]}"#);
+    loop {
+        let reply = read_reply(&mut old);
+        assert!(!reply.is_empty());
+        if reply.contains(r#""is":"processes""#) {
+            break;
+        }
+    }
+    assert!(!agents::listed(&me).unwrap()[0].declaration.approved);
+    frame(&mut old, &approve("make", false));
     until("the yes", || {
         agents::listed(&me).unwrap()[0].declaration.approved
     });
