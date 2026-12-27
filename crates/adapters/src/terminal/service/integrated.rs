@@ -6,6 +6,7 @@ use crate::{
     acp, attachments, claude_sessions, platform,
     terminal::{agents, agents::TERMINAL_VARIABLE, endpoint, wire},
 };
+use pr00fview_core::domain::profile::{Role, Tuning};
 use pr00fview_core::{
     domain::{
         agent::{Activity, Agent, AiFeature, Presence, chime},
@@ -79,6 +80,8 @@ pub(super) struct Integrated {
     /// Only the first model catalog may restore preferences. Later ones can arrive
     /// in response to a choice in this very tab.
     restore_tuning: bool,
+    /// The model and effort of the profile it was opened with.
+    preset: Tuning,
     cwd: PathBuf,
     /// Dropped once over, which ends what the agent left running.
     session: Option<Box<dyn AgentSession>>,
@@ -392,16 +395,25 @@ const PLAN: &str = "plan";
 impl Service {
     pub(super) fn agent_action(&mut self, id: u64, list: &str, action: AgentCommand) {
         match action {
-            AgentCommand::Start { tab, cwd } => {
-                self.new_chat(id, (list.into(), tab), &cwd, Agent::OpenCode, None, None)
-            }
+            AgentCommand::Start { tab, cwd } => self.new_chat(
+                id,
+                (list.into(), tab),
+                &cwd,
+                Role::plain(Agent::OpenCode),
+                None,
+                None,
+            ),
             AgentCommand::StartProfile {
                 tab,
                 cwd,
                 agent,
                 first,
+                tuning,
                 resume,
-            } => self.new_chat(id, (list.into(), tab), &cwd, agent, first, resume),
+            } => {
+                let role = Role { agent, tuning };
+                self.new_chat(id, (list.into(), tab), &cwd, role, first, resume)
+            }
             AgentCommand::Prompt { tab, text } => {
                 self.say_or_keep(&(list.into(), tab), &text);
             }
@@ -713,10 +725,11 @@ impl Service {
         id: u64,
         name: Name,
         cwd: &Path,
-        agent: Agent,
+        role: Role,
         first: Option<String>,
         resume: Option<Resume>,
     ) {
+        let Role { agent, tuning } = role;
         // A tab whose agent still runs keeps what it has.
         if self.agents.get(&name).is_some_and(Integrated::live) {
             let start = Start {
@@ -733,10 +746,23 @@ impl Service {
         let session = resume.as_ref().map(|resume| resume.session.as_str());
         // Claude takes preferences at launch. A resumed conversation keeps its own.
         // Other agents receive Tune when they advertise the available models.
+        // A restored chat is not the worker some spawn waits for.
+        let task = match session {
+            Some(_) => None,
+            None => self.awaited_chat(&name.0, cwd, agent),
+        };
+        // What a profile asks for stands in place of what was chosen last.
+        let (task, preset) = match task {
+            Some((task, preset)) => (Some(task), preset),
+            None => (None, tuning),
+        };
         let mut options = Options::default();
         let mut chosen = if agent == Agent::ClaudeCode {
             if session.is_none() {
-                (options.model, options.effort) = remembered::tuning(agent);
+                (options.model, options.effort) = match preset.is_default() {
+                    true => remembered::tuning(agent),
+                    false => (preset.model.clone(), preset.effort.clone()),
+                };
             }
             acp::native::claude::chosen(&options, session)
         } else {
@@ -744,11 +770,6 @@ impl Service {
         };
         let rewound = session.and_then(remembered::rewound);
         go_back(&mut chosen, rewound.as_deref());
-        // A restored chat is not the worker some spawn waits for.
-        let task = match session {
-            Some(_) => None,
-            None => self.awaited_chat(&name.0, cwd, agent),
-        };
         let spawned = task.is_some();
         let worker = spawned || resume.as_ref().is_some_and(|resume| resume.worker);
         // Record the limit before announcing a live tab, even if the service is
@@ -769,6 +790,11 @@ impl Service {
             worker,
         };
         self.start_agent(id, name.clone(), start);
+        if session.is_none()
+            && let Some(held) = self.agents.get_mut(&name)
+        {
+            held.preset = preset;
+        }
         if spawned && self.agents.contains_key(&name) {
             self.start_chat(&name, cwd);
         }
@@ -842,6 +868,7 @@ impl Service {
                         agent,
                         first,
                         restore_tuning: agent != Agent::ClaudeCode,
+                        preset: Tuning::default(),
                         cwd: cwd.into(),
                         session: Some(session),
                         acknowledges: false,
@@ -1189,7 +1216,9 @@ impl Service {
             rewinding && held.agent == Agent::ClaudeCode && matches!(happened, Happened::Ready);
         let before = held.presence();
         // What the agent refused is not asked of the next one.
-        if let Happened::Refused { model, effort, .. } = &happened {
+        if let Happened::Refused { model, effort, .. } = &happened
+            && held.preset.is_default()
+        {
             remembered::forget_tuning(held.agent, *model, *effort);
         }
         // A tool that starts is sure to answer, and the agent reads with the answer
@@ -1205,8 +1234,16 @@ impl Service {
         // Tune before Ready can send a first prompt, including a worker's task.
         if catalog && held.restore_tuning && !held.conversation.models.is_empty() {
             held.restore_tuning = false;
-            let (model, effort) = remembered::tuning(held.agent);
-            let saved = (model.is_some(), effort.is_some());
+            let (model, effort) = match held.preset.is_default() {
+                true => remembered::tuning(held.agent),
+                false => (held.preset.model.clone(), held.preset.effort.clone()),
+            };
+            // Only what was remembered is forgotten when the agent no longer offers it.
+            let remembered = held.preset.is_default();
+            let saved = (
+                remembered && model.is_some(),
+                remembered && effort.is_some(),
+            );
             held.tune(model, effort);
             let options = &held.conversation.options;
             remembered::forget_tuning(

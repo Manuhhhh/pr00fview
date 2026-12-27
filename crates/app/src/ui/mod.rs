@@ -52,6 +52,7 @@ mod own_extensions;
 mod panel;
 mod panes;
 mod preferences_view;
+mod profiles;
 mod recheck;
 mod reloading;
 mod scrollbar;
@@ -156,6 +157,10 @@ pub struct Services {
         fn(Option<(pr00fview_core::domain::agent::AiFeature, bool)>) -> io::Result<String>,
     /// Whether a program of this name can be run here. Blocking.
     pub installed: fn(&str) -> bool,
+    /// The agent profiles the user wrote. Blocking.
+    pub profiles: fn() -> io::Result<Vec<pr00fview_core::domain::profile::Profile>>,
+    /// The file that holds them, written with examples when there is none. Blocking.
+    pub profiles_file: fn() -> io::Result<PathBuf>,
     /// Images and videos for the media viewer. Blocking; never called on the GPUI thread.
     pub media: Arc<dyn pr00fview_core::ports::media::MediaFiles>,
     /// Decodes the background images. Blocking; never called on the GPUI thread.
@@ -3137,6 +3142,7 @@ impl Render for ReviewView {
             .children(self.item_menu(cx))
             .children(self.editor_menu(cx))
             .children(self.new_menu(cx))
+            .children(self.profile_menu(cx))
             .children(self.lsp_menu(cx))
             .children(self.rename_field(cx))
             .children(self.window_menu(cx))
@@ -3206,6 +3212,7 @@ pub fn load_preferences(stored: impl Fn(&str) -> io::Result<String>) {
         ai::set_stored(&chosen);
     }
     ai::set_default_agent(&stored(ai::DEFAULT_AGENT).unwrap_or_default());
+    profiles::set_stored(&stored(profiles::SELECTED).unwrap_or_default());
     welcome::set_stored(stored(welcome::FRONT).ok().as_deref());
     if let Ok(chosen) = stored(sounds::SOUNDS) {
         sounds::set_stored(&chosen);

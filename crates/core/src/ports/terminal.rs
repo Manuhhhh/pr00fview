@@ -1,6 +1,7 @@
 //! The terminal service: processes that outlive the window, and the screen of the visible one.
 //! Calls never block; the answers arrive through [`TerminalHost::poll`].
 
+use crate::domain::profile::Tuning;
 use crate::domain::{
     agent::{Agent, Presence},
     commands::{Declaration, Kind, Limit},
@@ -128,6 +129,8 @@ pub enum AgentCommand {
         cwd: PathBuf,
         agent: Agent,
         first: Option<String>,
+        /// The model and effort a profile asks for.
+        tuning: Tuning,
         /// Continue a saved conversation: the tab comes back after its service is gone.
         resume: Option<Resume>,
     },

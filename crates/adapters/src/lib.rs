@@ -40,6 +40,7 @@ mod per_folder;
 pub mod picture;
 mod platform;
 pub mod preferences;
+pub mod profiles;
 pub mod project_prefs;
 pub mod reading;
 pub mod recent;

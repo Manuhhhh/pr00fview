@@ -1,5 +1,6 @@
 //! Integrated agents on the wire.
 
+use pr00fview_core::domain::profile::Tuning;
 use pr00fview_core::{
     domain::agent::Agent,
     domain::session::{
@@ -20,12 +21,19 @@ pub(super) fn encode_action(action: &AgentCommand) -> Option<Value> {
             cwd,
             agent,
             first,
+            tuning,
             resume,
         } => {
             let mut value = json!({"do":"agent", "act":"start-profile", "tab":tab,
                                    "cwd":cwd.to_str()?, "profile":agent.command()});
             if let Some(text) = first {
                 value["first"] = text.as_str().into();
+            }
+            if let Some(model) = &tuning.model {
+                value["model"] = model.as_str().into();
+            }
+            if let Some(effort) = &tuning.effort {
+                value["effort"] = effort.as_str().into();
             }
             if let Some(resume) = resume {
                 value["resume"] = resume.session.as_str().into();
@@ -84,6 +92,10 @@ pub(super) fn decode_action(value: &Value) -> Option<AgentCommand> {
             first: match value.get("first") {
                 None => None,
                 Some(text) => Some(text.as_str()?.into()),
+            },
+            tuning: Tuning {
+                model: value["model"].as_str().map(String::from),
+                effort: value["effort"].as_str().map(String::from),
             },
             resume: value["resume"].as_str().map(|session| Resume {
                 session: session.into(),
@@ -395,6 +407,10 @@ mod tests {
                 cwd: "/w".into(),
                 agent: Agent::ClaudeCode,
                 first: None,
+                tuning: Tuning {
+                    model: Some("m".into()),
+                    effort: Some("high".into()),
+                },
                 resume: Some(Resume {
                     session: "one".into(),
                     worker: true,

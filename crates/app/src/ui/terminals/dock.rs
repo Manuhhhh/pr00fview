@@ -397,6 +397,7 @@ impl ReviewView {
             .children(self.env_button(cx))
             .children(self.markdown_button(cx))
             .children(self.commands_button(cx))
+            .children(self.profile_button(cx))
     }
 }
 
@@ -422,7 +423,7 @@ impl ReviewView {
 pub(in crate::ui) fn tool_button(
     id: &'static str,
     mark: Icon,
-    label: &'static str,
+    label: impl Into<gpui::SharedString>,
     color: u32,
 ) -> Stateful<Div> {
     row()
@@ -459,7 +460,7 @@ pub(in crate::ui) fn footer_button(
         .hover(|s| s.bg(rgb(ink::selected())))
         .text_color(rgb(ink::text()))
         .child(icon(mark, color))
-        .child(label)
+        .child(label.into())
 }
 
 #[cfg(test)]

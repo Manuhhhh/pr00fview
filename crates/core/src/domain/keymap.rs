@@ -175,6 +175,7 @@ commands! {
     GoToFile, "go-to-file", Everywhere, ["space e"];
     NewTab, "new-tab", Everywhere, ["ctrl-t"];
     NewTerminal, "new-terminal", Everywhere, ["ctrl-shift-t"];
+    NewOrchestrator, "new-orchestrator", Everywhere, ["ctrl-shift-o"];
     CloseWindow, "close-window", Everywhere, ["ctrl-w"];
     RenameTab, "rename-tab", Everywhere, ["alt-r"];
     RenameTerminal, "rename-terminal", Everywhere, ["alt-shift-r"];

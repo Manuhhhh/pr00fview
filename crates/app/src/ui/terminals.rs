@@ -30,6 +30,7 @@ use super::*;
 use gpui::ScrollHandle;
 use pr00fview_core::domain::agent::AiFeature;
 use pr00fview_core::domain::keymap::Command as Keys;
+use pr00fview_core::domain::profile::Tuning;
 use pr00fview_core::{
     domain::{
         agent::{Activity, Agent, Presence, most_urgent, working},
@@ -106,6 +107,8 @@ pub(super) enum Shortcut {
     Window,
     /// Another terminal.
     New,
+    /// A chat with the orchestrator of the profile.
+    Orchestrator,
     /// The tab on screen; the only one closes its terminal.
     Close,
     /// Name the selected tab.
@@ -119,6 +122,7 @@ fn terminal_shortcut(stroke: &gpui::Keystroke, shown: bool) -> Option<Shortcut> 
         (Keys::RenameTab, Shortcut::RenameTab),
         (Keys::RenameTerminal, Shortcut::RenameTerminal),
         (Keys::NewTerminal, Shortcut::New),
+        (Keys::NewOrchestrator, Shortcut::Orchestrator),
         (Keys::NewTab, Shortcut::Window),
         (Keys::CloseWindow, Shortcut::Close),
     ]
@@ -196,6 +200,10 @@ pub(super) struct Terminals {
     renaming: Option<Renaming>,
     /// Ends the naming when its input loses the focus.
     rename_left: Option<gpui::Subscription>,
+    /// The list of agent profiles of the footer, while open.
+    pub(super) profile_menu: Option<super::profiles::Menu>,
+    /// The model and effort of the chat about to be launched.
+    pub(super) preset: Tuning,
     /// The footer action whose list of ways is open.
     pub(super) actions_menu: Option<pr00fview_core::domain::commands::Kind>,
     /// Where the button of the open list is: a press there closes it by itself.
@@ -294,6 +302,8 @@ impl Terminals {
             renaming: None,
             rename_left: None,
             actions_menu: None,
+            profile_menu: None,
+            preset: Tuning::default(),
             actions_button: ScrollHandle::new(),
             commands: Vec::new(),
             commands_open: false,
@@ -471,6 +481,7 @@ impl ReviewView {
             self.terminals.sessions.set_shell(tab);
         }
         self.terminals.sessions.set_state(tab, TabState::Starting);
+        let tuning = std::mem::take(&mut self.terminals.preset);
         self.terminals
             .command(match self.terminals.sessions.integrated_agent(tab) {
                 // Older services understand this form for OpenCode only.
@@ -482,6 +493,7 @@ impl ReviewView {
                     cwd,
                     agent,
                     first,
+                    tuning,
                     resume: self
                         .terminals
                         .sessions
@@ -1182,6 +1194,10 @@ impl ReviewView {
             }
             Some(Shortcut::New) => {
                 self.new_terminal(window, cx);
+                return Some(true);
+            }
+            Some(Shortcut::Orchestrator) => {
+                self.open_orchestrator(window, cx);
                 return Some(true);
             }
             Some(Shortcut::Close) => {

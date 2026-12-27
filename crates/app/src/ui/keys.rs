@@ -167,6 +167,7 @@ fn title(command: Command) -> &'static str {
         GoToFile => tr("Ir a un archivo", "Go to file"),
         NewTab => tr("Nueva pestaña de terminal", "New terminal tab"),
         NewTerminal => tr("Nueva terminal", "New terminal"),
+        NewOrchestrator => tr("Nuevo orquestador", "New orchestrator"),
         CloseWindow => tr("Cerrar el archivo o la pestaña", "Close the file or tab"),
         RenameTab => tr("Renombrar la pestaña", "Rename the tab"),
         RenameTerminal => tr("Renombrar la terminal", "Rename the terminal"),

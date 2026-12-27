@@ -536,7 +536,11 @@ impl ReviewView {
     /// Running, else queued, else how the latest run of those `of` picks just ended.
     fn mark_of(&self, of: impl Fn(&CommandEntry) -> bool) -> Option<Mark> {
         let picked = || self.terminals.commands.iter().filter(|e| of(e));
-        let now = |mark| picked().any(|e| Mark::of(e, self.terminals.yolo) == Some(mark)).then_some(mark);
+        let now = |mark| {
+            picked()
+                .any(|e| Mark::of(e, self.terminals.yolo) == Some(mark))
+                .then_some(mark)
+        };
         now(Mark::Running)
             .or_else(|| now(Mark::Serving))
             .or_else(|| now(Mark::Queued))
@@ -663,8 +667,7 @@ impl ReviewView {
                     .child(tr("Todavía no hay comandos", "No commands yet")),
             );
         }
-        let writable =
-            !folded && super::ai::enabled(AiFeature::Commands) && self.root.is_some();
+        let writable = !folded && super::ai::enabled(AiFeature::Commands) && self.root.is_some();
         let form = self.terminals.command_form.filter(|_| writable);
         let add = writable.then(|| {
             let name = match form {

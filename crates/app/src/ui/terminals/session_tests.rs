@@ -560,6 +560,7 @@ fn resumed(tab: u64, session: &str, worker: bool) -> Command {
         cwd: "/w/api".into(),
         agent: Agent::ClaudeCode,
         first: None,
+        tuning: Default::default(),
         resume: Some(Resume {
             session: session.into(),
             worker,
@@ -4587,6 +4588,7 @@ fn a_worker_of_an_integrated_chat_opens_as_a_chat_of_that_agent() {
                     cwd: folder,
                     agent: Agent::Pi,
                     first: None,
+                    tuning: Default::default(),
                     resume: None,
                 }))
         );
