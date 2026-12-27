@@ -8,7 +8,7 @@ use pr00fview_core::{
         commands::Outcome,
         keys::KeyPress,
         screen::Screen,
-        session::{Conversation, Entry, Phase, ToolState},
+        session::{Conversation, Entry, Model, Phase, ToolState},
         terminal::TabState,
     },
     ports::terminal::{
@@ -3130,6 +3130,14 @@ def receive():
     log.flush()
     return json.loads(line)
 
+def reply(task, model, effort):
+    # Report what actually reached the agent by the time the turn started.
+    if task in ("inspect", "/inspect"):
+        return f"{model} {effort}"
+    return "done: " + task
+
+inspect = {"name": "inspect", "description": "Show active settings"}
+
 if os.path.basename(__file__) == "codex":
     init = receive()
     assert init["method"] == "initialize"
@@ -3137,9 +3145,21 @@ if os.path.basename(__file__) == "codex":
     assert receive()["method"] == "initialized"
     start = receive()
     assert start["method"] == "thread/start"
-    send({"id": start["id"], "result": {"thread": {"id": "th"}}})
+    send({"id": start["id"], "result": {"thread": {"id": "th"}, "model": "swift",
+                                       "reasoningEffort": "low"}})
     while True:
         request = receive()
+        if request["method"] == "model/list":
+            models = [{"id": model, "model": model, "displayName": model.title(),
+                       "description": model.title(), "hidden": False, "isDefault": model == "swift",
+                       "defaultReasoningEffort": "low", "supportedReasoningEfforts": [
+                           {"reasoningEffort": level, "description": level} for level in ("low", "high")]}
+                      for model in ("swift", "atlas")]
+            send({"id": request["id"], "result": {"data": models, "nextCursor": None}})
+            continue
+        if request["method"] == "skills/list":
+            send({"id": request["id"], "result": {"data": [{"cwd": os.getcwd(), "skills": []}]}})
+            continue
         assert request["method"] == "turn/start"
         task = request["params"]["input"][0]["text"]
         turn = str(request["id"])
@@ -3153,7 +3173,9 @@ if os.path.basename(__file__) == "codex":
             assert stop["method"] == "turn/interrupt"
             send({"id": stop["id"], "result": {}})
         else:
-            send({"method": "item/agentMessage/delta", "params": dict(params, delta="done: " + task)})
+            settings = request["params"]
+            text = reply(task, settings.get("model") or "swift", settings.get("effort") or "low")
+            send({"method": "item/agentMessage/delta", "params": dict(params, delta=text)})
         send({"method": "turn/completed", "params": {"threadId": "th", "turn": {
             "id": turn, "status": "interrupted" if task == "ask" else "completed"}}})
 
@@ -3195,14 +3217,36 @@ if os.path.basename(__file__) == "claude":
         send({"type": "result", "subtype": "success", "result": "done: " + task})
 
 if os.path.basename(__file__) == "pi":
-    def ok(command):
+    models = [{"provider": "local", "id": "swift", "name": "Swift", "reasoning": True},
+              {"provider": "lab", "id": "atlas", "name": "Atlas", "reasoning": True}]
+    state = {"model": models[0], "thinkingLevel": "low"}
+    def ok(command, data=None):
         send({"type": "response", "id": command["id"], "command": command["type"],
-              "success": True, "data": {}})
+              "success": True, "data": data or {}})
     start = receive()
     assert start["type"] == "get_state"
-    ok(start)
+    ok(start, state)
     while True:
         command = receive()
+        kind = command["type"]
+        if kind == "get_state":
+            ok(command, state)
+            continue
+        if kind == "get_available_models":
+            ok(command, {"models": models})
+            continue
+        if kind == "get_commands":
+            ok(command, {"commands": [dict(inspect, source="extension")]})
+            continue
+        if kind == "set_model":
+            state["model"] = next(m for m in models if m["provider"] == command["provider"]
+                                  and m["id"] == command["modelId"])
+            ok(command, state["model"])
+            continue
+        if kind == "set_thinking_level":
+            state["thinkingLevel"] = command["level"]
+            ok(command)
+            continue
         assert command["type"] == "prompt"
         ok(command)
         task = command["message"]
@@ -3214,8 +3258,9 @@ if os.path.basename(__file__) == "pi":
             assert stop["type"] == "abort"
             ok(stop)
         else:
+            text = reply(task, state["model"]["id"], state["thinkingLevel"])
             send({"type": "message_update", "assistantMessageEvent": {
-                "type": "text_delta", "delta": "done: " + task}})
+                "type": "text_delta", "delta": text}})
             send({"type": "agent_settled", "aborted": False})
 
 def update(body):
@@ -3225,6 +3270,13 @@ def say(text):
     update({"sessionUpdate": "agent_message_chunk", "messageId": "m" + str(turn),
             "content": {"type": "text", "text": text}})
 
+def select(key, name, values):
+    return {"id": key, "category": key, "name": name, "type": "select", "currentValue": values[0],
+            "options": [{"value": value, "name": value.title()} for value in values]}
+
+model = select("model", "Model", ["swift", "atlas"])
+effort = select("thought_level", "Thinking", ["low", "high"])
+config = [model, effort]
 turn = 0
 while True:
     message = receive()
@@ -3232,7 +3284,15 @@ while True:
     if method == "initialize":
         send({"id": ident, "result": {"protocolVersion": 1, "agentCapabilities": {}}})
     elif method == "session/new":
-        send({"id": ident, "result": {"sessionId": "s1"}})
+        send({"id": ident, "result": {"sessionId": "s1", "configOptions": config}})
+        update({"sessionUpdate": "available_commands_update", "availableCommands": [inspect]})
+    elif method == "session/set_config_option":
+        params = message["params"]
+        assert params["sessionId"] == "s1"
+        option = next(item for item in config if item["id"] == params["configId"])
+        assert params["value"] in [choice["value"] for choice in option["options"]]
+        option["currentValue"] = params["value"]
+        send({"id": ident, "result": {"configOptions": config}})
     elif method == "session/prompt":
         turn += 1
         task = message["params"]["prompt"][0]["text"]
@@ -3280,7 +3340,7 @@ while True:
                     say(outcome.get("optionId", outcome["outcome"]))
                     break
         else:
-            say("done: " + task)
+            say(reply(task, model["currentValue"], effort["currentValue"]))
         update({"sessionUpdate": "tool_call_update", "toolCallId": "t" + str(turn),
                 "status": "completed"})
         send({"id": ident, "result": {"stopReason": reason}})
@@ -3303,6 +3363,20 @@ impl Sandbox {
         self
     }
 
+    fn start_profile(&self, host: &Host, tab: u64, profile: Agent, first: Option<&str>) {
+        host.send(Command::Show(Some(tab)));
+        agent(
+            host,
+            AgentCommand::StartProfile {
+                tab,
+                cwd: self.work(),
+                agent: profile,
+                first: first.map(str::to_owned),
+                resume: None,
+            },
+        );
+    }
+
     fn acp_log(&self) -> Vec<serde_json::Value> {
         fs::read_to_string(self.root.path().join("bin/acp.log"))
             .unwrap_or_default()
@@ -3322,6 +3396,14 @@ impl Seen {
 
     fn reaches(&mut self, host: &Host, what: &str, done: impl Fn(&Conversation) -> bool) {
         self.until(host, what, |s| s.conversation(1).is_some_and(&done));
+    }
+
+    fn first_reply(&mut self, host: &Host, tab: u64) -> &Conversation {
+        self.until(host, "the first reply", |s| {
+            s.conversation(tab)
+                .is_some_and(|c| c.phase == Phase::Ready && !said(c).is_empty())
+        });
+        self.conversation(tab).unwrap()
     }
 }
 
@@ -3485,21 +3567,9 @@ fn integrated_profiles_launch_their_own_program_and_send_the_first_prompt_once()
     ] {
         let sandbox = Sandbox::new().with_fake_acp();
         let (_, host) = sandbox.window("c");
-        host.send(Command::Show(Some(1)));
-        agent(
-            &host,
-            AgentCommand::StartProfile {
-                tab: 1,
-                cwd: sandbox.work(),
-                agent: profile,
-                first: Some("hello".into()),
-                resume: None,
-            },
-        );
+        sandbox.start_profile(&host, 1, profile, Some("hello"));
         let mut seen = Seen::default();
-        seen.reaches(&host, "first turn", |c| {
-            c.phase == Phase::Ready && !said(c).is_empty()
-        });
+        seen.first_reply(&host, 1);
         seen.says(&host, 1, profile, Some(Activity::Done));
         let log = sandbox.acp_log();
         assert_eq!(log[0]["program"], program);
@@ -4260,22 +4330,111 @@ fn accepting_edits_is_remembered_after_a_restart_and_allowing_all_is_not() {
     });
 }
 
+fn offered_model<'a>(chat: &'a Conversation, name: &str) -> &'a Model {
+    chat.models
+        .iter()
+        .find(|m| m.name.contains(name))
+        .unwrap_or_else(|| panic!("missing {name} in {:?}", chat.models))
+}
+
+fn offers_high(model: &Model) {
+    assert!(model.efforts.iter().any(|e| e == "high"), "{model:?}");
+}
+
+fn check_controls(profile: Agent, other: Agent) {
+    let sandbox = Sandbox::new().with_fake_acp();
+    // Pi and ACP advertise /inspect. Codex takes a plain prompt.
+    let inspect = if profile == Agent::Codex {
+        "inspect"
+    } else {
+        "/inspect"
+    };
+    let chosen = {
+        let (_, host) = sandbox.window("c");
+        let mut seen = Seen::default();
+        sandbox.start_profile(&host, 1, profile, Some("inspect"));
+        let chat = seen.first_reply(&host, 1);
+        let model = offered_model(chat, "Atlas");
+        // ACP reports the efforts of the active model only.
+        if matches!(profile, Agent::OpenCode | Agent::Antigravity) {
+            offers_high(offered_model(chat, "Swift"));
+        } else {
+            offers_high(model);
+        }
+        if profile != Agent::Codex {
+            assert!(
+                chat.commands
+                    .iter()
+                    .any(|cmd| cmd.name == "inspect" && cmd.about == "Show active settings"),
+                "{:?}",
+                chat.commands
+            );
+        }
+        // The service owns the encoding of provider and model in the picker.
+        let chosen = model.id.clone();
+        agent(
+            &host,
+            AgentCommand::Tune {
+                tab: 1,
+                model: Some(chosen.clone()),
+                effort: Some("high".into()),
+            },
+        );
+        prompt(&host, inspect);
+        seen.reaches(&host, "the tuned reply", |c| {
+            c.phase == Phase::Ready && said(c).len() == 2
+        });
+        let chat = seen.conversation(1).unwrap();
+        assert_eq!(said(chat), ["swift low", "atlas high"]);
+        offers_high(offered_model(chat, "Atlas"));
+        assert_eq!(chat.options.model.as_ref(), Some(&chosen));
+        assert_eq!(chat.options.effort.as_deref(), Some("high"));
+        let log = sandbox.acp_log();
+        assert_eq!(log.iter().filter(|m| m["pid"].is_number()).count(), 1);
+        host.send(Command::Close { tab: 1 });
+        chosen
+    };
+    until("the service to leave", || sandbox.services().is_empty());
+
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    sandbox.start_profile(&host, 2, other, Some("inspect"));
+    let other = seen.first_reply(&host, 2);
+    assert_eq!(said(other), ["swift low"]);
+    assert_ne!(other.options.model.as_ref(), Some(&chosen));
+    assert_ne!(other.options.effort.as_deref(), Some("high"));
+
+    // The first prompt of a new chat must already use the saved settings.
+    sandbox.start_profile(&host, 3, profile, Some(inspect));
+    let chat = seen.first_reply(&host, 3);
+    assert_eq!(said(chat), ["atlas high"]);
+    assert_eq!(chat.options.model.as_ref(), Some(&chosen));
+    assert_eq!(chat.options.effort.as_deref(), Some("high"));
+}
+
+#[test]
+fn integrated_controls_codex() {
+    check_controls(Agent::Codex, Agent::Pi);
+}
+
+#[test]
+fn integrated_controls_pi() {
+    check_controls(Agent::Pi, Agent::Codex);
+}
+
+#[test]
+fn integrated_controls_opencode() {
+    check_controls(Agent::OpenCode, Agent::Antigravity);
+}
+
+#[test]
+fn integrated_controls_antigravity() {
+    check_controls(Agent::Antigravity, Agent::OpenCode);
+}
+
 #[test]
 fn a_new_chat_starts_with_the_model_effort_and_planning_chosen_before() {
     let sandbox = Sandbox::new().with_fake_acp();
-    let start = |host: &Host, tab, profile, first: Option<&str>| {
-        host.send(Command::Show(Some(tab)));
-        agent(
-            host,
-            AgentCommand::StartProfile {
-                tab,
-                cwd: sandbox.work(),
-                agent: profile,
-                first: first.map(str::to_owned),
-                resume: None,
-            },
-        );
-    };
     let planning = |seen: &Seen, tab| {
         seen.updates
             .iter()
@@ -4289,7 +4448,7 @@ fn a_new_chat_starts_with_the_model_effort_and_planning_chosen_before() {
     {
         let (_, host) = sandbox.window("c");
         let mut seen = Seen::default();
-        start(&host, 1, Agent::ClaudeCode, None);
+        sandbox.start_profile(&host, 1, Agent::ClaudeCode, None);
         seen.reaches(&host, "ready", |c| c.phase == Phase::Ready);
         agent(
             &host,
@@ -4317,7 +4476,7 @@ fn a_new_chat_starts_with_the_model_effort_and_planning_chosen_before() {
         argv.map(|line| (line["program"].clone(), line["argv"].to_string()))
             .collect::<Vec<_>>()
     };
-    start(&host, 2, Agent::ClaudeCode, Some("hello"));
+    sandbox.start_profile(&host, 2, Agent::ClaudeCode, Some("hello"));
     seen.until(&host, "the first turn", |s| {
         planning(s, 2)
             && s.conversation(2).is_some_and(|c| {
@@ -4334,7 +4493,7 @@ fn a_new_chat_starts_with_the_model_effort_and_planning_chosen_before() {
     assert!(reply.contains("For each user goal until"), "{reply}");
 
     // Each agent has its own model and effort.
-    start(&host, 3, Agent::Codex, None);
+    sandbox.start_profile(&host, 3, Agent::Codex, None);
     seen.until(&host, "codex", |s| {
         s.conversation(3).is_some_and(|c| c.phase == Phase::Ready)
     });
@@ -4344,7 +4503,7 @@ fn a_new_chat_starts_with_the_model_effort_and_planning_chosen_before() {
     host.send(Command::Show(Some(3)));
     host.send(Command::Planning { tab: 3, on: false });
     seen.until(&host, "planning off", |s| !planning(s, 3));
-    start(&host, 4, Agent::ClaudeCode, None);
+    sandbox.start_profile(&host, 4, Agent::ClaudeCode, None);
     seen.until(&host, "another chat", |s| {
         s.conversation(4).is_some_and(|c| c.phase == Phase::Ready)
     });
