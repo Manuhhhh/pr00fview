@@ -3444,6 +3444,7 @@ model = select("model", "Model", ["swift", "atlas"])
 effort = select("thought_level", "Thinking", ["low", "high"])
 config = [model, effort]
 turn = 0
+held = False
 while True:
     message = receive()
     method, ident = message.get("method"), message.get("id")
@@ -3459,12 +3460,18 @@ while True:
         send({"id": ident, "result": {"configOptions": config}})
     elif method == "session/new":
         send({"id": ident, "result": {"sessionId": "s1", "configOptions": config}})
-        update({"sessionUpdate": "available_commands_update", "availableCommands": [inspect]})
+        held = os.path.exists(os.path.join(folder, "commands-late"))
+        if not held:
+            update({"sessionUpdate": "available_commands_update", "availableCommands": [inspect]})
     elif method == "session/set_config_option":
         params = message["params"]
         assert params["sessionId"] == "s1"
         option = next(item for item in config if item["id"] == params["configId"])
         assert params["value"] in [choice["value"] for choice in option["options"]]
+        if held:
+            # The commands arrive while the switch of model is still unanswered.
+            held = False
+            update({"sessionUpdate": "available_commands_update", "availableCommands": [inspect]})
         option["currentValue"] = params["value"]
         send({"id": ident, "result": {"configOptions": config}})
     elif method == "session/prompt":
@@ -4951,7 +4958,9 @@ fn check_controls(profile: Agent, other: Agent) {
     assert_ne!(other.options.model.as_ref(), Some(&chosen));
     assert_ne!(other.options.effort.as_deref(), Some("high"));
 
-    // The first prompt of a new chat must already use the saved settings.
+    // The first prompt of a new chat must already use the saved settings, also when
+    // an ACP agent tells its commands after they were asked for.
+    fs::write(sandbox.root.path().join("bin/commands-late"), "").unwrap();
     sandbox.start_profile(&host, 3, profile, Some(inspect));
     let chat = seen.first_reply(&host, 3);
     assert_eq!(said(chat), ["atlas high"]);

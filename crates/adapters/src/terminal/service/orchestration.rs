@@ -621,13 +621,22 @@ impl Service {
             return;
         };
         worker.noticed = true;
+        let (to, folder) = (worker.spawner, worker.folder.clone());
+        self.keep_report(name.0.clone(), to, folder, None);
+    }
+
+    /// A report that finds a permission or a question open has waited from the start:
+    /// the user may answer before the next tick looks at it.
+    fn keep_report(&mut self, list: String, to: u64, folder: PathBuf, text: Option<String>) {
+        let chat = self.agents.get(&(list.clone(), to));
+        let waited = chat.is_some_and(|held| held.asks());
         self.reports.push(Report {
-            list: worker.list.clone(),
-            to: worker.spawner,
-            folder: worker.folder.clone(),
-            text: None,
+            list,
+            to,
+            folder,
+            text,
             told: Default::default(),
-            waited: false,
+            waited,
         });
     }
 
@@ -652,14 +661,7 @@ impl Service {
         // It did report after all.
         self.reports
             .retain(|r| r.text.is_some() || r.list != list || r.folder != folder);
-        self.reports.push(Report {
-            list: list.to_owned(),
-            to,
-            folder,
-            text: Some(clean(text)),
-            told: Default::default(),
-            waited: false,
-        });
+        self.keep_report(list.to_owned(), to, folder, Some(clean(text)));
         Ok(())
     }
 
