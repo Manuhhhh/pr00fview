@@ -2,13 +2,13 @@
 //! main area stays for the terminal itself.
 use super::*;
 use crate::ui::style::sized_icon;
-use gpui::SharedString;
+use gpui::{MouseButton, SharedString};
 use list::Name;
 use pr00fview_core::domain::terminal_overview::{
     Place, ProjectGroup, TabFacts, Tree, arrange, finished, group, place,
 };
 use pr00fview_core::domain::{
-    task_list::{TaskList, TaskState},
+    task_list::{Task, TaskList, TaskState},
     terminal_overview::{WorkerState, worker_state},
 };
 use pr00fview_core::ports::git::Entry;
@@ -171,7 +171,7 @@ fn places(services: &Services, folders: HashSet<PathBuf>) -> Found {
 /// How often an open panel reads the task lists again.
 const TASK_POLL: std::time::Duration = std::time::Duration::from_secs(2);
 
-fn task_state(state: TaskState) -> (&'static str, u32) {
+pub(super) fn task_state(state: TaskState) -> (&'static str, u32) {
     match state {
         TaskState::Pending => (tr("Pendiente", "Pending"), ink::muted()),
         TaskState::InProgress => (tr("En curso", "In progress"), ink::blue()),
@@ -334,7 +334,7 @@ impl ReviewView {
         true
     }
 
-    fn branch_running(&self, project: &Path, branch: &str) -> Option<Running> {
+    pub(super) fn branch_running(&self, project: &Path, branch: &str) -> Option<Running> {
         let mut found = None;
         for session in self.branch_sessions(project, branch) {
             for tab in &session.tabs {
@@ -465,12 +465,21 @@ impl ReviewView {
         (open, open && self.window_tasks().contains(&key))
     }
 
+    pub(super) fn task_status(&self, project: &Path, task: &Task) -> TaskState {
+        let branch = task.branch.as_deref().filter(|_| !task.done);
+        task.state(branch.and_then(|branch| self.branch_worker(project, branch)))
+    }
+
+    pub(super) fn tasks_of(&self, project: &Path) -> Option<&TaskList> {
+        if !crate::ui::ai::enabled(pr00fview_core::domain::agent::AiFeature::Agents) {
+            return None;
+        }
+        self.terminals.overview.tasks.get(project)
+    }
+
     /// The task list of `project` as the panel draws it, the current batch first.
     pub(in crate::ui) fn task_rows(&self, project: &Path) -> Vec<TaskRow> {
-        // The task list is the agents': with AI off it is not shown.
-        let shown = crate::ui::ai::enabled(pr00fview_core::domain::agent::AiFeature::Agents);
-        let list = self.terminals.overview.tasks.get(project);
-        let Some(list) = list.filter(|_| shown) else {
+        let Some(list) = self.tasks_of(project) else {
             return Vec::new();
         };
         let mut rows = Vec::new();
@@ -480,9 +489,7 @@ impl ReviewView {
             }
             rows.push(TaskRow::Batch(batch.name.into()));
             for task in batch.tasks {
-                let worker = task.branch.as_deref();
-                let worker = worker.and_then(|branch| self.branch_worker(project, branch));
-                let state = task.state(worker);
+                let state = self.task_status(project, task);
                 let branch = task.branch.as_deref().filter(|_| !task.done);
                 rows.push(TaskRow::Task {
                     id: task.id,
@@ -701,12 +708,26 @@ impl ReviewView {
             .flex_1()
             .min_h_0()
             .children(project.map(|project| {
-                div()
+                let of = project.clone();
+                row()
                     .flex_none()
                     .px(zpx(12.))
                     .py(zpx(6.))
-                    .font_weight(FontWeight::BOLD)
-                    .child(folder_name(project))
+                    .gap(zpx(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::BOLD)
+                            .child(folder_name(project)),
+                    )
+                    .child(
+                        small_button("task-history", tr("Historial", "History").into(), true)
+                            .on_click(
+                                cx.listener(move |v, _, _, cx| v.open_task_history(of.clone(), cx)),
+                            ),
+                    )
             }))
             .child(
                 div()
@@ -859,7 +880,7 @@ impl ReviewView {
                 .text_color(rgb(ink::blue()))
                 .child(localize!("Comandos: {count}", "Commands: {count}"))
         });
-        let (press, toggle) = (key.clone(), key);
+        let (press, toggle) = (key.clone(), key.clone());
         let title = div()
             .flex_1()
             .min_w_0()
@@ -878,6 +899,12 @@ impl ReviewView {
                 .cursor_pointer()
                 .when(lit, |el| el.bg(rgb(ink::selected())))
                 .when(!lit, |el| el.hover(|s| s.bg(rgb(ink::hover_soft()))))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |v, e: &gpui::MouseDownEvent, _, cx| {
+                        v.open_task_menu(key.0.clone(), key.1, e.position, cx)
+                    }),
+                )
                 .on_click(cx.listener(move |v, _, window, cx| {
                     if v.press_task(&press.0, press.1, cx) {
                         window.focus(&v.terminals.focus, cx);
@@ -1224,7 +1251,7 @@ impl ReviewView {
 }
 
 /// What an open task runs, or why nothing is listed.
-fn processes(state: TaskState, running: Option<Running>) -> Div {
+pub(super) fn processes(state: TaskState, running: Option<Running>) -> Div {
     let list = div()
         .flex()
         .flex_col()

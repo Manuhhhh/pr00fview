@@ -131,6 +131,22 @@ impl TaskList {
         changed
     }
 
+    /// Newest first, matching every word across number, title, batch and branch, ignoring case.
+    pub fn history(&self, query: &str) -> Vec<&Task> {
+        let tasks = self.tasks.iter().rev();
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return tasks.collect();
+        }
+        let found = tasks.filter(|task| {
+            let branch = task.branch.as_deref().unwrap_or_default();
+            let text = format!("#{}\n{}\n{}\n{branch}", task.id, task.title, task.batch);
+            let text = text.to_lowercase();
+            query.split_whitespace().all(|word| text.contains(word))
+        });
+        found.collect()
+    }
+
     /// The current batch first: the oldest with something left, then the others waiting in
     /// their order, then the finished ones, the latest first.
     pub fn batches(&self) -> Vec<Batch<'_>> {
@@ -319,5 +335,22 @@ mod tests {
         assert_eq!(list.add("b", None, None), Some(2));
         list.tasks[1].id = u64::MAX;
         assert_eq!(list.add("c", None, None), None);
+    }
+
+    #[test]
+    fn the_history_has_every_task_the_latest_first_and_is_searched_by_words() {
+        let mut list = TaskList::default();
+        list.add("Fix the parser", Some("Chat"), Some("feat/parse"));
+        list.add("Media viewer", Some("Media"), None);
+        list.add("Parser docs", Some("Media"), None);
+        list.finish(1);
+        let found =
+            |query: &str| -> Vec<u64> { list.history(query).iter().map(|t| t.id).collect() };
+        assert_eq!(found(""), [3, 2, 1]);
+        assert_eq!(found("PARSER"), [3, 1]);
+        assert_eq!(found("parser media"), [3]);
+        assert_eq!(found("feat/parse"), [1]);
+        assert_eq!(found("#2"), [2]);
+        assert!(found("absent").is_empty());
     }
 }

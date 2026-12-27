@@ -2,7 +2,10 @@
 use super::*;
 use crate::ui::{ModalKey, terminals::to_worker::Answer};
 use crate::ui::{ai::Starter, new_terminal::Plus};
-use crate::ui::{navigation::Panel, windows::WindowRef};
+use crate::ui::{
+    navigation::{Field, Panel},
+    windows::WindowRef,
+};
 use pr00fview_core::domain::commands::{Declaration, Kind, Limit, Outcome};
 use pr00fview_core::{
     domain::session::{Ask, Choice, Conversation, Entry, Phase, ToolState},
@@ -5457,4 +5460,46 @@ fn restore_chats_uses_the_saved_profile_even_for_legacy_opencode_tabs() {
             );
         });
     }
+}
+
+#[test]
+fn a_task_is_read_from_its_menu_and_from_the_history() {
+    use pr00fview_core::domain::task_list::TaskList;
+    with_view(|v, cx| {
+        let project = PathBuf::from("/w/api");
+        let mut list = TaskList::default();
+        list.add("done long ago", Some("1"), None);
+        list.add("waits", Some("2"), None);
+        list.finish(1);
+        v.assume_tasks(&[at("/w/api", "/w/api", "main")], &project, list);
+
+        v.open_task_menu(project.clone(), 2, Default::default(), cx);
+        assert!(v.task_popup_open());
+        v.open_task_details(project.clone(), 2, cx);
+        assert_eq!(v.detailed_task().map(|t| t.title.as_str()), Some("waits"));
+        v.close_task_popup(cx);
+        assert!(!v.task_popup_open());
+
+        v.open_task_history(project.clone(), cx);
+        let ids = |v: &ReviewView, cx: &gpui::App| -> Vec<u64> {
+            v.history_tasks(cx).iter().map(|t| t.id).collect()
+        };
+        assert_eq!(ids(v, cx), [2, 1]);
+        let field = v.nav.field(Field::TaskHistory).clone();
+        field.update(cx, |input, cx| input.type_text("long", cx));
+        assert_eq!(ids(v, cx), [1]);
+        // Reading one from the history comes back to it when closed.
+        v.open_task_details(project.clone(), 1, cx);
+        assert_eq!(v.detailed_task().map(|t| t.id), Some(1));
+        assert!(v.task_popup_key("enter", cx));
+        assert!(v.task_popup_key("escape", cx));
+        assert!(v.detailed_task().is_none());
+        assert_eq!(ids(v, cx), [1]);
+        assert!(!v.task_popup_key("a", cx));
+        assert!(v.task_popup_key("escape", cx));
+        assert!(!v.task_popup_open());
+        // Opened again, the search starts empty.
+        v.open_task_history(project.clone(), cx);
+        assert_eq!(ids(v, cx), [2, 1]);
+    });
 }
