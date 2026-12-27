@@ -55,6 +55,8 @@ pub(in crate::ui) struct Talks {
     pub(in crate::ui) scroll: ScrollHandle,
     /// The prompts `/undo` shows to go back to.
     pub(super) wheel: Option<super::chat_undo::Wheel>,
+    /// By tab: the prompt being gone back to, until the agent says it did.
+    pub(super) going_back: HashMap<u64, super::chat_undo::Back>,
     /// The list open over the box, and the row the keys are on.
     menu: Option<Opened>,
     /// The row the keys are on, and the text it was chosen for.
@@ -622,6 +624,7 @@ impl ReviewView {
             input
         });
         self.take_back(tab, &conversation, cx);
+        self.went_back(tab, &conversation, cx);
         let talks = &mut self.terminals.talks;
         let (other, turned) = talks.shown.as_ref().map_or((false, false), |(on, c)| {
             let other = *on != tab || conversation.entries.len() < c.entries.len();
@@ -671,17 +674,29 @@ impl ReviewView {
             );
             self.notice = Some(late.into());
         } else if let Some(input) = talks.prompts.get(&tab).cloned() {
-            let held = talks.attached.remove(&tab).unwrap_or_default();
-            let draft = input.read(cx).text().to_owned();
-            let (text, files) = prompt::merge(&now.reclaimed, &draft, &held);
-            let last = files.iter().filter_map(|a| a.number).max();
-            talks.marks.insert(tab, last.unwrap_or(0));
-            talks.attached.insert(tab, files);
-            input.update(cx, |input, cx| {
-                input.reset("", cx);
-                input.type_text(&text, cx);
-            });
+            self.write_back(tab, &now.reclaimed, &input, cx);
         }
+    }
+
+    /// Writes `taken` in the box of `tab`, before what it holds.
+    pub(super) fn write_back(
+        &mut self,
+        tab: u64,
+        taken: &[String],
+        input: &Entity<Editor>,
+        cx: &mut Context<Self>,
+    ) {
+        let talks = &mut self.terminals.talks;
+        let held = talks.attached.remove(&tab).unwrap_or_default();
+        let draft = input.read(cx).text().to_owned();
+        let (text, files) = prompt::merge(taken, &draft, &held);
+        let last = files.iter().filter_map(|a| a.number).max();
+        talks.marks.insert(tab, last.unwrap_or(0));
+        talks.attached.insert(tab, files);
+        input.update(cx, |input, cx| {
+            input.reset("", cx);
+            input.type_text(&text, cx);
+        });
     }
 
     /// Whether no subagent of the conversation on screen is at work.
