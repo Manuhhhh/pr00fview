@@ -41,6 +41,9 @@ pub(super) struct Integrated {
     serial: u64,
     agent: Agent,
     first: Option<String>,
+    /// Only the first model catalog may restore preferences. Later ones can arrive
+    /// in response to a choice in this very tab.
+    restore_tuning: bool,
     cwd: PathBuf,
     /// Dropped once over, which ends what the agent left running.
     session: Option<acp::Session>,
@@ -102,6 +105,21 @@ impl Integrated {
         {
             session.background();
         }
+    }
+
+    fn tune(&mut self, model: Option<String>, effort: Option<String>) -> bool {
+        let Some(session) = &self.session else {
+            return false;
+        };
+        if self.agent != Agent::ClaudeCode && self.conversation.models.is_empty() {
+            return false;
+        }
+        let (model, effort) = self.conversation.tune(model, effort);
+        if model.is_none() && effort.is_none() {
+            return false;
+        }
+        session.tune(model.as_deref(), effort.as_deref());
+        true
     }
 
     fn say(&mut self, text: &str) -> bool {
@@ -213,25 +231,18 @@ impl Service {
                     }
                 });
             }
-            // The others take a model or an effort only when they start.
-            AgentCommand::Tune { tab, model, effort }
-                if (self.agents.get(&(list.into(), tab)))
-                    .is_some_and(|held| held.agent == Agent::ClaudeCode) =>
-            {
-                self.act(&(list.into(), tab), |conversation, session| {
-                    session.tune(model.as_deref(), effort.as_deref());
-                    remembered::choose_tuning(Agent::ClaudeCode, &model, &effort);
-                    // Until the agent says what it applies now, the choice stands.
-                    if effort.is_some() {
-                        conversation.effort = None;
-                    }
-                    // Kept for when it is started again.
-                    let options = &mut conversation.options;
-                    options.model = model.or(options.model.take());
-                    options.effort = effort.or(options.effort.take());
-                });
+            AgentCommand::Tune { tab, model, effort } => {
+                let name = (list.into(), tab);
+                if let Some(held) = self.agents.get_mut(&name)
+                    && held.tune(model, effort)
+                {
+                    // Save the resulting pair together: changing the model may have
+                    // cleared a previously chosen effort.
+                    let options = &held.conversation.options;
+                    remembered::save_tuning(held.agent, options);
+                    self.redraw(&name);
+                }
             }
-            AgentCommand::Tune { .. } => {}
             AgentCommand::Background { tab } => {
                 self.act(&(list.into(), tab), |_, session| session.background());
             }
@@ -403,6 +414,9 @@ impl Service {
                 options.model = options.model.or(model);
                 options.effort = options.effort.or(effort);
             }
+        } else {
+            // No mode or startup flags. Recheck preferences against the new catalog.
+            options = Options::default();
         }
         let chosen = match claude {
             true => acp::native::claude::chosen(&options, resume.as_deref()),
@@ -452,17 +466,15 @@ impl Service {
             self.start_agent(id, name, cwd, agent, first, &[]);
             return;
         }
-        // Only Claude Code takes a model and an effort.
-        let (model, effort) = match agent {
-            Agent::ClaudeCode => remembered::tuning(agent),
-            _ => (None, None),
+        // Claude Code already takes its choices at launch, including on older CLIs
+        // that do not send a catalog. Other agents take them through Tune.
+        let mut options = Options::default();
+        let chosen = if agent == Agent::ClaudeCode {
+            (options.model, options.effort) = remembered::tuning(agent);
+            acp::native::claude::chosen(&options, None)
+        } else {
+            Vec::new()
         };
-        let options = Options {
-            model,
-            effort,
-            mode: None,
-        };
-        let chosen = acp::native::claude::chosen(&options, None);
         let task = self.awaited_chat(&name.0, cwd, agent);
         let worker = task.is_some();
         self.start_agent(id, name.clone(), cwd, agent, task.or(first), &chosen);
@@ -546,6 +558,7 @@ impl Service {
                         serial,
                         agent,
                         first,
+                        restore_tuning: agent != Agent::ClaudeCode,
                         cwd: cwd.into(),
                         session: Some(session),
                         conversation: Conversation::default(),
@@ -644,7 +657,22 @@ impl Service {
         // A tool that starts is sure to answer, and the agent reads with the answer
         // what was written to it meanwhile.
         let runs = matches!(&happened, Happened::Tool { title: Some(_), .. });
+        let catalog = matches!(happened, Happened::Catalog { .. });
         held.conversation.apply(happened);
+        // A command-only update must not consume the pending model choice. Queue
+        // Tune before Ready can send a first prompt, including a worker's task.
+        if catalog && held.restore_tuning && !held.conversation.models.is_empty() {
+            held.restore_tuning = false;
+            let (model, effort) = remembered::tuning(held.agent);
+            let saved = (model.is_some(), effort.is_some());
+            held.tune(model, effort);
+            let options = &held.conversation.options;
+            remembered::forget_tuning(
+                held.agent,
+                saved.0 && options.model.is_none(),
+                saved.1 && options.effort.is_none(),
+            );
+        }
         if runs {
             held.steer();
         }

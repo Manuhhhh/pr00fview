@@ -18,7 +18,8 @@ pub trait AgentSession: Send {
     fn mode(&self, mode: &str);
     /// The user's answers to the question `ask`, one for each thing it asked.
     fn reply(&self, ask: u64, answers: &[String]);
-    /// Another model or effort, within the turn under way. Nothing where not supported.
+    /// Change the next turn without interrupting this one. Keep omitted choices except
+    /// for an effort incompatible with a new model. Nothing where not supported.
     fn tune(&self, model: Option<&str>, effort: Option<&str>);
     /// Leaves the command that runs going on by itself. Nothing where not supported.
     fn background(&self);
