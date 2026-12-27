@@ -5343,3 +5343,29 @@ fn a_window_from_before_categories_can_approve_a_command_of_another_one() {
         agents::listed(&me).unwrap()[0].declaration.approved
     });
 }
+
+#[test]
+fn allow_all_that_was_turned_off_stays_off_after_a_restart() {
+    let sandbox = Sandbox::new();
+    let heard = |s: &Seen| {
+        s.updates.iter().rev().find_map(|u| match u {
+            Update::Yolo(on) => Some(*on),
+            _ => None,
+        })
+    };
+    {
+        let (host, mut seen) = started(&sandbox);
+        host.send(Command::Commands(CommandAction::Yolo(true)));
+        seen.until(&host, "allow all", |s| heard(s) == Some(true));
+        host.send(Command::Commands(CommandAction::Yolo(false)));
+        seen.until(&host, "allow all off", |s| heard(s) == Some(false));
+        host.send(Command::Close { tab: 1 });
+    }
+    until("the service to leave", || sandbox.services().is_empty());
+
+    let (_, host) = sandbox.window("c");
+    host.send(Command::Connect);
+    let mut seen = Seen::default();
+    seen.until(&host, "the level", |s| heard(s).is_some());
+    assert_eq!(heard(&seen), Some(false));
+}
