@@ -357,7 +357,7 @@ impl ReviewView {
                 cx.stop_propagation();
                 v.close_profile_menu(window, cx);
             }))
-            .w(zpx(260.))
+            .w(zpx(310.))
             .child(search)
             .child(none)
             .children(profiles)

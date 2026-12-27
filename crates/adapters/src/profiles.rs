@@ -34,11 +34,6 @@ const EXAMPLE: &str = r#"{
       "name": "Codex",
       "orchestrator": { "agent": "codex" },
       "workers": { "agent": "codex" }
-    },
-    {
-      "name": "Mixed",
-      "orchestrator": { "agent": "claude" },
-      "workers": { "agent": "codex" }
     }
   ]
 }
@@ -448,9 +443,9 @@ mod tests {
             .into_iter()
             .map(|p| p.name)
             .collect();
-        assert_eq!(names, ["Claude", "Codex", "Mixed"]);
+        assert_eq!(names, ["Claude", "Codex"]);
         assert!(active_in(config).unwrap().is_none());
-        fs::write(config.join("pr00fview").join(SELECTED), "Mixed\n").unwrap();
+        fs::write(config.join("pr00fview").join(SELECTED), "Codex\n").unwrap();
         assert_eq!(
             active_in(config).unwrap().unwrap().workers.agent,
             Agent::Codex
