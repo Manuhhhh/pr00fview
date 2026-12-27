@@ -69,6 +69,7 @@ fn control_t_and_control_shift_t_open_anywhere_and_control_w_closes_only_on_the_
     for shown in [false, true] {
         assert_eq!(shortcut("ctrl-t", shown), Some(Shortcut::Window));
         assert_eq!(shortcut("ctrl-shift-t", shown), Some(Shortcut::New));
+        assert_eq!(shortcut("ctrl-shift-a", shown), Some(Shortcut::Agent));
     }
     assert_eq!(shortcut("ctrl-w", true), Some(Shortcut::Close));
     for shown in [false, true] {
