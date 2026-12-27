@@ -149,6 +149,22 @@ fn a_video_is_probed_and_gives_the_frame_of_a_moment() {
 }
 
 #[test]
+fn media_drains_frames_beyond_the_reported_duration() {
+    if !ffmpeg_installed() {
+        return;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let path = clip(folder.path(), "short.webm", false);
+    let media = LocalMedia::default();
+    let mut video = media.probe(&path).unwrap();
+    video.millis = 1;
+    let mut playback = media.play(&path, &video, 0).unwrap();
+    let (last, pictures) = until(&mut *playback, |p| p.ended);
+    assert!(last.failed.is_none());
+    assert!(pictures > 1);
+}
+
+#[test]
 fn a_video_without_sound_plays_to_its_end() {
     if !ffmpeg_installed() {
         return;

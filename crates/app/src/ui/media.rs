@@ -59,6 +59,8 @@ enum Content {
 struct Player {
     video: Video,
     frame: Option<Arc<RenderImage>>,
+    still_error: Option<String>,
+    ended: bool,
     millis: u64,
     /// Its processes, while it plays.
     playback: Option<Box<dyn Playback>>,
@@ -72,10 +74,16 @@ struct Player {
 }
 
 impl Player {
-    fn new(video: Video, frame: Option<Arc<RenderImage>>) -> Self {
+    fn new(video: Video, still: StillFrame) -> Self {
+        let (frame, still_error) = match still {
+            Ok(frame) => (Some(frame), None),
+            Err(why) => (None, Some(why)),
+        };
         Self {
             video,
             frame,
+            still_error,
+            ended: false,
             millis: 0,
             playback: None,
             playing: false,
@@ -87,10 +95,17 @@ impl Player {
     }
 }
 
+type StillFrame = Result<Arc<RenderImage>, String>;
+
+fn still_frame(result: io::Result<pr00fview_core::ports::picture::Picture>) -> StillFrame {
+    let picture = result.map_err(|error| failure(&error))?;
+    render_image(picture).ok_or_else(|| tr("Fotograma inválido", "Invalid video frame").into())
+}
+
 /// What the background read of a file gives.
 enum Read {
     Picture { image: Arc<RenderImage>, cut: bool },
-    Video(Video, Option<Arc<RenderImage>>),
+    Video(Video, StillFrame),
 }
 
 /// The drawing of the SVG in the editor.
@@ -159,8 +174,8 @@ impl ReviewView {
             match kind {
                 Media::Video => {
                     let video = files.probe(&file)?;
-                    let still = files.still(&file, &video, 0).ok();
-                    Ok(Read::Video(video, still.and_then(render_image)))
+                    let still = still_frame(files.still(&file, &video, 0));
+                    Ok(Read::Video(video, still))
                 }
                 _ => {
                     let image = files.image(&file)?;
@@ -251,13 +266,8 @@ impl ReviewView {
         if player.playing {
             return self.pause_media(cx);
         }
-        // At its end it starts over.
-        // With no known duration nothing is near the end.
-        let whole = player.video.millis;
-        let from = match whole > 0 && player.millis + 200 >= whole {
-            true => 0,
-            false => player.millis,
-        };
+        // A slow clip can finish a whole frame interval before its stated end.
+        let from = if player.ended { 0 } else { player.millis };
         self.play_from(from, cx);
     }
 
@@ -284,6 +294,8 @@ impl ReviewView {
         player.playback = None;
         player.silent = None;
         player.millis = millis;
+        player.ended = false;
+        player.still_error = None;
         let (turn, video) = (player.turn, player.video);
         let job = cx
             .background_executor()
@@ -349,10 +361,7 @@ impl ReviewView {
             return false;
         }
         if progress.ended {
-            // Where it ends is not known beforehand: playing again starts over.
-            if player.video.millis == 0 {
-                player.millis = 0;
-            }
+            player.ended = true;
             self.pause_media(cx);
             return false;
         }
@@ -390,11 +399,13 @@ impl ReviewView {
             return self.play_from(millis, cx);
         }
         player.turn += 1;
+        player.ended = false;
+        player.still_error = None;
         player.millis = millis;
         let (turn, video) = (player.turn, player.video);
         let job = cx
             .background_executor()
-            .spawn(async move { files.still(&file, &video, millis) });
+            .spawn(async move { still_frame(files.still(&file, &video, millis)) });
         cx.spawn(async move |this, cx| {
             let still = job.await;
             this.update(cx, |v, cx| {
@@ -402,12 +413,14 @@ impl ReviewView {
                 let Some(player) = v.player().filter(|p| same && p.turn == turn) else {
                     return;
                 };
-                if let Some(frame) = still.ok().and_then(render_image) {
-                    if let Some(old) = player.frame.replace(frame) {
-                        cx.drop_image(old, None);
-                    }
-                    cx.notify();
+                if let Some(old) = player.frame.take() {
+                    cx.drop_image(old, None);
                 }
+                match still {
+                    Ok(frame) => player.frame = Some(frame),
+                    Err(why) => player.still_error = Some(why),
+                }
+                cx.notify();
             })
             .ok();
         })
@@ -461,7 +474,10 @@ impl ReviewView {
     /// Run by every render: draws the SVG anew when its text changed, and stops what left
     /// the screen.
     pub(super) fn prepare_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if (self.terminals.shown || self.settings_shown())
+        if (self.terminals.shown
+            || self.settings_shown()
+            || self.only_ai()
+            || (self.git_view_shown() && !self.full_screen_shown()))
             && self.player().is_some_and(|p| p.playing)
         {
             self.pause_media(cx);
@@ -663,6 +679,12 @@ impl ReviewView {
                         .children(player.frame.as_ref().map(picture))
                         .on_click(cx.listener(|v, _, _, cx| v.toggle_play(cx))),
                 )
+                .children(
+                    player
+                        .still_error
+                        .clone()
+                        .map(|text| note(text, ink::red())),
+                )
                 .children(silent.map(|text| note(text, ink::amber())))
                 .child(self.controls(player, cx))
             }
@@ -838,6 +860,119 @@ mod tests {
     use super::super::{Activations, Scope};
     use super::*;
     use std::{cell::RefCell, sync::atomic::Ordering};
+
+    use pr00fview_core::ports::{
+        media::{Image, MediaFiles, Progress},
+        picture::Picture,
+    };
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Seeking {
+        starts: Mutex<Vec<u64>>,
+    }
+
+    struct LastFrame;
+
+    impl Playback for LastFrame {
+        fn poll(&mut self) -> Progress {
+            Progress {
+                picture: None,
+                millis: 4_000,
+                ended: true,
+                silent: None,
+                failed: None,
+            }
+        }
+    }
+
+    impl MediaFiles for Seeking {
+        fn image(&self, _: &Path) -> io::Result<Image> {
+            unreachable!()
+        }
+
+        fn probe(&self, path: &Path) -> io::Result<Video> {
+            let mut video = FakeMedia::default().probe(path)?;
+            video.fps = 1.;
+            Ok(video)
+        }
+
+        fn still(&self, path: &Path, video: &Video, millis: u64) -> io::Result<Picture> {
+            if millis == 0 || millis == 2_000 {
+                return Err(io::Error::other(format!("missing frame at {millis}")));
+            }
+            FakeMedia::default().still(path, video, millis)
+        }
+
+        fn play(&self, path: &Path, video: &Video, millis: u64) -> io::Result<Box<dyn Playback>> {
+            self.starts.lock().unwrap().push(millis);
+            if millis == 1_000 {
+                return FakeMedia::default().play(path, video, millis);
+            }
+            Ok(Box::new(LastFrame))
+        }
+    }
+
+    #[test]
+    fn still_errors_are_visible_and_seeking_recovers_before_replay() {
+        let files = Arc::new(Seeking::default());
+        let media = files.clone();
+        with_open_file(
+            PathBuf::from("demo"),
+            "a\n",
+            false,
+            vec![
+                step(move |v, cx| {
+                    Arc::make_mut(&mut v.services).media = media.clone();
+                    assert!(v.open_media(Path::new("slow.mp4"), cx));
+                    true
+                }),
+                step(|v, cx| {
+                    let Some(player) = v.player() else {
+                        return false;
+                    };
+                    assert_eq!(player.still_error.as_deref(), Some("missing frame at 0"));
+                    player.scrub = Some(2_000);
+                    v.release_seek(cx);
+                    true
+                }),
+                step(|v, cx| {
+                    if v.player().unwrap().still_error.as_deref() != Some("missing frame at 2000") {
+                        return false;
+                    }
+                    v.seek(1_000, cx);
+                    true
+                }),
+                step(|v, cx| {
+                    let player = v.player().unwrap();
+                    if player.frame.is_none() {
+                        return false;
+                    }
+                    assert!(player.still_error.is_none());
+                    assert!(!player.playing);
+                    v.toggle_play(cx);
+                    true
+                }),
+                step(|v, cx| {
+                    if v.player().unwrap().playback.is_none() {
+                        return false;
+                    }
+                    v.seek(3_000, cx);
+                    assert!(v.player().unwrap().playing);
+                    true
+                }),
+                step(|v, cx| {
+                    if v.player().unwrap().playing {
+                        return false;
+                    }
+                    v.toggle_play(cx);
+                    true
+                }),
+                step(|v, _| !v.player().unwrap().playing),
+            ],
+        );
+        assert_eq!(*files.starts.lock().unwrap(), [1_000, 3_000, 0]);
+    }
 
     fn step(
         mut run: impl FnMut(&mut ReviewView, &mut Context<ReviewView>) -> bool + 'static,
