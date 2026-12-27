@@ -145,6 +145,7 @@ pub struct Services {
     pub save_preference: fn(&str, &str) -> io::Result<()>,
     /// What the user wrote for every worker. Blocking.
     pub worker_instructions: fn() -> io::Result<Option<String>>,
+    pub orchestrator_instructions: fn() -> io::Result<Option<String>>,
     /// Keeps a first prompt in a private file and gives its path. Blocking.
     pub save_prompt: fn(&str) -> io::Result<PathBuf>,
     /// The task list of a project, by its main folder. Blocking.

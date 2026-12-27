@@ -68,4 +68,4 @@ A task is **pending** until a worker is on its branch, then **in progress** or *
 | `--agents worktree list\|remove <branch or folder>` | Tells which worktrees are unused and deletes one that is: merged, clean and with no open terminal. |
 | `--agents command set\|run\|list\|stop` | Declares, queues (`run --wait` also waits for the result), lists and stops [commands](../README.md#commands-agents-declare). |
 
-**Settings → AI** turns spawning, closing (and removing worktrees), report notices, the instructions for workers and declared commands on and off.
+**Settings → AI** turns spawning, closing (and removing worktrees), report notices, the instructions for workers and for orchestrators, and declared commands on and off.

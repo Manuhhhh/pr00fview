@@ -6,6 +6,7 @@ use super::style::{agent_icon, icon, row, switch};
 use super::theme::ink;
 use super::{Context, ReviewView, localize, tr};
 use gpui::{Div, Entity, Focusable, div, prelude::*, rgb};
+use pr00fview_core::domain::agent::ORCHESTRATOR_FILE;
 pub(super) use pr00fview_core::domain::agent::{AI_PREFERENCE, INSTRUCTIONS_FILE};
 use pr00fview_core::domain::agent::{Agent, AiFeature, Experience, MAX_INSTRUCTIONS};
 use std::cell::{Cell, RefCell};
@@ -107,7 +108,14 @@ pub(super) fn enabled(feature: AiFeature) -> bool {
     STORED.with_borrow(|stored| feature.enabled(stored))
 }
 
-/// The box of the instructions for workers.
+/// Whom a box of instructions is for.
+#[derive(Clone, Copy)]
+pub(super) enum For {
+    Workers,
+    Orchestrators,
+}
+
+/// The box of the instructions for workers or for orchestrators.
 #[derive(Default)]
 pub(super) struct Instructions {
     /// Made once the file was read: what was not understood is never written over.
@@ -125,6 +133,7 @@ impl ReviewView {
             AiFeature::Close => "ai-close",
             AiFeature::Notify => "ai-notify",
             AiFeature::Instructions => "ai-instructions",
+            AiFeature::OrchestratorInstructions => "ai-orchestrator-instructions",
             AiFeature::Commands => "ai-commands",
         };
         let on = enabled(feature);
@@ -226,15 +235,15 @@ impl ReviewView {
     }
 
     #[cfg(all(test, target_os = "linux"))]
-    pub(super) fn instructions_text(&self, cx: &Context<Self>) -> Option<String> {
-        let input = self.nav.instructions.input.as_ref()?;
+    pub(super) fn instructions_text(&self, whom: For, cx: &Context<Self>) -> Option<String> {
+        let input = self.nav.instructions[whom as usize].input.as_ref()?;
         Some(input.read(cx).text().into())
     }
 
     /// Types at the end of the box.
     #[cfg(all(test, target_os = "linux"))]
-    pub(super) fn type_instructions(&mut self, text: &str, cx: &mut Context<Self>) {
-        let input = self.nav.instructions.input.clone().unwrap();
+    pub(super) fn type_instructions(&mut self, whom: For, text: &str, cx: &mut Context<Self>) {
+        let input = self.nav.instructions[whom as usize].input.clone().unwrap();
         input.update(cx, |input, cx| {
             let end = input.text().len();
             input.select_range(end..end, cx);
@@ -251,29 +260,35 @@ impl ReviewView {
 
     /// Reads the instructions again, as the file may have been edited outside.
     pub(super) fn load_instructions(&mut self, cx: &mut Context<Self>) {
-        let read = self.services.worker_instructions;
-        let job = cx.background_executor().spawn(async move { read() });
-        cx.spawn(async move |this, cx| {
-            let found = job.await;
-            this.update(cx, |v, cx| v.show_instructions(found, cx)).ok();
-        })
-        .detach();
+        for (whom, read) in [
+            (For::Workers, self.services.worker_instructions),
+            (For::Orchestrators, self.services.orchestrator_instructions),
+        ] {
+            let job = cx.background_executor().spawn(async move { read() });
+            cx.spawn(async move |this, cx| {
+                let found = job.await;
+                this.update(cx, |v, cx| v.show_instructions(whom, found, cx))
+                    .ok();
+            })
+            .detach();
+        }
     }
 
     fn show_instructions(
         &mut self,
+        whom: For,
         found: std::io::Result<Option<String>>,
         cx: &mut Context<Self>,
     ) {
         cx.notify();
         // What is on its way to the file is newer than what was read.
-        if self.persisting && self.nav.instructions.input.is_some() {
+        if self.persisting && self.nav.instructions[whom as usize].input.is_some() {
             return;
         }
         let text = match found {
             Ok(text) => text.unwrap_or_default(),
             Err(e) => {
-                self.nav.instructions = Instructions {
+                self.nav.instructions[whom as usize] = Instructions {
                     error: Some(localize!(
                         "No se pudieron leer las instrucciones: {e}",
                         "Cannot read the instructions: {e}"
@@ -283,7 +298,7 @@ impl ReviewView {
                 return;
             }
         };
-        let shown = &self.nav.instructions;
+        let shown = &self.nav.instructions[whom as usize];
         if let Some(input) = &shown.input
             && input.read(cx).text().trim() == text
         {
@@ -291,23 +306,28 @@ impl ReviewView {
         }
         let input = cx.new(Editor::text_box);
         input.update(cx, |input, cx| input.reset(&text, cx));
-        cx.subscribe(&input, |v, input, _: &TextChanged, cx| {
+        cx.subscribe(&input, move |v, input, _: &TextChanged, cx| {
             let text = input.read(cx).text().to_owned();
-            v.instructions_edited(text, cx);
+            v.instructions_edited(whom, text, cx);
         })
         .detach();
-        self.nav.instructions = Instructions {
+        self.nav.instructions[whom as usize] = Instructions {
             input: Some(input),
             saved: text,
             error: None,
         };
     }
 
-    fn instructions_edited(&mut self, text: String, cx: &mut Context<Self>) {
+    fn instructions_edited(&mut self, whom: For, text: String, cx: &mut Context<Self>) {
         cx.notify();
+        let file = match whom {
+            For::Workers => INSTRUCTIONS_FILE,
+            For::Orchestrators => ORCHESTRATOR_FILE,
+        };
+        let shown = &mut self.nav.instructions[whom as usize];
         // The file ends in a new line of its own.
         if text.len() >= MAX_INSTRUCTIONS {
-            self.nav.instructions.error = Some(
+            shown.error = Some(
                 tr(
                     "No se guardó: el máximo son 16 KiB.",
                     "Not saved: the most is 16 KiB.",
@@ -316,26 +336,44 @@ impl ReviewView {
             );
             return;
         }
-        self.nav.instructions.error = None;
-        if text != self.nav.instructions.saved {
-            self.nav.instructions.saved.clone_from(&text);
-            self.persist(INSTRUCTIONS_FILE, text, cx);
+        shown.error = None;
+        if text != shown.saved {
+            shown.saved.clone_from(&text);
+            self.persist(file, text, cx);
         }
     }
 
-    pub(super) fn instructions_settings(&self, cx: &mut Context<Self>) -> Div {
-        let shown = &self.nav.instructions;
+    pub(super) fn instructions_settings(&self, whom: For, cx: &mut Context<Self>) -> Div {
+        let shown = &self.nav.instructions[whom as usize];
+        let (feature, id, example) = match whom {
+            For::Workers => (
+                AiFeature::Instructions,
+                "worker-instructions",
+                tr(
+                    "Por ejemplo: No corras la suite completa.",
+                    "For example: Do not run the whole test suite.",
+                ),
+            ),
+            For::Orchestrators => (
+                AiFeature::OrchestratorInstructions,
+                "orchestrator-instructions",
+                tr(
+                    "Por ejemplo: Pregúntame antes de fusionar.",
+                    "For example: Ask me before merging.",
+                ),
+            ),
+        };
         let body = div()
             .flex()
             .flex_col()
             .gap(zpx(8.))
-            .child(self.feature_switch(AiFeature::Instructions, cx));
+            .child(self.feature_switch(feature, cx));
         let body = body.when_some(shown.input.as_ref(), |body, input| {
             let focus = input.focus_handle(cx);
             let empty = input.read(cx).text().is_empty();
             body.child(
                 div()
-                    .id("worker-instructions")
+                    .id(id)
                     .relative()
                     .h(zpx(180.))
                     .px(zpx(8.))
@@ -354,10 +392,7 @@ impl ReviewView {
                                 .absolute()
                                 .left(zpx(10.))
                                 .text_color(rgb(ink::muted()))
-                                .child(tr(
-                                    "Por ejemplo: No corras la suite completa.",
-                                    "For example: Do not run the whole test suite.",
-                                )),
+                                .child(example),
                         )
                     })
                     .child(input.clone()),

@@ -509,6 +509,7 @@ pub(super) fn services_with(
         save_language: |_| Ok(()),
         save_preference: |_, _| Ok(()),
         worker_instructions: || Ok(None),
+        orchestrator_instructions: || Ok(None),
         save_prompt: |_| Err(io::ErrorKind::Unsupported.into()),
         tasks: |_| Ok(Default::default()),
         ai_choices: |_| Ok(String::new()),
@@ -789,6 +790,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             save_language: |_| Ok(()),
             save_preference: |_, _| Ok(()),
             worker_instructions: || Ok(None),
+            orchestrator_instructions: || Ok(None),
             save_prompt: |_| Err(io::ErrorKind::Unsupported.into()),
             tasks: |_| Ok(Default::default()),
             ai_choices: |_| Ok(String::new()),
@@ -5822,6 +5824,7 @@ mod right_click_menu {
 
 #[test]
 fn the_ai_page_stores_each_switch_and_edits_the_instructions_within_their_limit() {
+    use super::ai::For;
     use super::preferences_view::Category;
     use pr00fview_core::domain::agent::AiFeature;
     static STORED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
@@ -5834,6 +5837,7 @@ fn the_ai_page_stores_each_switch_and_edits_the_instructions_within_their_limit(
                 Ok(())
             };
             services.worker_instructions = || Ok(Some("Skip reviews.".into()));
+            services.orchestrator_instructions = || Ok(Some("Ask first.".into()));
             services.ai_choices = |change| {
                 if let Some((feature, on)) = change {
                     let chosen = format!("{feature:?}={on}");
@@ -5850,17 +5854,23 @@ fn the_ai_page_stores_each_switch_and_edits_the_instructions_within_their_limit(
             timer.await;
             cx.update(|cx| {
                 shown.update(cx, |v, cx| {
-                    assert_eq!(v.instructions_text(cx).as_deref(), Some("Skip reviews."));
+                    assert_eq!(
+                        v.instructions_text(For::Workers, cx).as_deref(),
+                        Some("Skip reviews.")
+                    );
                     // Reading them writes nothing.
                     assert!(STORED.lock().unwrap().is_empty());
-                    v.type_instructions(" Be brief.", cx);
+                    v.type_instructions(For::Workers, " Be brief.", cx);
+                    let shown = v.instructions_text(For::Orchestrators, cx);
+                    assert_eq!(shown.as_deref(), Some("Ask first."));
+                    v.type_instructions(For::Orchestrators, " Then plan.", cx);
                     v.toggle_feature(AiFeature::Close, cx);
                 });
             });
             // The box tells of its change once an update ends.
             cx.update(|cx| {
                 shown.update(cx, |v, cx| {
-                    v.type_instructions(&"x".repeat(16 * 1024), cx);
+                    v.type_instructions(For::Workers, &"x".repeat(16 * 1024), cx);
                 });
             });
         })
@@ -5883,5 +5893,9 @@ fn the_ai_page_stores_each_switch_and_edits_the_instructions_within_their_limit(
     assert_eq!(
         of("worker-instructions.md").last().unwrap(),
         "Skip reviews. Be brief."
+    );
+    assert_eq!(
+        of("orchestrator-instructions.md").last().unwrap(),
+        "Ask first. Then plan."
     );
 }

@@ -80,7 +80,10 @@ impl Integrated {
         };
         // What is owed goes with it, as with any prompt.
         match self.owed.take() {
-            Some(note) => session.steer(&format!("{text}\n\n{}", note.trim())),
+            Some(note) => {
+                let note = super::orchestration::planning_note(note);
+                session.steer(&format!("{text}\n\n{}", note.trim()));
+            }
             None => session.steer(&text),
         }
         true
@@ -111,6 +114,7 @@ impl Integrated {
         self.conversation.since = seconds();
         match self.owed.filter(|_| !text.starts_with('/')) {
             Some(note) => {
+                let note = super::orchestration::planning_note(note);
                 session.prompt(&format!("{text}\n\n{}", note.trim()));
                 self.owed = None;
             }
