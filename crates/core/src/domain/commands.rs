@@ -456,13 +456,12 @@ impl Queue {
             .retain(|g| g.label != label || g.command != command || g.overrides != overrides);
     }
 
-    /// When no more declarations fit, forgets those whose folder is `gone`, such as a removed
-    /// worktree, and whose yes is kept for its repository.
+    /// When no more declarations fit, forgets those [`Self::forget_gone`] would: the ones
+    /// never approved in `gone` folders.
     pub fn make_room(&mut self, gone: impl Fn(&Path) -> bool) {
-        if self.declarations.len() < MAX_DECLARATIONS {
-            return;
+        if self.declarations.len() >= MAX_DECLARATIONS {
+            self.forget_gone(gone);
         }
-        self.forget(|queue, d| d.approved && queue.kept_by_grant(d) && gone(&d.folder));
     }
 
     /// Forgets what was declared in `folder`, which was removed, or below it. The grants of
@@ -475,35 +474,25 @@ impl Queue {
         }
         let busy = self.busy_folders().filter(|at| at.starts_with(folder));
         let busy = busy.count();
-        (self.forget(|_, d| d.folder.starts_with(folder)), busy)
+        (self.forget(|d| d.folder.starts_with(folder)), busy)
     }
 
     /// Forgets what was declared and never approved in folders that are `gone`. A folder may
     /// only be out of reach for a while, and the repository of a gone one cannot be told, so
     /// a grant of the same line may be another repository's: approvals stay.
     pub fn forget_gone(&mut self, gone: impl Fn(&Path) -> bool) -> Vec<u64> {
-        self.forget(|_, d| !d.approved && gone(&d.folder))
+        self.forget(|d| !d.approved && gone(&d.folder))
     }
 
     /// Forgets the declarations `which` picks, but those queued or running.
-    fn forget(&mut self, which: impl Fn(&Self, &Declaration) -> bool) -> Vec<u64> {
+    fn forget(&mut self, which: impl Fn(&Declaration) -> bool) -> Vec<u64> {
         let picked = self.declarations.iter();
         let ids: Vec<u64> = picked
-            .filter(|d| self.run(d.id).is_none() && which(self, d))
+            .filter(|d| self.run(d.id).is_none() && which(d))
             .map(|d| d.id)
             .collect();
         self.declarations.retain(|d| !ids.contains(&d.id));
         ids
-    }
-
-    fn kept_by_grant(&self, d: &Declaration) -> bool {
-        self.grants.iter().any(|g| {
-            g.label == d.label
-                && g.command == d.command
-                && g.overrides == d.overrides
-                && g.allow_args == d.allow_args
-                && g.kind == d.kind
-        })
     }
 
     pub fn yolo(&self) -> bool {
