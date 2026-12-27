@@ -174,6 +174,23 @@ pub(super) const PLAN: &str = " [Pr00fview] For each user goal until parallel pl
 const STOP_PLANNING: &str = " [Pr00fview] Parallel planning is off. Stop applying the standing \
     parallel planning instruction. Leave current workers and tasks intact. ";
 
+/// A change of planning as it is written to the agent: turning it on carries what the user
+/// wrote for orchestrators, on one line like the rest, so the chat folds all of it away.
+pub(super) fn planning_note(note: &str) -> String {
+    if note != PLAN {
+        return note.to_owned();
+    }
+    match agents::orchestrator_instructions_to_send() {
+        Ok(Some(text)) => {
+            let lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+            let text = lines.collect::<Vec<_>>().join(" ");
+            format!("{note}From the user, for the orchestrator: {text} ")
+        }
+        Ok(None) => note.to_owned(),
+        Err(_) => format!("{note}The user's instructions for orchestrators cannot be read. "),
+    }
+}
+
 fn refused_planning() -> Fault {
     Fault::Service("Parallel planning requires an agent with worker spawning enabled.".into())
 }
@@ -261,7 +278,7 @@ impl Service {
         let refused = worker
             || (on && !allowed(AiFeature::Spawn))
             || terminal.presence.is_none()
-            || (!busy && self.leave(name, text).is_err());
+            || (!busy && self.leave(name, &planning_note(text)).is_err());
         if refused {
             self.send(id, &Update::Failed(refused_planning()));
             return;
@@ -295,7 +312,7 @@ impl Service {
                     && t.unwritten(self.quiet)
             });
             if free
-                && self.leave(&name, text).is_ok()
+                && self.leave(&name, &planning_note(text)).is_ok()
                 && let Some(terminal) = self.terminals.get_mut(&name)
             {
                 terminal.planning_owed = None;

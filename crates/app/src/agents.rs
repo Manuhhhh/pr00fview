@@ -125,6 +125,29 @@ fn brief(task: &str, branch: &str, instructions: Option<&str>) -> String {
     brief
 }
 
+/// What `spawn` tells an orchestrator of the user's instructions for it. Nothing when it has
+/// them already: planning on carried them, or an earlier `spawn` of a worker still open.
+fn for_orchestrator(planning: bool, workers: usize, instructions: Option<&str>) -> Option<String> {
+    let instructions = instructions.filter(|_| !planning && workers == 0)?;
+    Some(format!(
+        "## From the user, for the orchestrator\n\n{instructions}"
+    ))
+}
+
+/// [`for_orchestrator`] for whoever asks from `env`, before its worker is opened.
+fn orchestrator_words(env: &verify_core::terminal::Env) -> Option<String> {
+    let planning = agents::list_with_planning(env).is_ok_and(|(_, planning)| planning);
+    let workers = agents::status(env, None).map_or(0, |workers| workers.len());
+    match agents::orchestrator_instructions_to_send() {
+        Ok(instructions) => for_orchestrator(planning, workers, instructions.as_deref()),
+        // The workers do not depend on them.
+        Err(e) => {
+            eprintln!("pr00fview: cannot read the instructions for orchestrators: {e}");
+            None
+        }
+    }
+}
+
 pub fn spawn(branch: &str, task: &str, id: Option<u64>) -> i32 {
     let env = std::env::vars_os().collect();
     // Also refused by the service; asked here for one still running from an earlier version.
@@ -235,6 +258,7 @@ fn open(env: &verify_core::terminal::Env, branch: &str, saved: &Path) -> Result<
         return Err(not_created(&e));
     }
     let folder = plan.folder.display();
+    let words = orchestrator_words(env);
     match agents::spawn(env, &plan.folder, saved) {
         Ok(counts) => {
             println!(
@@ -244,6 +268,9 @@ fn open(env: &verify_core::terminal::Env, branch: &str, saved: &Path) -> Result<
             );
             if let Some(counts) = counts {
                 println!("{counts}");
+            }
+            if let Some(words) = words {
+                println!("\n{words}");
             }
             Ok(plan.branch)
         }
@@ -1490,6 +1517,16 @@ mod brief_tests {
             brief("Add x", "feat/x", Some("Skip reviews.")),
             format!("{plain}\n## From the user, for every worker\n\nSkip reviews.\n")
         );
+    }
+
+    #[test]
+    fn an_orchestrator_gets_the_users_instructions_once() {
+        let told = for_orchestrator(false, 0, Some("Ask first.")).unwrap();
+        assert_eq!(told, "## From the user, for the orchestrator\n\nAsk first.");
+        // Planning carried them, or an earlier spawn printed them.
+        assert_eq!(for_orchestrator(true, 0, Some("Ask first.")), None);
+        assert_eq!(for_orchestrator(false, 1, Some("Ask first.")), None);
+        assert_eq!(for_orchestrator(false, 0, None), None);
     }
 
     fn entry(approved: bool, run: Option<Progress>) -> CommandEntry {

@@ -1776,6 +1776,31 @@ fn parallel_planning_turned_on_at_work_reaches_the_draft_once_idle() {
     assert!(!it.got().contains(['\r', '\n']));
 }
 
+/// Writes what the user tells every orchestrator, in the sandbox's configuration.
+fn orders_orchestrators(sandbox: &Sandbox, text: &str) {
+    let config = sandbox.root.path().join("h/.config/pr00fview");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("orchestrator-instructions.md"), text).unwrap();
+}
+
+#[test]
+fn the_draft_that_turns_planning_on_carries_the_users_orchestrator_instructions() {
+    let mut sandbox = Sandbox::new();
+    orders_orchestrators(&sandbox, "Never merge on Fridays.\n");
+    let mut it = Orchestrator::new(&mut sandbox);
+    it.says("done", Activity::Done);
+    it.host.send(Command::Planning { tab: 1, on: true });
+    until("the plan", || it.got().ends_with("\x1b[201~"));
+    let draft = it.got();
+    assert!(
+        draft.contains("From the user, for the orchestrator: Never merge on Fridays."),
+        "{draft:?}"
+    );
+    it.host.send(Command::Planning { tab: 1, on: false });
+    until("off", || it.got().contains("Parallel planning is off"));
+    assert_eq!(it.got().matches("Never merge on Fridays").count(), 1);
+}
+
 #[test]
 fn what_is_pasted_waits_while_the_user_is_writing() {
     let mut sandbox = Sandbox::new();
@@ -3397,6 +3422,7 @@ fn integrated_profiles_launch_their_own_program_and_send_the_first_prompt_once()
 #[test]
 fn an_integrated_agent_plans_in_parallel_spawns_a_worker_and_hears_its_report() {
     let sandbox = Sandbox::new().with_fake_acp();
+    orders_orchestrators(&sandbox, "Never merge on Fridays.\nSay why.");
     let (host, mut seen) = started(&sandbox);
     let terminal = sandbox.acp_log()[0]["terminal"]
         .as_str()
@@ -3427,6 +3453,12 @@ fn an_integrated_agent_plans_in_parallel_spawns_a_worker_and_hears_its_report() 
     until("the instruction with the prompt", || prompts().len() == 1);
     assert!(
         prompts()[0].starts_with("go\n\n[Pr00fview]"),
+        "{}",
+        prompts()[0]
+    );
+    assert!(
+        prompts()[0]
+            .contains("From the user, for the orchestrator: Never merge on Fridays. Say why."),
         "{}",
         prompts()[0]
     );

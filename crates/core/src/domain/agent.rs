@@ -548,12 +548,13 @@ impl Chime {
 }
 
 /// The names, in the user's configuration folder, of the choices and of what the user
-/// writes for every worker.
+/// writes for workers and orchestrators.
 pub const AI_PREFERENCE: &str = "ai";
 /// Under which the first-run screen keeps whether it was answered.
 pub const WELCOME_PREFERENCE: &str = "welcome";
 pub const INSTRUCTIONS_FILE: &str = "worker-instructions.md";
-/// Longest instructions for workers: they are read whole by every one of them.
+pub const ORCHESTRATOR_FILE: &str = "orchestrator-instructions.md";
+/// Longest instructions for workers or orchestrators: they are read whole by each of them.
 pub const MAX_INSTRUCTIONS: usize = 16 * 1024;
 
 /// Which sounds a terminal has.
@@ -582,17 +583,20 @@ pub enum AiFeature {
     Notify,
     /// Sending every worker what the user wrote for them.
     Instructions,
+    /// Telling an orchestrator what the user wrote for it.
+    OrchestratorInstructions,
     /// Declaring commands and running the approved ones.
     Commands,
 }
 
 impl AiFeature {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Agents,
         Self::Spawn,
         Self::Close,
         Self::Notify,
         Self::Instructions,
+        Self::OrchestratorInstructions,
         Self::Commands,
     ];
 
@@ -603,6 +607,7 @@ impl AiFeature {
             Self::Close => "close",
             Self::Notify => "notify",
             Self::Instructions => "instructions",
+            Self::OrchestratorInstructions => "orchestrator-instructions",
             Self::Commands => "commands",
         }
     }

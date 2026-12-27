@@ -614,6 +614,7 @@ Delete worktrees only with `pr00fview --agents worktree remove <branch or folder
 | **Close workers** | `--agents close` and `--agents worktree remove` are refused with that reason, and `wait` does not suggest closing. |
 | **Tell of reports** | No line is submitted to the orchestrator. Reports are kept for `wait`; turned on again, unread ones are told. |
 | **Instructions for workers** | `spawn` sends the task without them. The file is kept. |
+| **Instructions for orchestrators** | Neither parallel planning nor `spawn` tells them. The file is kept. |
 | **Declared commands** | [`--agents command`](#commands-agents-declare) is refused, nothing can be approved or run, and the buttons are the extensions' alone. What already runs can still be stopped. |
 
 One agent, the orchestrator, can open others, each on its own branch and worktree, in terminals you see in the **Sessions** panel:
@@ -659,6 +660,8 @@ If a tool or a hook asks you to authorize a review, skip it and say so in your r
 ```
 
 A worker follows it as far as its agent follows instructions: nothing is enforced, and Pr00fview answers no question for you.
+
+For the agent that orchestrates, **Instructions for orchestrators** works the same way, with `orchestrator-instructions.md`. Turning parallel planning on sends them with its instruction, joined into one line. Without planning, `spawn` prints them when the caller has no worker of its own open. If the file cannot be read, the agent or `spawn` says so and goes on without them.
 
 #### The task list
 

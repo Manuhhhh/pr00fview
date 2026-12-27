@@ -4,7 +4,10 @@ use crate::platform::{self, Folder};
 use crate::terminal::wire::{decode_entries, encode_entries};
 use pr00fview_core::{
     domain::{
-        agent::{AI_PREFERENCE, Activity, AiFeature, INSTRUCTIONS_FILE, MAX_INSTRUCTIONS},
+        agent::{
+            AI_PREFERENCE, Activity, AiFeature, INSTRUCTIONS_FILE, MAX_INSTRUCTIONS,
+            ORCHESTRATOR_FILE,
+        },
         commands::Limit,
     },
     ports::terminal::CommandEntry,
@@ -436,23 +439,40 @@ fn enabled_in(config: &Path, feature: AiFeature) -> io::Result<bool> {
 /// their configuration folder. Never from a repository: it would give its authors orders to
 /// agents.
 pub fn worker_instructions() -> io::Result<Option<String>> {
-    instructions_in(&crate::preferences::config_dir()?)
+    instructions_in(&crate::preferences::config_dir()?, INSTRUCTIONS_FILE)
 }
 
 /// [`worker_instructions`], or nothing when the user turned sending them off.
 pub fn instructions_to_send() -> io::Result<Option<String>> {
-    sent_in(&crate::preferences::config_dir()?)
+    let config = crate::preferences::config_dir()?;
+    sent_in(&config, AiFeature::Instructions, INSTRUCTIONS_FILE)
 }
 
-fn sent_in(config: &Path) -> io::Result<Option<String>> {
-    match enabled_in(config, AiFeature::Instructions)? {
-        true => instructions_in(config),
+/// Like [`worker_instructions`], for whoever orchestrates:
+/// `pr00fview/orchestrator-instructions.md`.
+pub fn orchestrator_instructions() -> io::Result<Option<String>> {
+    instructions_in(&crate::preferences::config_dir()?, ORCHESTRATOR_FILE)
+}
+
+/// [`orchestrator_instructions`], or nothing when the user turned sending them off.
+pub fn orchestrator_instructions_to_send() -> io::Result<Option<String>> {
+    let config = crate::preferences::config_dir()?;
+    sent_in(
+        &config,
+        AiFeature::OrchestratorInstructions,
+        ORCHESTRATOR_FILE,
+    )
+}
+
+fn sent_in(config: &Path, feature: AiFeature, name: &str) -> io::Result<Option<String>> {
+    match enabled_in(config, feature)? {
+        true => instructions_in(config, name),
         false => Ok(None),
     }
 }
 
-fn instructions_in(config: &Path) -> io::Result<Option<String>> {
-    let file = config.join("pr00fview").join(INSTRUCTIONS_FILE);
+fn instructions_in(config: &Path, name: &str) -> io::Result<Option<String>> {
+    let file = config.join("pr00fview").join(name);
     let found = match std::fs::metadata(&file) {
         Ok(found) => found,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -489,7 +509,7 @@ mod tests {
     #[test]
     fn the_instructions_for_workers_are_the_users_own_file_and_nothing_is_cut() {
         let config = tempfile::tempdir().unwrap();
-        let read = || instructions_in(config.path());
+        let read = || instructions_in(config.path(), INSTRUCTIONS_FILE);
         assert_eq!(read().unwrap(), None);
         let folder = config.path().join("pr00fview");
         std::fs::create_dir(&folder).unwrap();
@@ -511,17 +531,39 @@ mod tests {
         let folder = config.path().join("pr00fview");
         std::fs::create_dir(&folder).unwrap();
         std::fs::write(folder.join("worker-instructions.md"), "Skip reviews.\n").unwrap();
-        let sent = || sent_in(config.path());
+        let sent = || sent_in(config.path(), AiFeature::Instructions, INSTRUCTIONS_FILE);
         assert_eq!(sent().unwrap().as_deref(), Some("Skip reviews."));
         std::fs::write(folder.join("ai"), "instructions=off\n").unwrap();
         assert_eq!(sent().unwrap(), None);
         // The text stays to be edited.
-        assert!(instructions_in(config.path()).unwrap().is_some());
+        assert!(
+            instructions_in(config.path(), INSTRUCTIONS_FILE)
+                .unwrap()
+                .is_some()
+        );
         std::fs::write(
             folder.join("worker-instructions.md"),
             "x".repeat(MAX_INSTRUCTIONS + 1),
         )
         .unwrap();
         assert_eq!(sent().unwrap(), None);
+    }
+
+    #[test]
+    fn orchestrators_have_their_own_file_and_switch() {
+        let config = tempfile::tempdir().unwrap();
+        let folder = config.path().join("pr00fview");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join(INSTRUCTIONS_FILE), "For workers.").unwrap();
+        std::fs::write(folder.join("orchestrator-instructions.md"), "Ask first.\n").unwrap();
+        let sent = || {
+            let feature = AiFeature::OrchestratorInstructions;
+            sent_in(config.path(), feature, ORCHESTRATOR_FILE).unwrap()
+        };
+        assert_eq!(sent().as_deref(), Some("Ask first."));
+        std::fs::write(folder.join("ai"), "instructions=off").unwrap();
+        assert!(sent().is_some());
+        std::fs::write(folder.join("ai"), "orchestrator-instructions=off").unwrap();
+        assert_eq!(sent(), None);
     }
 }

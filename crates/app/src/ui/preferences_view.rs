@@ -1,4 +1,5 @@
 //! Settings: the categories in the side bar, with a search, and the page of the chosen one.
+use super::ai::For;
 use super::slider::Slider;
 use gpui::{Context, Div, FontWeight, SharedString, Stateful, div, prelude::*, rgb};
 use pr00fview_core::domain::agent::AiFeature;
@@ -81,6 +82,7 @@ pub(super) enum Setting {
     AiClose,
     AiNotify,
     AiInstructions,
+    AiOrchestratorInstructions,
     AiCommands,
     Hearing,
     Sounds,
@@ -89,7 +91,7 @@ pub(super) enum Setting {
 }
 
 impl Setting {
-    const ALL: [Self; 22] = [
+    const ALL: [Self; 23] = [
         Self::Language,
         Self::SessionsView,
         Self::HiddenFiles,
@@ -107,6 +109,7 @@ impl Setting {
         Self::AiClose,
         Self::AiNotify,
         Self::AiInstructions,
+        Self::AiOrchestratorInstructions,
         Self::AiCommands,
         Self::Hearing,
         Self::Sounds,
@@ -128,6 +131,7 @@ impl Setting {
             | Self::AiClose
             | Self::AiNotify
             | Self::AiInstructions
+            | Self::AiOrchestratorInstructions
             | Self::AiCommands
             | Self::Hearing
             | Self::Sounds => Category::Ai,
@@ -155,6 +159,10 @@ impl Setting {
             Self::AiClose => tr("Cerrar subagentes", "Close workers"),
             Self::AiNotify => tr("Avisar los informes", "Tell of reports"),
             Self::AiInstructions => tr("Instrucciones para subagentes", "Instructions for workers"),
+            Self::AiOrchestratorInstructions => tr(
+                "Instrucciones para orquestadores",
+                "Instructions for orchestrators",
+            ),
             Self::AiCommands => tr("Permisos de comandos", "Command permissions"),
             Self::Hearing => tr("Cuándo suenan", "When they play"),
             Self::Sounds => tr("Sonidos de los agentes", "Agent sounds"),
@@ -237,6 +245,10 @@ impl Setting {
                 "Se envían a cada subagente con su tarea. Máximo 16 KiB.",
                 "Sent to every worker with its task. At most 16 KiB.",
             ),
+            Self::AiOrchestratorInstructions => tr(
+                "Se envían al agente que orquesta: con la planificación en paralelo o al abrir subagentes. Máximo 16 KiB.",
+                "Sent to the agent that orchestrates: with parallel planning or when it opens workers. At most 16 KiB.",
+            ),
             Self::Hearing => tr(
                 "Sin foco es toda terminal que no estás mirando, o cualquiera con la ventana atrás.",
                 "Unfocused is any terminal you are not looking at, or all with the window behind.",
@@ -284,6 +296,9 @@ impl Setting {
             }
             Self::AiNotify => "ia ai agente agent informe report aviso notify orquestador",
             Self::AiInstructions => "ia ai agente agent worker subagente prompt instructions",
+            Self::AiOrchestratorInstructions => {
+                "ia ai agente agent orchestrator orquestador prompt instructions"
+            }
             Self::AiCommands => {
                 "ia ai agente agent comando command cola queue build test permisos permissions"
             }
@@ -616,7 +631,10 @@ impl ReviewView {
             Setting::AiCommands => card.child(self.level_choice(cx)),
             Setting::Palette => card.child(self.palette_settings(cx)),
             Setting::Background => card.child(self.background_settings(cx)),
-            Setting::AiInstructions => card.child(self.instructions_settings(cx)),
+            Setting::AiInstructions => card.child(self.instructions_settings(For::Workers, cx)),
+            Setting::AiOrchestratorInstructions => {
+                card.child(self.instructions_settings(For::Orchestrators, cx))
+            }
             Setting::Sounds => card.child(self.sound_settings(cx)),
             Setting::Keys => card.child(self.key_settings(cx)),
             _ => card,

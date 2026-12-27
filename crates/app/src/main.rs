@@ -328,6 +328,7 @@ fn main() {
         save_language: verify_core::preferences::save_language,
         save_preference: verify_core::preferences::save_preference,
         worker_instructions: verify_core::terminal::agents::worker_instructions,
+        orchestrator_instructions: verify_core::terminal::agents::orchestrator_instructions,
         save_prompt: verify_core::terminal::agents::save_task,
         tasks: verify_core::task_list::load,
         ai_choices: verify_core::preferences::ai_choices,
