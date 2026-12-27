@@ -1,5 +1,8 @@
 //! Process supervision for integrated agents. ACP uses the official client with no file
 //! or terminal capabilities. Native providers share the same session and process lifetime.
+mod controls;
+#[cfg(test)]
+mod controls_tests;
 pub(crate) mod native;
 
 use pr00fview_core::domain::agent::Agent;
@@ -9,7 +12,7 @@ use agent_client_protocol::{
     schema::ProtocolVersion,
     v1::schema::{
         CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest, PromptRequest,
-        RequestPermissionResponse, SessionNotification,
+        RequestPermissionResponse, SessionId, SessionNotification,
     },
 };
 use pr00fview_core::{
@@ -431,16 +434,22 @@ async fn talk(
     let asked = AtomicU64::new(0);
     let (updates, permissions) = (tell.clone(), tell.clone());
     let held = waiting.clone();
+    let controls = Arc::new(Mutex::new(controls::Controls::default()));
+    let catalog = controls.clone();
     let connected = Client
         .v1()
         .name("pr00fview")
         .on_receive_notification(
             async move |notification: SessionNotification, _cx| {
-                if let Some(happened) = serde_json::to_value(&notification)
-                    .ok()
-                    .and_then(|value| read_update(&value["update"]))
-                {
-                    updates(happened);
+                if let Ok(update) = serde_json::to_value(&notification.update) {
+                    if let Some(happened) = read_update(&update) {
+                        updates(happened);
+                    } else {
+                        catalog
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .update(&update, &updates);
+                    }
                 }
                 Ok(())
             },
@@ -475,18 +484,50 @@ async fn talk(
             cx.send_request(InitializeRequest::new(ProtocolVersion::V1))
                 .block_task()
                 .await?;
-            let session = cx
-                .send_request(NewSessionRequest::new(cwd))
+            // The SDK's NewSessionResponse drops the legacy models field.
+            let response = cx
+                .send_request(UntypedMessage::new(
+                    "session/new",
+                    NewSessionRequest::new(cwd),
+                )?)
                 .block_task()
-                .await?
-                .session_id;
+                .await?;
+            let session: SessionId = serde_json::from_value(response["sessionId"].clone())?;
+            controls
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .open(&response, &tell);
             tell(Happened::Ready);
-            while let Ok(order) = orders.recv().await {
+            let (stopped, finished) = smol::channel::unbounded();
+            let mut active = false;
+            let mut pending = (None, None);
+            enum Event {
+                Stopped(Option<String>),
+                Order(Order),
+            }
+            // Keep permissions and cancellation responsive while tuning is
+            // waiting for a running turn to finish.
+            while let Ok(event) =
+                smol::future::or(async { finished.recv().await.map(Event::Stopped) }, async {
+                    orders.recv().await.map(Event::Order)
+                })
+                .await
+            {
+                let order = match event {
+                    Event::Order(order) => order,
+                    Event::Stopped(why) => {
+                        active = false;
+                        tell(Happened::Stopped { why });
+                        let (model, effort) = std::mem::take(&mut pending);
+                        Order::Tune(model, effort)
+                    }
+                };
                 match order {
                     Order::Prompt(text) => {
                         // What an earlier turn asked and nobody answered is over.
                         cancel_asks(&waiting)?;
-                        let told = tell.clone();
+                        active = true;
+                        let stopped = stopped.clone();
                         cx.send_request(PromptRequest::new(
                             session.clone(),
                             vec![ContentBlock::from(text)],
@@ -503,7 +544,7 @@ async fn talk(
                                 }
                                 Err(error) => Some(error.message.clone()),
                             };
-                            told(Happened::Stopped { why });
+                            let _ = stopped.try_send(why);
                             Ok(())
                         })?;
                     }
@@ -516,8 +557,14 @@ async fn talk(
                     }
                     // This protocol has no modes: what is granted is granted by Pr00fview.
                     Order::Mode(_) => {}
-                    // Nor questions, a choice of model mid turn or commands left running.
-                    Order::Steer(_) | Order::Reply(..) | Order::Tune(..) | Order::Background => {}
+                    Order::Tune(model, effort) if active => {
+                        pending.0 = model.or(pending.0);
+                        pending.1 = effort.or(pending.1);
+                    }
+                    Order::Tune(model, effort) => {
+                        controls::tune(&cx, &session, &controls, model, effort, &tell).await;
+                    }
+                    Order::Steer(_) | Order::Reply(..) | Order::Background => {}
                     Order::Cancel => {
                         cx.send_notification(CancelNotification::new(session.clone()))?;
                         cancel_asks(&waiting)?;
