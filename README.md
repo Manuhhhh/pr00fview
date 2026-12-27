@@ -750,7 +750,7 @@ pr00fview --agents command stop <number>                          # end a run of
 
 A command's category says which button at the right of the bar of open files lists it: `--kind build`, `run`, `lint`, `check`, `test` or `debug` (**Build** appears with its first command). Several commands may share one, and each is listed. Without `--kind`, a label equal to one of those names is in that category; any other command is run from **Tasks** or by agents. `command set` states the whole declaration: leaving `--kind` out again goes back to what the label says. A terminal service older than the window refuses `--kind`, declaring nothing, until it is restarted.
 
-`command list` shows the ID, label, category, approval, current state or last result, and base command. Reuse a matching base marked `--allow-args`. Use `command list --all` for folders, current or last arguments, timings and log paths.
+`command list` shows the ID, label, category, approval, current state or last result, and a short command summary. Like **Commands** cards, it shows the executable and selected common actions such as `make lint` or `cargo build`. It hides fixed and per-run arguments and shows `…` for complex shell lines. Use `command list --all` to inspect the full line, folder, current or last arguments, timings and log paths before reusing a base marked `--allow-args`.
 
 **Arguments for one run.** Commands are fixed by default and refuse extra arguments. With `--allow-args`, give a simple executable followed by any fixed words. Put the arguments for this run after `--`, even when they start with a dash.
 
@@ -765,7 +765,7 @@ pr00fview --agents command set compile "./flint build" --allow-args --kind build
 pr00fview --agents command run compile --wait -- --locked --release
 ```
 
-Approving a base with `--allow-args` lets an agent pass **any arguments** to it without asking again. Pr00fview passes them directly to the executable after the fixed words, without shell evaluation. Only approve a base if you trust what the program can do with those arguments. Each run takes up to 128 extra arguments totaling at most 1,024 characters. The arguments appear in **Commands**, so keep secrets out of them.
+Approving a base with `--allow-args` lets an agent pass **any arguments** to it without asking again. Pr00fview passes them directly to the executable after the fixed words, without shell evaluation. Only approve a base if you trust what the program can do with those arguments. Each run takes up to 128 extra arguments totaling at most 1,024 characters. The arguments appear in `command list --all`, so keep secrets out of them.
 
 **Your own commands.** **Add** in the **Commands** card of **Tasks** takes a name, a line and a category, for the open folder. To allow arguments, opt in when you **Add** the command. Choose **Args** on its card to supply them for one run. **Run** adds none. What you write is approved by writing it, for every worktree of the repository, like any other yes; a name already declared there is replaced.
 

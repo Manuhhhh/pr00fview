@@ -1033,10 +1033,11 @@ impl ReviewView {
                     })
                     .children(again),
             )
-            // May be cut short: nothing is approved from here.
-            .child(muted(declared.command.clone()).truncate())
-            .children(args::detail(entry).map(muted))
-            .when(editing, |el| el.child(self.args_form(cx)))
+            .child(muted(crate::commands::summary(&declared.command)).truncate())
+            .when(editing, |el| {
+                el.children(args::detail(entry).map(muted))
+                    .child(self.args_form(cx))
+            })
             .children(elsewhere)
             .children(log)
     }

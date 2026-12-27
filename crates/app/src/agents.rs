@@ -955,7 +955,7 @@ fn compact_listing(entries: &[CommandEntry]) -> String {
             d.id,
             d.label,
             d.kind.name(),
-            d.command
+            crate::commands::summary(&d.command)
         );
     }
     out
@@ -1740,6 +1740,22 @@ mod brief_tests {
         );
         let all = listing_of(vec![reusable], None);
         assert!(all.contains("last arguments: [\"unit\"]") && all.contains("3.log"));
+    }
+
+    #[test]
+    fn compact_commands_hide_fixed_and_per_run_arguments() {
+        let mut item = entry(true, None);
+        item.declaration.command = "./flint test --locked -p private".into();
+        item.declaration.allow_args = true;
+        item.declaration.args = vec!["filter".into()];
+        let entries = [item];
+        let full = listing(&entries);
+        assert!(full.contains("./flint test --locked -p private"));
+        assert!(full.contains(r#"last arguments: ["filter"]"#));
+        let compact = compact_listing(&entries);
+        assert!(compact.contains("--allow-args"));
+        assert!(compact.ends_with("] ./flint test\n"), "{compact}");
+        assert!(!compact.contains("filter"));
     }
 
     #[test]

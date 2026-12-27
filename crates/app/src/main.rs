@@ -5,6 +5,7 @@
 mod agents;
 mod cli;
 mod command_wait;
+mod commands;
 mod language;
 mod reading;
 mod shell;
