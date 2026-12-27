@@ -125,7 +125,7 @@ impl pr00fview_core::ports::picture::Pictures for NoPictures {
     }
 }
 
-fn no_statements() -> StatementServices {
+pub(super) fn no_statements() -> StatementServices {
     StatementServices {
         check: Arc::new(|_, _| Err("not under test".into())),
         accept: Arc::new(|_, _, _| Err("not under test".into())),
@@ -596,6 +596,8 @@ pub(super) fn services_with(
         installed: |_| false,
         profiles: || Ok(Vec::new()),
         profiles_file: || Err(std::io::ErrorKind::Unsupported.into()),
+        edit_profiles: |_| Ok(Default::default()),
+        agent_models: |_| Ok(Vec::new()),
         media: Arc::new(FakeMedia::default()),
         pictures: Arc::new(NoPictures),
         sounds: Arc::new(NoSounds),
@@ -629,7 +631,7 @@ pub(super) fn services_with(
 }
 
 /// Ends the app after `ms` so a test cannot hang; `finish` runs first.
-fn stop_after(cx: &mut App, ms: u64, finish: impl FnOnce(&mut App) + 'static) {
+pub(super) fn stop_after(cx: &mut App, ms: u64, finish: impl FnOnce(&mut App) + 'static) {
     let timer = cx.background_executor().timer(Duration::from_millis(ms));
     cx.spawn(async move |cx| {
         timer.await;
@@ -880,6 +882,8 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             installed: |_| false,
             profiles: || Ok(Vec::new()),
             profiles_file: || Err(std::io::ErrorKind::Unsupported.into()),
+            edit_profiles: |_| Ok(Default::default()),
+            agent_models: |_| Ok(Vec::new()),
             media: Arc::new(FakeMedia::default()),
             pictures: Arc::new(NoPictures),
             sounds: Arc::new(NoSounds),

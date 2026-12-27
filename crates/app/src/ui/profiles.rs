@@ -14,6 +14,7 @@ use super::theme::ink;
 use super::{Context, ReviewView, keys};
 use crate::language::{localize, tr};
 use pr00fview_core::domain::keymap::Command;
+use pr00fview_core::ports::terminal::Command as Terminal;
 
 pub(super) use pr00fview_core::domain::profile::SELECTED_PREFERENCE as SELECTED;
 
@@ -22,11 +23,21 @@ thread_local! {
     static STORED: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
+/// Why an edit of the profiles was not saved.
+#[derive(Debug)]
+pub enum EditFailure {
+    Refused(profile::Refused),
+    Io(std::io::Error),
+}
+
+/// The profiles and the default, empty for none, as an edit left them.
+pub type Edited = Result<(Vec<Profile>, String), EditFailure>;
+
 pub(super) fn set_stored(name: &str) {
     STORED.set(name.trim().into());
 }
 
-fn stored() -> String {
+pub(super) fn stored() -> String {
     STORED.with_borrow(Clone::clone)
 }
 
@@ -45,7 +56,7 @@ fn orchestrator(profiles: &[Profile], selected: &str) -> Result<Setup, profile::
 }
 
 impl ReviewView {
-    fn profile_problem(&mut self, e: std::io::Error, cx: &mut Context<Self>) {
+    pub(super) fn profile_problem(&mut self, e: std::io::Error, cx: &mut Context<Self>) {
         self.notice = Some(localize!(
             "No se pudieron leer los perfiles: {e}",
             "Could not read the profiles: {e}"
@@ -54,7 +65,7 @@ impl ReviewView {
     }
 
     /// Reads the profiles, then does `then` with them or with why they cannot be read.
-    fn with_profiles(
+    pub(super) fn with_profiles(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -90,20 +101,56 @@ impl ReviewView {
                 ));
                 return cx.notify();
             };
+            let name = stored();
             v.terminals.preset = setup.tuning;
+            v.terminals.preset_profile = (!name.is_empty()).then_some(name);
             v.new_session_with(Some(Starter::Integrated(setup.agent)), window, cx);
         });
     }
 
-    fn select_profile(&mut self, name: &str, cx: &mut Context<Self>) {
+    /// The tab of the session on screen whose profile the selection changes: its
+    /// orchestrator's chat, as a worker has none of its own. None with no session shown.
+    pub(super) fn session_tab(&self) -> Option<u64> {
+        if !self.terminals.visible() {
+            return None;
+        }
+        let current = self.terminals.current_tab()?.id;
+        let shown = self.terminals.session_of(current)?;
+        let sessions = &self.terminals.sessions;
+        let owner = sessions.orchestrator(shown).unwrap_or(shown);
+        let session = sessions.get(owner)?;
+        let chat = |tab: u64| sessions.integrated_agent(tab).is_some();
+        if owner == shown && chat(current) {
+            return Some(current);
+        }
+        let first = session.tabs.iter().find(|tab| chat(tab.id));
+        Some(first.map_or_else(|| session.active_tab().id, |tab| tab.id))
+    }
+
+    /// The name of the profile of the session on screen, else the default; empty for none.
+    pub(super) fn profile_in_use(&self) -> String {
+        self.session_tab()
+            .and_then(|tab| self.terminals.session_profiles.get(&tab).cloned())
+            .unwrap_or_else(stored)
+    }
+
+    /// The session on screen takes the profile; with none it becomes the default.
+    pub(super) fn select_profile(&mut self, name: &str, cx: &mut Context<Self>) {
         self.terminals.profile_menu = None;
-        set_stored(name);
-        self.persist(SELECTED, name.into(), cx);
+        match self.session_tab() {
+            Some(tab) => self.terminals.command(Terminal::SessionProfile {
+                tab,
+                profile: name.into(),
+            }),
+            None => {
+                set_stored(name);
+                self.persist(SELECTED, name.into(), cx);
+            }
+        }
         cx.notify();
     }
 
-    fn edit_profiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.terminals.profile_menu = None;
+    pub(super) fn open_profiles_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let file = self.services.profiles_file;
         let job = cx.background_executor().spawn(async move { file() });
         cx.spawn_in(window, async move |this, cx| {
@@ -125,7 +172,7 @@ impl ReviewView {
         if !ai::enabled(AiFeature::Agents) {
             return None;
         }
-        let name = stored();
+        let name = self.profile_in_use();
         let label = match name.is_empty() {
             true => tr("Sin perfil", "No profile").to_owned(),
             false => localize!("Perfil: {name}", "Profile: {name}"),
@@ -151,7 +198,8 @@ impl ReviewView {
 
     pub(super) fn profile_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let menu = self.terminals.profile_menu.as_ref()?;
-        let selected = profile::selected(&menu.profiles, &stored()).map(|p| p.name.clone());
+        let in_use = self.profile_in_use();
+        let selected = profile::selected(&menu.profiles, &in_use).map(|p| p.name.clone());
         let entry = |entry: gpui::Stateful<Div>, on: bool| {
             entry.flex_none().when(on, |el| el.bg(rgb(ink::selected())))
         };
@@ -176,12 +224,12 @@ impl ReviewView {
             v.terminals.profile_menu = None;
             v.open_orchestrator(window, cx);
         }));
-        let edit = menu_entry(
-            "profile-edit",
-            tr("Editar perfiles…", "Edit profiles…"),
+        let manage = menu_entry(
+            "profile-manage",
+            tr("Administrar perfiles…", "Manage profiles…"),
             true,
         )
-        .on_click(cx.listener(|v, _, window, cx| v.edit_profiles(window, cx)));
+        .on_click(cx.listener(|v, _, window, cx| v.open_manage_profiles(window, cx)));
         let panel = menu_panel("profile-menu")
             .max_h(self.nav.look.window.height * 0.8)
             .overflow_y_scroll()
@@ -195,7 +243,7 @@ impl ReviewView {
             .children(profiles)
             .child(div().h(zpx(1.)).my(zpx(4.)).bg(rgb(ink::line())))
             .child(open)
-            .child(edit);
+            .child(manage);
         Some(context_menu(menu.at, panel))
     }
 }

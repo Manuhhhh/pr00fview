@@ -16,7 +16,10 @@ use pr00fview_core::domain::{
 use serde_json::Value;
 use tempfile::NamedTempFile;
 
-use crate::preferences::{config_dir, write_atomic};
+use crate::{
+    platform::{self, Folder},
+    preferences::{config_dir, write_atomic, write_private},
+};
 
 /// Offered the first time the file is edited. No model is named, as what is offered
 /// changes with each agent and account.
@@ -113,7 +116,19 @@ impl From<io::Error> for Failed {
 
 /// Makes an edit and saves it, keeping what Pr00fview does not understand. Blocking.
 pub fn edit(change: &Change) -> Result<Stored, Failed> {
-    edit_in(&config_dir()?, change)
+    let stored = edit_in(&config_dir()?, change)?;
+    if let Change::Rename { name, to } = change {
+        // Without a state folder no session keeps a profile.
+        if let Some(state) = platform::folder(Folder::State) {
+            rename_sessions_in(&state, name, to.trim()).map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!("The profile was renamed, but not in every session: {e}"),
+                )
+            })?;
+        }
+    }
+    Ok(stored)
 }
 
 fn edit_in(config: &Path, change: &Change) -> Result<Stored, Failed> {
@@ -199,6 +214,27 @@ fn replace(file: &Path, text: &str) -> io::Result<()> {
     }
     temporary.as_file().sync_all()?;
     temporary.persist(&file)?;
+    Ok(())
+}
+
+/// The folder, in the user's state folder, of the profile each session keeps.
+pub(crate) const SESSION_PROFILES: &str = "pr00fview/session-profiles";
+
+/// Gives every session that kept the profile `from` the name `to`, in every list.
+fn rename_sessions_in(state: &Path, from: &str, to: &str) -> io::Result<()> {
+    let lists = match fs::read_dir(state.join(SESSION_PROFILES)) {
+        Ok(lists) => lists,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for list in lists {
+        for session in fs::read_dir(list?.path())? {
+            let file = session?.path();
+            if fs::read_to_string(&file)?.trim() == from {
+                write_private(&file, to.as_bytes())?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -294,6 +330,31 @@ fn role(value: &Value) -> Result<Setup, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rename_moves_the_sessions_of_every_list_that_had_the_old_name() {
+        let state = tempfile::tempdir().unwrap();
+        let root = state.path().join(SESSION_PROFILES);
+        for (list, tab, name) in [
+            ("a", "1", "Cheap"),
+            ("a", "2", "Other"),
+            ("b", "7", "Cheap"),
+        ] {
+            fs::create_dir_all(root.join(list)).unwrap();
+            fs::write(root.join(list).join(tab), name).unwrap();
+        }
+        rename_sessions_in(state.path(), "Cheap", "Thrifty").unwrap();
+        let kept = |list: &str, tab: &str| fs::read_to_string(root.join(list).join(tab)).unwrap();
+        assert_eq!(kept("a", "1"), "Thrifty");
+        assert_eq!(kept("a", "2"), "Other");
+        assert_eq!(kept("b", "7"), "Thrifty");
+    }
+
+    #[test]
+    fn a_rename_without_sessions_has_nothing_to_move() {
+        let state = tempfile::tempdir().unwrap();
+        rename_sessions_in(state.path(), "Cheap", "Thrifty").unwrap();
+    }
 
     #[test]
     fn a_profile_names_an_agent_and_optionally_its_model_and_effort() {

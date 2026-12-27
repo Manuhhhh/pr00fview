@@ -144,7 +144,7 @@ fn profiles_folder(list: &str) -> io::Result<PathBuf> {
     let state = platform::folder(Folder::State)
         .ok_or_else(|| io::Error::other("No user state directory"))?;
     Ok(state
-        .join("pr00fview/session-profiles")
+        .join(crate::profiles::SESSION_PROFILES)
         .join(sha256_hex(list.as_bytes())))
 }
 

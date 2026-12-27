@@ -1100,6 +1100,13 @@ impl ReviewView {
             }
             return;
         }
+        if self.terminals.manage.is_some() {
+            if self.manage_profiles_key(key, window, cx) {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
         // The field of a rename takes what is typed: Enter and Escape decide.
         if self.renaming() {
             match key {
