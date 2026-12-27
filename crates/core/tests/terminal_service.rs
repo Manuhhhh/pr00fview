@@ -237,9 +237,27 @@ fn a_lost_claude_chat_with_a_conversation_is_not_closed() {
     assert_eq!(sessions.get(id).unwrap().active_tab().id, first);
     assert!(sessions.tab(second).is_none());
     assert_eq!(sessions.resumable(first), Some("abc"));
-    // Another agent cannot resume, and a shell forgets.
+    // Another agent cannot resume Claude’s conversation, and a shell forgets.
     sessions.set_integrated_agent(first, Agent::Codex);
     assert_eq!(sessions.resumable(first), None);
     sessions.set_shell(first);
     assert_eq!(sessions.conversation(first), None);
+}
+
+#[test]
+fn restore_chats_keeps_only_the_original_integrated_profile() {
+    for agent in Agent::ALL {
+        let (mut sessions, _, tab, _) = two_tabs();
+        sessions.set_integrated_agent(tab, agent);
+        sessions.set_conversation(tab, Some("saved".into()));
+        sessions.set_state(tab, TabState::Interrupted);
+        sessions.close_lost();
+        assert_eq!(sessions.resumable(tab), Some("saved"), "{agent:?}");
+        sessions.set_integrated_agent(tab, agent);
+        assert_eq!(sessions.resumable(tab), Some("saved"));
+        sessions.set_integrated_agent(tab, Agent::ClaudeCode);
+        if agent != Agent::ClaudeCode {
+            assert_eq!(sessions.conversation(tab), None);
+        }
+    }
 }

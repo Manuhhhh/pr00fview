@@ -423,7 +423,7 @@ impl ReviewView {
 pub(in crate::ui) fn tool_button(
     id: &'static str,
     mark: Icon,
-    label: impl Into<gpui::SharedString>,
+    label: &'static str,
     color: u32,
 ) -> Stateful<Div> {
     row()
@@ -444,7 +444,7 @@ pub(in crate::ui) fn tool_button(
 pub(in crate::ui) fn footer_button(
     id: &'static str,
     mark: Icon,
-    label: &'static str,
+    label: impl Into<gpui::SharedString>,
     color: u32,
 ) -> Stateful<Div> {
     row()

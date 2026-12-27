@@ -72,7 +72,7 @@ impl ReviewView {
     }
 
     /// Gives each file a window and shows the first. The project stays as it is.
-    fn open_external(&mut self, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+    pub(super) fn open_external(&mut self, files: Vec<PathBuf>, cx: &mut Context<Self>) {
         let Some(first) = files.first().cloned() else {
             return;
         };

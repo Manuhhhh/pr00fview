@@ -26,8 +26,10 @@ Branch `feat/undo`. Delivery: local commits, no push. Tests: `./flint test --loc
 - T111 (S4, S5) adapters and service; branch `feat/undo-agents`; surfaces `crates/adapters/`, `crates/core/`; pending.
 - T112 (S1, S2, S3, S4, S5) carousel menu; branch `feat/undo-ui`; surfaces `crates/app/`, `README.md`; pending.
 - T110 (S6) hitbox; branch `feat/undo-ui`; same worker as T112; pending.
+- T116 (S4, S5) follow-ups; branch `fix/undo-followups`; inline.
 
 ## Log
 
 L1 (2026-12-26): "El undo tiene que abrirte un menu para volver atras en el chat, con flecha arriba y abajo te moves, arriba para ir al pasado, que salga en grande en medio legible el seleccionado y el posterior y previo en chico menos opacos arriba y abajo, que sea animada la rotacion" / "tambien quiero que agrandes la htiboox del contenedor de texto hay parte que pone puntero de texto pero si haces click no selecciona el texto"
 L2 (2026-12-27): "Attachment 0 es un bug, el menu deberia ser un recuadro flotante apenas mas grande que el contenedor de texto, de su mismo ancho y que flote sobre el y sumado a eso, cuando desselecciono el contenedor de texto deja de funcionar, deberia seguir dejandome desplazarme" / "el contenedor de texto aun tiene partes que clickeo con puntero de texto y no me selecciona para escribir". Cause of the second: the press beside the text did not call prevent_default, so the root view took the focus back.
+L3 (2026-12-27, task 116): "record a checkpoint correctly after a failed Claude rewind; keep the user draft when a rewind is refused; confirm the Codex paginated historyMode behavior against the installed CLI; replace the real 30 s sleep in its test if possible". Codex 0.180.0 probed with an isolated CODEX_HOME and no model call: `thread/start` without `historyMode` reports `paginated`; sending it requires the `experimentalApi` capability; `thread/revert` is accepted without it (a thread with no turn answers `no rollout found`). Reverting a real turn was not tried. The box now changes only when `Conversation::rewinds` grows. `PR00FVIEW_REWIND_WAIT_MS` shortens the wait for a rewind.

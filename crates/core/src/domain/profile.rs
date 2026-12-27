@@ -21,12 +21,12 @@ impl Tuning {
 
 /// An agent and how it is set up.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Role {
+pub struct Setup {
     pub agent: Agent,
     pub tuning: Tuning,
 }
 
-impl Role {
+impl Setup {
     pub fn plain(agent: Agent) -> Self {
         Self {
             agent,
@@ -38,8 +38,8 @@ impl Role {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
     pub name: String,
-    pub orchestrator: Role,
-    pub workers: Role,
+    pub orchestrator: Setup,
+    pub workers: Setup,
 }
 
 /// The profile in use, by the stored name. A name that no profile has selects none.
@@ -50,10 +50,10 @@ pub fn selected<'a>(profiles: &'a [Profile], stored: &str) -> Option<&'a Profile
 
 /// What a worker of `spawner` runs. The profile speaks only for its own orchestrator:
 /// anything else gets workers of the same agent.
-pub fn worker_of(profile: Option<&Profile>, spawner: Agent) -> Role {
+pub fn worker_of(profile: Option<&Profile>, spawner: Agent) -> Setup {
     match profile {
         Some(profile) if profile.orchestrator.agent == spawner => profile.workers.clone(),
-        _ => Role::plain(spawner),
+        _ => Setup::plain(spawner),
     }
 }
 
@@ -64,8 +64,8 @@ mod tests {
     fn mixed() -> Profile {
         Profile {
             name: "Mixed".into(),
-            orchestrator: Role::plain(Agent::ClaudeCode),
-            workers: Role {
+            orchestrator: Setup::plain(Agent::ClaudeCode),
+            workers: Setup {
                 agent: Agent::Codex,
                 tuning: Tuning {
                     model: Some("small".into()),
@@ -89,8 +89,8 @@ mod tests {
         let spawned = worker_of(Some(&profile), Agent::ClaudeCode);
         assert_eq!(spawned, profile.workers);
         for other in [Agent::Codex, Agent::Pi] {
-            assert_eq!(worker_of(Some(&profile), other), Role::plain(other));
+            assert_eq!(worker_of(Some(&profile), other), Setup::plain(other));
         }
-        assert_eq!(worker_of(None, Agent::Pi), Role::plain(Agent::Pi));
+        assert_eq!(worker_of(None, Agent::Pi), Setup::plain(Agent::Pi));
     }
 }

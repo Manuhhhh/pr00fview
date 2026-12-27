@@ -31,6 +31,14 @@ pub(super) struct Wheel {
     from: f32,
 }
 
+/// A rewind asked for. The box is left alone until the agent says it went back.
+pub(super) struct Back {
+    /// The rewinds of the conversation when it was asked.
+    rewinds: u64,
+    /// The prompt that returns to the box.
+    prompt: String,
+}
+
 /// What was written in the prompt at `entry`, without what Pr00fview added and its files.
 fn written(c: &Conversation, entry: usize) -> (String, Vec<prompt::Attached>) {
     let Some(Entry::Prompt(text)) = c.entries.get(entry) else {
@@ -122,7 +130,7 @@ impl ReviewView {
 
     /// The keys of the open wheel. It takes them all, so none reaches the box under it.
     pub(super) fn wheel_key(&mut self, mut wheel: Wheel, key: &str, cx: &mut Context<Self>) {
-        let Some((tab, c, input)) = self.chat_talk() else {
+        let Some((tab, c, _)) = self.chat_talk() else {
             return;
         };
         let points = offered(&c);
@@ -140,20 +148,20 @@ impl ReviewView {
                     return;
                 }
                 let at = points[wheel.at];
-                let (text, files) = written(&c, at);
+                let Some(Entry::Prompt(text)) = c.entries.get(at) else {
+                    return;
+                };
+                let asked = Back {
+                    rewinds: c.rewinds,
+                    prompt: super::agent_view::notices(text).0,
+                };
                 let back = AgentCommand::Rewind { tab, at };
                 self.terminals.command(Command::Agent(back));
                 let talks = &mut self.terminals.talks;
                 talks.wheel = None;
                 // The box takes the keys back, to edit what returns to it.
                 talks.summoned.set(true);
-                let last = files.iter().filter_map(|a| a.number).max();
-                talks.marks.insert(tab, last.unwrap_or(0));
-                talks.attached.insert(tab, files);
-                input.update(cx, |input, cx| {
-                    input.reset("", cx);
-                    input.type_text(&text, cx);
-                });
+                talks.going_back.insert(tab, asked);
                 cx.notify();
                 return;
             }
@@ -165,6 +173,20 @@ impl ReviewView {
             wheel.turns += 1;
             self.terminals.talks.wheel = Some(wheel);
             cx.notify();
+        }
+    }
+
+    /// Returns the prompt to the box once the conversation of `tab` went back.
+    pub(super) fn went_back(&mut self, tab: u64, now: &Conversation, cx: &mut Context<Self>) {
+        let talks = &mut self.terminals.talks;
+        let asked = talks.going_back.get(&tab);
+        if asked.is_none_or(|back| now.rewinds <= back.rewinds) {
+            return;
+        }
+        let back = talks.going_back.remove(&tab);
+        let input = talks.prompts.get(&tab).cloned();
+        if let (Some(back), Some(input)) = (back, input) {
+            self.write_back(tab, &[back.prompt], &input, cx);
         }
     }
 

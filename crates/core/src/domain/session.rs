@@ -238,6 +238,9 @@ pub enum Happened {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Conversation {
+    /// Entries trimmed from the front. A retained entry keeps its position relative
+    /// to the start of the conversation even as the history window moves.
+    pub dropped: usize,
     pub entries: Vec<Entry>,
     pub phase: Phase,
     /// Waiting for the user, oldest first.
@@ -257,6 +260,8 @@ pub struct Conversation {
     /// What was last taken back from the queue to be written again, and how often.
     pub reclaimed: Vec<String>,
     pub reclaims: u64,
+    /// How often the conversation was taken back.
+    pub rewinds: u64,
     /// The turn was asked to stop, so nothing more is added to it.
     pub stopping: bool,
     /// When the turn began, in seconds since the Unix epoch; 0 when not known.
@@ -418,6 +423,7 @@ impl Conversation {
         self.checkpoints.retain(|c| c.0 < at);
         self.entries.truncate(at);
         self.prompted = None;
+        self.rewinds += 1;
         Some(id)
     }
 
@@ -653,7 +659,14 @@ impl Conversation {
                 }
                 self.check_effort();
             }
-            Happened::Session(id) if id.len() <= MAX_LABEL => self.session = Some(id),
+            // Some providers identify sessions by an absolute transcript path.
+            Happened::Session(id)
+                if !id.trim().is_empty()
+                    && (id.len() <= MAX_LABEL
+                        || (id.len() <= MAX_DETAIL && std::path::Path::new(&id).is_absolute())) =>
+            {
+                self.session = Some(id);
+            }
             Happened::Session(_) => {}
             Happened::Recalled(text) => {
                 self.push(Entry::Prompt(clean(&text)));
@@ -850,6 +863,7 @@ impl Conversation {
         // Places in `entries` move with what was dropped from their start.
         let dropped = before - self.entries.len();
         if dropped > 0 {
+            self.dropped = self.dropped.saturating_add(dropped);
             self.checkpoints.retain_mut(|c| {
                 let kept = c.0.checked_sub(dropped);
                 c.0 = kept.unwrap_or_default();
@@ -1056,6 +1070,21 @@ mod tests {
             models,
         });
         assert_eq!(c.models.last().unwrap().id, "provider/model-99");
+    }
+
+    #[test]
+    fn restore_chats_keeps_an_absolute_session_path_longer_than_a_label() {
+        let mut chat = Conversation::default();
+        let path = std::path::Path::new(if cfg!(windows) {
+            "C:/sessions"
+        } else {
+            "/sessions"
+        })
+        .join("project".repeat(32))
+        .join("chat.jsonl");
+        let id = path.to_string_lossy().into_owned();
+        chat.apply(Happened::Session(id.clone()));
+        assert_eq!(chat.session, Some(id));
     }
 
     #[test]
@@ -1315,9 +1344,11 @@ mod tests {
             conversation.apply(said(&n.to_string(), "x"));
         }
         assert_eq!(conversation.entries.len(), MAX_ENTRIES);
+        assert_eq!(conversation.dropped, 5);
         conversation.apply(said("big", &"é".repeat(MAX_TEXT)));
         let held: usize = conversation.entries.iter().map(Entry::len).sum();
         assert_eq!(conversation.entries.len(), 1);
+        assert_eq!(conversation.dropped, MAX_ENTRIES + 5);
         assert!(held <= MAX_TEXT);
     }
 
@@ -1377,7 +1408,9 @@ mod tests {
         }
         assert_eq!(c.checkpoints, [(0, "a".into()), (1, "b".into())]);
         assert_eq!(c.rewind(5), None);
+        assert_eq!(c.rewinds, 0);
         assert_eq!(c.rewind(1).as_deref(), Some("b"));
+        assert_eq!(c.rewinds, 1);
         assert_eq!(c.entries, [Entry::Prompt("one".into())]);
         assert_eq!(c.checkpoints, [(0, "a".into())]);
     }

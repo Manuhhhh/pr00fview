@@ -160,7 +160,7 @@ pub(super) fn short(name: &str) -> &str {
 
 impl ReviewView {
     /// The folder on screen: that of the terminal, else the open one.
-    fn worktrees_base(&self) -> Option<PathBuf> {
+    pub(super) fn worktrees_base(&self) -> Option<PathBuf> {
         let terminals = &self.terminals;
         let selected = terminals.selected.and_then(|id| terminals.sessions.get(id));
         let there = selected.map(|s| s.cwd.clone());

@@ -147,7 +147,6 @@ impl MediaFiles for LocalMedia {
             sound: None,
             silent: None,
             from: millis,
-            millis: video.millis,
             began: None,
             position: millis,
         };
@@ -293,6 +292,17 @@ fn video(json: &[u8]) -> Option<Video> {
             .filter(|n| *n > 0)
     };
     let (mut width, mut height) = (side("width")?, side("height")?);
+    // Raw frames carry no pixel aspect ratio. Convert to square pixels along
+    // the encoded horizontal axis before accounting for display rotation.
+    if let Some((num, den)) = stream["sample_aspect_ratio"]
+        .as_str()
+        .and_then(|s| s.split_once(':'))
+        && let (Ok(num), Ok(den)) = (num.parse::<u32>(), den.parse::<u32>())
+        && num > 0
+        && den > 0
+    {
+        width = (f64::from(width) * f64::from(num) / f64::from(den)).round() as u32;
+    }
     // `ffmpeg` turns the frames of a video recorded sideways.
     let turned = stream["side_data_list"].as_array().is_some_and(|data| {
         data.iter()
@@ -420,7 +430,6 @@ struct Playing {
     sound: Option<Sound>,
     silent: Option<Silent>,
     from: u64,
-    millis: u64,
     /// The moment and position the clock of this machine counts from, without sound.
     began: Option<(Instant, u64)>,
     position: u64,
@@ -475,10 +484,8 @@ impl Playback for Playing {
     fn poll(&mut self) -> Progress {
         self.receive();
         let (now, hearing) = self.now();
-        let now = match self.millis {
-            0 => now,
-            whole => now.min(whole),
-        };
+        // Container duration is an estimate. Capping the clock there can strand
+        // a later frame forever and prevent the decoder from draining.
         self.position = self.position.max(now);
         let mut picture = None;
         while let Some((_, frame)) = self.next.take_if(|(time, _)| *time <= self.position) {
@@ -510,6 +517,24 @@ impl Playback for Playing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anamorphic_frames_use_square_pixels_before_rotation() {
+        let mut probe = serde_json::json!({"streams": [{
+            "codec_type": "video", "width": 720, "height": 576,
+            "sample_aspect_ratio": "16:15"
+        }]});
+        let size = |probe: &serde_json::Value| {
+            let v = video(probe.to_string().as_bytes()).unwrap();
+            (v.width, v.height)
+        };
+        assert_eq!(size(&probe), (768, 576));
+        probe["streams"][0]["side_data_list"] = serde_json::json!([{"rotation": -90}]);
+        // Rotating the 768 by 576 display frame puts its long side over the 720px cap.
+        assert_eq!(size(&probe), (540, 720));
+        probe["streams"][0]["sample_aspect_ratio"] = "0:1".into();
+        assert_eq!(size(&probe), (576, 720));
+    }
 
     #[test]
     fn only_a_status_line_of_the_sound_gives_its_clock() {

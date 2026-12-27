@@ -13,8 +13,8 @@ use agent_client_protocol::{
     ByteStreams, Client, Handled, Responder, UntypedMessage,
     schema::ProtocolVersion,
     v1::schema::{
-        CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest, PromptRequest,
-        RequestPermissionResponse, SessionId, SessionNotification,
+        CancelNotification, ContentBlock, InitializeRequest, LoadSessionRequest, NewSessionRequest,
+        PromptRequest, RequestPermissionResponse, SessionId, SessionNotification,
     },
 };
 use pr00fview_core::{
@@ -185,12 +185,12 @@ pub fn start(
     tell: impl Fn(Happened) + Send + Sync + 'static,
     ended: impl FnOnce(Option<i32>) + Send + 'static,
 ) -> io::Result<Session> {
-    launch(None, start, tell, ended)
+    launch(None, None, start, tell, ended)
 }
 
 /// Start an installed agent using its own protocol and fixed arguments.
 pub(crate) fn start_agent(
-    agent: Agent,
+    (agent, resume): (Agent, Option<&str>),
     chosen: &[String],
     program: OsString,
     env: HashMap<OsString, OsString>,
@@ -198,11 +198,12 @@ pub(crate) fn start_agent(
     tell: impl Fn(Happened) + Send + Sync + 'static,
     ended: impl FnOnce(Option<i32>) + Send + 'static,
 ) -> io::Result<Session> {
-    let (arguments, provider) = native::provider(agent, chosen);
+    let (arguments, provider) = native::provider(agent, chosen, resume);
     let chosen = chosen.iter().map(String::as_str);
     let arguments: Vec<&str> = arguments.iter().copied().chain(chosen).collect();
     launch(
         provider,
+        resume.map(str::to_owned),
         Start {
             program,
             arguments: &arguments,
@@ -216,6 +217,7 @@ pub(crate) fn start_agent(
 
 fn launch(
     provider: Option<Box<dyn native::Protocol>>,
+    resume: Option<String>,
     start: Start<'_>,
     tell: impl Fn(Happened) + Send + Sync + 'static,
     ended: impl FnOnce(Option<i32>) + Send + 'static,
@@ -277,6 +279,7 @@ fn launch(
                     None => {
                         talk(
                             ByteStreams::new(writer, reader),
+                            resume,
                             cwd,
                             received,
                             tell.clone(),
@@ -438,6 +441,7 @@ type Waiting =
 /// The protocol, until it fails (`Some` says why) or the session is dropped.
 async fn talk(
     transport: impl agent_client_protocol::ConnectTo<Client> + 'static,
+    resume: Option<String>,
     cwd: PathBuf,
     orders: smol::channel::Receiver<Order>,
     tell: Tell,
@@ -500,14 +504,32 @@ async fn talk(
             let steers =
                 serde_json::to_value(&initialized)?["_meta"]["steering"]["supported"] == true;
             // The SDK's NewSessionResponse drops the legacy models field.
-            let response = cx
-                .send_request(UntypedMessage::new(
-                    "session/new",
-                    NewSessionRequest::new(cwd),
-                )?)
-                .block_task()
-                .await?;
-            let session: SessionId = serde_json::from_value(response["sessionId"].clone())?;
+            let can_load = initialized.agent_capabilities.load_session;
+            let (session, response) = if let Some(id) = resume {
+                if !can_load {
+                    return Err(agent_client_protocol::Error::new(
+                        -32601,
+                        "This agent cannot load saved sessions",
+                    ));
+                }
+                let session = SessionId::new(id);
+                let request = LoadSessionRequest::new(session.clone(), cwd);
+                let response = cx
+                    .send_request(UntypedMessage::new("session/load", request)?)
+                    .block_task()
+                    .await?;
+                (session, response)
+            } else {
+                let request = NewSessionRequest::new(cwd);
+                let response = cx
+                    .send_request(UntypedMessage::new("session/new", request)?)
+                    .block_task()
+                    .await?;
+                (
+                    serde_json::from_value(response["sessionId"].clone())?,
+                    response,
+                )
+            };
             controls
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -559,6 +581,9 @@ async fn talk(
                     Order::Prompt(text) => {
                         // What an earlier turn asked and nobody answered is over.
                         cancel_asks(&waiting)?;
+                        if can_load {
+                            tell(Happened::Session(session.0.to_string()));
+                        }
                         active = true;
                         let stopped = stopped.clone();
                         cx.send_request(PromptRequest::new(
@@ -673,6 +698,7 @@ fn text(value: &Value) -> Option<String> {
 /// What of an update is shown; the rest of the protocol is not used yet.
 fn read_update(update: &Value) -> Option<Happened> {
     match update["sessionUpdate"].as_str()? {
+        "user_message_chunk" => Some(Happened::Recalled(text(&update["content"]["text"])?)),
         "agent_message_chunk" => Some(Happened::Said {
             message: text(&update["messageId"]).unwrap_or_default(),
             text: text(&update["content"]["text"])?,

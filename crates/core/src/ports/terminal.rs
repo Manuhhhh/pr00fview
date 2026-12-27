@@ -30,11 +30,20 @@ pub struct CommandEntry {
     pub run: Option<Progress>,
     /// What its last run printed.
     pub log: Option<PathBuf>,
+    /// The tabs of the listening window that declared or ran it. `None` from a terminal
+    /// service that records no use.
+    pub tabs: Option<Vec<u64>>,
 }
 
 /// What the user does with the commands. Only a window may ask this.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommandAction {
+    /// Authorize just this pending request, without a reusable grant.
+    ApproveOnce {
+        id: u64,
+        folder: PathBuf,
+        command: String,
+    },
     /// Yes to exactly what was shown; nothing when it changed since.
     Approve {
         folder: PathBuf,
@@ -51,6 +60,27 @@ pub enum CommandAction {
         kind: Kind,
     },
     Run {
+        folder: PathBuf,
+        label: String,
+    },
+    /// Approval includes permission to append arbitrary literal arguments.
+    ApproveWithArgs {
+        folder: PathBuf,
+        label: String,
+        command: String,
+        overrides: bool,
+        kind: Kind,
+    },
+    /// A command the user wrote in a window: declared and approved at once.
+    AddWithArgs {
+        folder: PathBuf,
+        label: String,
+        command: String,
+        kind: Kind,
+    },
+    RunWithArgs {
+        command: String,
+        args: Vec<String>,
         folder: PathBuf,
         label: String,
     },

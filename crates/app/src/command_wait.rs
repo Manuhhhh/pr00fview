@@ -1,4 +1,4 @@
-//! `command run --wait`: looks at the command list until the queued run ends. It only reads,
+//! `command run` and `command once` with `--wait`: poll until the queued run ends. It only reads,
 //! so ending it ends nothing and approves nothing.
 use pr00fview_core::{domain::commands::Outcome, ports::terminal::CommandEntry};
 use std::{
@@ -94,7 +94,7 @@ fn tail(log: &Path) -> io::Result<String> {
 }
 
 /// What is printed of an ended run, and the exit code to end with.
-pub fn outcome(id: u64, ended: &Ended) -> (String, i32) {
+pub fn outcome(id: u64, ended: &Ended, verbose: bool) -> (String, i32) {
     let after = |took: Duration| format!("after {} s", took.as_secs());
     let (how, code) = match ended.outcome {
         Some(Outcome::Passed(took)) => (format!("passed {}", after(took)), 0),
@@ -109,13 +109,17 @@ pub fn outcome(id: u64, ended: &Ended) -> (String, i32) {
         None => {
             let said = format!(
                 "Command {id} left the queue, but how it ended cannot be told: it was dropped, \
-                 changed or removed. Run pr00fview --agents command list.\n"
+                 changed or removed.\n"
             );
             return (said, 1);
         }
     };
     let mut said = format!("Command {id} {how}.\n");
     if let Some(log) = &ended.log {
+        if !verbose && matches!(ended.outcome, Some(Outcome::Passed(_))) {
+            let _ = writeln!(said, "Output: {}", log.display());
+            return (said, code);
+        }
         match tail(log) {
             Ok(lines) => {
                 let _ = write!(said, "Last lines of {}:\n{lines}", log.display());
@@ -141,6 +145,8 @@ mod tests {
     fn entry(last: Option<Outcome>, running: Option<bool>, log: Option<&Path>) -> CommandEntry {
         CommandEntry {
             declaration: Declaration {
+                allow_args: false,
+                args: vec![],
                 id: 1,
                 folder: "/w".into(),
                 label: "test".into(),
@@ -158,6 +164,7 @@ mod tests {
                 overdue: false,
             }),
             log: log.map(Into::into),
+            tabs: None,
         }
     }
 
@@ -235,7 +242,7 @@ mod tests {
             outcome,
             log: Some(log.clone()),
         };
-        let (said, code) = outcome(1, &ended(Some(Outcome::Failed(Some(7), TOOK))));
+        let (said, code) = outcome(1, &ended(Some(Outcome::Failed(Some(7), TOOK))), false);
         assert_eq!(code, 7);
         assert!(
             said.starts_with("Command 1 failed with exit code 7 after 3 s.\n"),
@@ -246,10 +253,20 @@ mod tests {
             "{said}"
         );
         assert!(!said.contains("line 10\n"), "{said}");
-        assert_eq!(outcome(1, &ended(Some(Outcome::Passed(TOOK)))).1, 0);
-        assert_eq!(outcome(1, &ended(Some(Outcome::Failed(None, TOOK)))).1, 1);
-        assert_eq!(outcome(1, &ended(Some(Outcome::Stopped(TOOK)))).1, 1);
-        let (said, code) = outcome(1, &ended(None));
+        let passed = ended(Some(Outcome::Passed(TOOK)));
+        let (said, code) = outcome(1, &passed, false);
+        assert_eq!(code, 0);
+        assert_eq!(
+            said,
+            format!("Command 1 passed after 3 s.\nOutput: {}\n", log.display())
+        );
+        assert!(outcome(1, &passed, true).0.ends_with("line 50\n"));
+        assert_eq!(
+            outcome(1, &ended(Some(Outcome::Failed(None, TOOK))), false).1,
+            1
+        );
+        assert_eq!(outcome(1, &ended(Some(Outcome::Stopped(TOOK))), false).1, 1);
+        let (said, code) = outcome(1, &ended(None), false);
         assert_eq!(code, 1);
         assert!(
             said.contains("cannot be told") && !said.contains("line 50"),

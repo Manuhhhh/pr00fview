@@ -54,7 +54,7 @@ pub fn read_frame(input: &mut impl Read) -> io::Result<Value> {
 
 /// The window's greeting: its version and the list whose terminals it may see.
 pub fn hello(list: &str) -> Value {
-    json!({"hello": VERSION, "list": list, "confirm_worker": true, "command_kinds": true})
+    json!({"hello": VERSION, "list": list, "confirm_worker": true, "command_kinds": true, "command_args": true})
 }
 
 /// These profiles require a native provider. Never route their prompts to a legacy adapter.
@@ -64,8 +64,8 @@ pub fn welcome() -> Value {
     // Added later: a window asks a service from before for no integrated agent.
     let native: Vec<_> = NATIVE.iter().map(|agent| agent.command()).collect();
     json!({"welcome": VERSION, "acp": true, "acp_profiles": true, "native_agents": native,
-           "agent_restart": true, "agent_resume": true,
-           "agent_mode": true, "command_kinds": true, "ask_on_connect": true, "shutdown": true})
+           "agent_restart": true, "agent_resume": true, "profile_resume": true,
+           "agent_mode": true, "command_kinds": true, "command_args": true, "command_once": true, "ask_on_connect": true, "shutdown": true})
 }
 
 fn number<T: TryFrom<u64>>(value: &Value) -> Option<T> {

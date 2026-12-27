@@ -4,7 +4,7 @@ use std::cell::RefCell;
 
 use gpui::{Div, MouseButton, Pixels, Point, Window, div, prelude::*, rgb};
 use pr00fview_core::domain::agent::{Agent, AiFeature};
-use pr00fview_core::domain::profile::{self, Profile, Role};
+use pr00fview_core::domain::profile::{self, Profile, Setup};
 
 use super::ai::{self, Starter};
 use super::settings::zpx;
@@ -36,10 +36,10 @@ pub(super) struct Menu {
 }
 
 /// Who orchestrates: the selected profile's, else the default agent, else Claude Code.
-fn orchestrator(profiles: &[Profile], selected: &str) -> Role {
+fn orchestrator(profiles: &[Profile], selected: &str) -> Setup {
     match profile::selected(profiles, selected) {
         Some(profile) => profile.orchestrator.clone(),
-        None => Role::plain(ai::default_agent().map_or(Agent::ClaudeCode, Starter::agent)),
+        None => Setup::plain(ai::default_agent().map_or(Agent::ClaudeCode, Starter::agent)),
     }
 }
 
@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn the_orchestrator_is_of_the_selected_profile_or_the_default_agent() {
-        let role = Role {
+        let role = Setup {
             agent: Agent::Codex,
             tuning: Tuning {
                 model: Some("m".into()),
@@ -201,15 +201,15 @@ mod tests {
         let profiles = [Profile {
             name: "Cheap".into(),
             orchestrator: role.clone(),
-            workers: Role::plain(Agent::Pi),
+            workers: Setup::plain(Agent::Pi),
         }];
         assert_eq!(orchestrator(&profiles, "Cheap"), role);
         ai::set_default_agent("pi");
-        assert_eq!(orchestrator(&profiles, ""), Role::plain(Agent::Pi));
+        assert_eq!(orchestrator(&profiles, ""), Setup::plain(Agent::Pi));
         ai::set_default_agent("");
         assert_eq!(
             orchestrator(&profiles, "gone"),
-            Role::plain(Agent::ClaudeCode)
+            Setup::plain(Agent::ClaudeCode)
         );
     }
 }

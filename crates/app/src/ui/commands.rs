@@ -1,6 +1,8 @@
 //! The commands agents declared: the monitor that shows what they are doing, and the footer's
 //! Permissions button, the only place where one is approved. What is shown here is what an agent
 //! wrote, so each command is written out whole before the user says yes to it.
+mod args;
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -18,9 +20,27 @@ use gpui::{
     prelude::*, relative, rgb, rgba,
 };
 use pr00fview_core::domain::agent::AiFeature;
-use pr00fview_core::domain::commands::{Declaration, Kind, Outcome};
+use pr00fview_core::domain::commands::{Declaration, Kind, Outcome, accepts_args};
 use pr00fview_core::domain::session::YOLO;
 use pr00fview_core::ports::terminal::{Command, CommandAction, CommandEntry};
+
+fn command_field(label: &'static str, input: &gpui::Entity<Editor>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(zpx(2.))
+        .child(div().text_color(rgb(ink::muted())).child(label))
+        .child(
+            div()
+                .h(zpx(24.))
+                .px(zpx(4.))
+                .rounded(zpx(4.))
+                .border_1()
+                .border_color(rgb(ink::border()))
+                .bg(rgb(ink::panel()))
+                .child(input.clone()),
+        )
+}
 
 /// How long the end of a run stays marked.
 const ENDED: Duration = Duration::from_secs(8);
@@ -45,6 +65,9 @@ impl Mark {
                 Kind::Run => Self::Serving,
                 _ => Self::Running,
             }),
+            Some(_) if entry.declaration.is_once() && !entry.declaration.approved && !yolo => {
+                Some(Self::Unapproved)
+            }
             Some(_) => Some(Self::Queued),
             None if !entry.declaration.approved && !yolo => Some(Self::Unapproved),
             None => entry.declaration.last.map(Self::ended),
@@ -101,6 +124,9 @@ fn state(entry: &CommandEntry, yolo: bool) -> (String, u32) {
     if let Some(run) = entry.run {
         let elapsed = took(run.elapsed);
         return match (run.running, run.overdue) {
+            (false, _) if entry.declaration.is_once() && !entry.declaration.approved && !yolo => {
+                (tr("Sin aprobar", "Not approved").into(), ink::amber())
+            }
             (false, _) => (tr("En cola", "Queued").into(), ink::muted()),
             (true, false) => (
                 localize!("Corriendo · {elapsed}", "Running · {elapsed}"),
@@ -272,6 +298,12 @@ fn mode_name(mode: &str) -> &'static str {
     found.map_or("", |m| m.1)
 }
 
+/// A one-off already started under Allow all needs no further decision.
+fn needs_approval(entry: &CommandEntry) -> bool {
+    !(entry.declaration.approved
+        || entry.declaration.is_once() && entry.run.is_some_and(|run| run.running))
+}
+
 /// Whether the yes to `entry` can be taken back now: the service keeps one that is running.
 fn revocable(entry: &CommandEntry) -> bool {
     entry.declaration.approved && !entry.run.is_some_and(|run| run.running)
@@ -436,18 +468,62 @@ impl ReviewView {
         declared.approved || self.terminals.yolo
     }
 
+    /// The entries the card beside the terminals lists.
+    pub(super) fn card_commands(&self) -> Vec<&CommandEntry> {
+        let selected = self.terminals.current_tab().map(|tab| tab.id);
+        let session = selected
+            .and_then(|tab| self.terminals.session_of(tab))
+            .and_then(|id| self.terminals.sessions.get(id));
+        let on_screen = |tab: &u64| session.is_some_and(|s| s.tabs.iter().any(|t| t.id == *tab));
+        let mut entries = self.panel_commands();
+        entries.retain(|entry| {
+            let used = entry.tabs.as_ref();
+            used.is_none_or(|tabs| tabs.iter().any(on_screen))
+        });
+        entries
+    }
+
+    /// The entries the footer's Permissions panel picks its sections from.
+    pub(super) fn panel_commands(&self) -> Vec<&CommandEntry> {
+        let base = self.worktrees_base();
+        let entries = self.terminals.commands.iter();
+        entries
+            .filter(|entry| {
+                let folder = &entry.declaration.folder;
+                base.as_ref()
+                    .is_some_and(|base| self.same_project(folder, base))
+            })
+            .collect()
+    }
+
     fn ask_commands(&mut self, action: CommandAction, cx: &mut Context<Self>) {
         self.terminals.command(Command::Commands(action));
         cx.notify();
     }
 
     pub(super) fn approve_command(&mut self, shown: &Declaration, cx: &mut Context<Self>) {
-        let action = CommandAction::Approve {
-            folder: shown.folder.clone(),
-            label: shown.label.clone(),
-            command: shown.command.clone(),
-            overrides: shown.overrides,
-            kind: shown.kind,
+        let action = if shown.is_once() {
+            CommandAction::ApproveOnce {
+                id: shown.id,
+                folder: shown.folder.clone(),
+                command: shown.command.clone(),
+            }
+        } else if shown.allow_args {
+            CommandAction::ApproveWithArgs {
+                folder: shown.folder.clone(),
+                label: shown.label.clone(),
+                command: shown.command.clone(),
+                overrides: shown.overrides,
+                kind: shown.kind,
+            }
+        } else {
+            CommandAction::Approve {
+                folder: shown.folder.clone(),
+                label: shown.label.clone(),
+                command: shown.command.clone(),
+                overrides: shown.overrides,
+                kind: shown.kind,
+            }
         };
         self.ask_commands(action, cx);
     }
@@ -529,8 +605,23 @@ impl ReviewView {
                 .detach();
             }
         }
+        if self.terminals.args_for.as_ref().is_some_and(|shown| {
+            !entries
+                .iter()
+                .any(|entry| self.can_submit_args(entry, shown))
+        }) {
+            self.terminals.args_for = None;
+        }
+        let listed = &self.terminals.commands;
+        let new_folder = entries.iter().any(|entry| {
+            let folder = &entry.declaration.folder;
+            !listed.iter().any(|e| &e.declaration.folder == folder)
+        });
         self.terminals.commands = entries;
         self.terminals.commands_heard = true;
+        if new_folder {
+            self.place_terminals(cx);
+        }
     }
 
     /// Running, else queued, else how the latest run of those `of` picks just ended.
@@ -576,6 +667,8 @@ impl ReviewView {
                     declared.id,
                     &declared.label,
                     &declared.command,
+                    declared.allow_args,
+                    &declared.args,
                     run,
                     declared.last
                 )
@@ -640,7 +733,7 @@ impl ReviewView {
             .pb(zpx(6.));
         let mut empty = true;
         for (at, title) in titles.into_iter().enumerate() {
-            let all = self.terminals.commands.iter();
+            let all = self.card_commands().into_iter();
             let found: Vec<_> = all.filter(|e| self.listed_at(e) == Some(at)).collect();
             if found.is_empty() {
                 continue;
@@ -772,6 +865,7 @@ impl ReviewView {
     ) {
         let open = self.terminals.command_form.is_none();
         self.terminals.command_form = open.then_some(Kind::Run);
+        self.terminals.allow_args = false;
         for input in [&self.terminals.command_name, &self.terminals.command_line] {
             input.update(cx, |input, cx| input.clear_query(cx));
         }
@@ -783,23 +877,6 @@ impl ReviewView {
     }
 
     fn command_form(&self, chosen: Kind, cx: &mut Context<Self>) -> Div {
-        let field = |label: &'static str, input: &gpui::Entity<Editor>| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(zpx(2.))
-                .child(div().text_color(rgb(ink::muted())).child(label))
-                .child(
-                    div()
-                        .h(zpx(24.))
-                        .px(zpx(4.))
-                        .rounded(zpx(4.))
-                        .border_1()
-                        .border_color(rgb(ink::border()))
-                        .bg(rgb(ink::panel()))
-                        .child(input.clone()),
-                )
-        };
         let kinds = [
             (Kind::Run, "run"),
             (Kind::Build, "build"),
@@ -837,13 +914,47 @@ impl ReviewView {
             .gap(zpx(6.))
             .px(zpx(12.))
             .pb(zpx(8.))
-            .child(field(tr("Nombre", "Name"), &self.terminals.command_name))
-            .child(field(
+            .child(command_field(
+                tr("Nombre", "Name"),
+                &self.terminals.command_name,
+            ))
+            .child(command_field(
                 tr("Comando", "Command"),
                 &self.terminals.command_line,
             ))
             .child(row().flex_wrap().gap(zpx(4.)).children(kinds))
-            .child(row().child(save))
+            .child(
+                row().gap(zpx(6.)).flex_wrap().child(save).child(
+                    small_button(
+                        "allow-command-args",
+                        if self.terminals.allow_args {
+                            tr("✓ Permitir argumentos", "✓ Allow arguments")
+                        } else {
+                            tr("Permitir argumentos", "Allow arguments")
+                        }
+                        .into(),
+                        true,
+                    )
+                    .when(self.terminals.allow_args, |el| {
+                        el.bg(rgb(ink::selected())).border_color(rgb(ink::blue()))
+                    })
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.terminals.allow_args = !v.terminals.allow_args;
+                        cx.notify();
+                    })),
+                ),
+            )
+            .when(self.terminals.allow_args, |el| {
+                el.child(args::warning()).when(
+                    !accepts_args(self.terminals.command_line.read(cx).text().trim()),
+                    |el| {
+                        el.child(tr(
+                            "Usá un programa y palabras fijas sin sintaxis de shell.",
+                            "Use a program and fixed words without shell syntax.",
+                        ))
+                    },
+                )
+            })
     }
 
     /// The name and line of the form, once both say something.
@@ -851,7 +962,10 @@ impl ReviewView {
         let read = |input: &gpui::Entity<Editor>| input.read(cx).text().trim().to_owned();
         let name = read(&self.terminals.command_name);
         let line = read(&self.terminals.command_line);
-        (!name.is_empty() && !line.is_empty()).then_some((name, line))
+        (!name.is_empty()
+            && !line.is_empty()
+            && (!self.terminals.allow_args || accepts_args(&line)))
+        .then_some((name, line))
     }
 
     /// Sends what the form holds, approved by having been written, and closes it.
@@ -868,11 +982,20 @@ impl ReviewView {
         if self.terminals.link != pr00fview_core::ports::terminal::Link::Connected {
             self.terminals.command(Command::Connect);
         }
-        let action = CommandAction::Add {
-            folder,
-            label,
-            command,
-            kind,
+        let action = if self.terminals.allow_args {
+            CommandAction::AddWithArgs {
+                folder,
+                label,
+                command,
+                kind,
+            }
+        } else {
+            CommandAction::Add {
+                folder,
+                label,
+                command,
+                kind,
+            }
         };
         self.ask_commands(action, cx);
         true
@@ -923,6 +1046,13 @@ impl ReviewView {
                 },
             ))
         });
+        let reusable = again.is_some() && declared.allow_args;
+        let editing = reusable
+            && self
+                .terminals
+                .args_for
+                .as_ref()
+                .is_some_and(|shown| self.can_submit_args(entry, shown));
         div()
             .flex_none()
             .flex()
@@ -952,10 +1082,16 @@ impl ReviewView {
                     )
                     .child(div().flex_none().text_color(rgb(color)).child(said))
                     .children(stop)
+                    .when(reusable && !editing, |el| {
+                        el.child(self.args_button(declared, cx))
+                    })
                     .children(again),
             )
-            // May be cut short: nothing is approved from here.
-            .child(muted(declared.command.clone()).truncate())
+            .child(muted(crate::commands::summary(&declared.command)).truncate())
+            .when(editing, |el| {
+                el.children(args::detail(entry).map(muted))
+                    .child(self.args_form(cx))
+            })
             .children(elsewhere)
             .children(log)
     }
@@ -963,13 +1099,14 @@ impl ReviewView {
     /// The footer's Permissions: the level in force, what runs and what waits for a yes.
     /// With AI agents off it stays only while something runs, so that it can be stopped.
     pub(super) fn commands_button(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let entries = &self.terminals.commands;
+        // It counts what its panel lists.
+        let entries = self.panel_commands();
         let running = entries.iter().filter(|e| e.run.is_some()).count();
         let level = self.permission_level();
         if !super::ai::enabled(AiFeature::Agents) && running == 0 {
             return None;
         }
-        let waiting = entries.iter().filter(|e| !e.declaration.approved);
+        let waiting = entries.iter().filter(|e| needs_approval(e));
         let waiting = waiting.count();
         let hung = entries.iter().any(|e| e.run.is_some_and(|r| r.overdue));
         let open = self.terminals.commands_open;
@@ -1054,10 +1191,11 @@ impl ReviewView {
                 }
             }
         }
-        let entries = &self.terminals.commands;
+        let entries = self.panel_commands();
         let waiting: Vec<_> = entries
             .iter()
-            .filter(|e| matches!(level, Level::Ask | Level::Edits) && !e.declaration.approved)
+            .copied()
+            .filter(|e| matches!(level, Level::Ask | Level::Edits) && needs_approval(e))
             .collect();
         if !waiting.is_empty() {
             panel = panel.child(heading(tr("Por aprobar", "To approve")));
@@ -1067,7 +1205,12 @@ impl ReviewView {
         }
         let approved: Vec<_> = entries
             .iter()
-            .filter(|e| matches!(level, Level::Ask | Level::Edits) && e.declaration.approved)
+            .copied()
+            .filter(|e| {
+                matches!(level, Level::Ask | Level::Edits)
+                    && e.declaration.approved
+                    && !e.declaration.is_once()
+            })
             .collect();
         if !approved.is_empty() {
             panel = panel.child(heading(tr("Aprobados", "Approved")));
@@ -1076,7 +1219,11 @@ impl ReviewView {
             }
         }
         // What a button of the bar just started is followed and stopped here.
-        let running: Vec<_> = entries.iter().filter(|e| e.run.is_some()).collect();
+        let running: Vec<_> = entries
+            .iter()
+            .copied()
+            .filter(|e| e.run.is_some())
+            .collect();
         if !running.is_empty() {
             panel = panel.child(heading(tr("En ejecución", "Running")));
             for entry in running {
@@ -1142,6 +1289,7 @@ impl ReviewView {
                             .child(declared.label.clone()),
                     )
                     .child(muted(declared.command.clone()))
+                    .when(declared.allow_args, |el| el.child(args::warning()))
                     .child(muted(declared.folder.display().to_string())),
             )
             .children(revoke)
@@ -1171,8 +1319,15 @@ impl ReviewView {
             )
         });
         let shown = declared.clone();
-        let approve = small("approve", tr("Aprobar", "Approve"))
-            .on_click(cx.listener(move |v, _, _, cx| v.approve_command(&shown, cx)));
+        let approve = small(
+            "approve",
+            if declared.is_once() {
+                tr("Ejecutar una vez", "Run once")
+            } else {
+                tr("Aprobar", "Approve")
+            },
+        )
+        .on_click(cx.listener(move |v, _, _, cx| v.approve_command(&shown, cx)));
         let remove = entry.run.is_none().then(|| {
             small("remove", tr("Quitar", "Remove")).on_click(
                 cx.listener(move |v, _, _, cx| v.ask_commands(CommandAction::Remove(id), cx)),
@@ -1196,6 +1351,7 @@ impl ReviewView {
                     .child(declared.command.clone()),
             )
             .child(muted(declared.folder.display().to_string()))
+            .when(declared.allow_args, |el| el.child(args::warning()))
             .children(replaces.map(|text| muted(text.into())))
             .child(row().gap(zpx(6.)).child(approve).children(remove))
     }
@@ -1219,6 +1375,8 @@ mod tests {
     fn a_yes_is_revoked_unless_its_command_is_running() {
         let entry = |approved, running: Option<bool>| CommandEntry {
             declaration: Declaration {
+                allow_args: false,
+                args: Vec::new(),
                 id: 1,
                 folder: "w".into(),
                 label: "test".into(),
@@ -1236,6 +1394,7 @@ mod tests {
                 cpu: None,
             }),
             log: None,
+            tabs: None,
         };
         assert!(revocable(&entry(true, None)));
         // A queued run goes with the yes.
@@ -1248,6 +1407,8 @@ mod tests {
     fn the_monitor_lists_what_runs_waits_or_ended_and_nothing_else() {
         let entry = |approved, last, running: Option<bool>| CommandEntry {
             declaration: Declaration {
+                allow_args: false,
+                args: Vec::new(),
                 id: 1,
                 folder: "w".into(),
                 label: "test".into(),
@@ -1265,6 +1426,7 @@ mod tests {
                 cpu: None,
             }),
             log: None,
+            tabs: None,
         };
         let passed = Some(Outcome::Passed(Duration::ZERO));
         assert_eq!(phase(&entry(true, None, Some(true))), Some(0));
@@ -1280,6 +1442,8 @@ mod tests {
     fn yolo_shows_an_unapproved_line_by_how_it_ran() {
         let entry = |last| CommandEntry {
             declaration: Declaration {
+                allow_args: false,
+                args: Vec::new(),
                 id: 1,
                 folder: "w".into(),
                 label: "test".into(),
@@ -1292,6 +1456,7 @@ mod tests {
             },
             run: None,
             log: None,
+            tabs: None,
         };
         let passed = entry(Some(Outcome::Passed(Duration::ZERO)));
         assert_eq!(Mark::of(&passed, false), Some(Mark::Unapproved));

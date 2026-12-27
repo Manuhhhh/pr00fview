@@ -1,4 +1,5 @@
 //! The keys of each command: what the handlers ask, and the page that changes them.
+use super::navigation::Field;
 use super::settings::zpx;
 use super::style::{Hint, row, small_button};
 use super::theme::ink;
@@ -168,6 +169,7 @@ fn title(command: Command) -> &'static str {
         NewTab => tr("Nueva pestaña de terminal", "New terminal tab"),
         NewTerminal => tr("Nueva terminal", "New terminal"),
         NewOrchestrator => tr("Nuevo orquestador", "New orchestrator"),
+        NewAgent => tr("Nuevo agente", "New agent"),
         CloseWindow => tr("Cerrar el archivo o la pestaña", "Close the file or tab"),
         RenameTab => tr("Renombrar la pestaña", "Rename the tab"),
         RenameTerminal => tr("Renombrar la terminal", "Rename the terminal"),
@@ -258,6 +260,68 @@ fn title(command: Command) -> &'static str {
         FindPrevious => tr("Coincidencia anterior", "Previous match"),
         Submit => tr("Ejecutar la consulta o el campo", "Run the query or field"),
     }
+}
+
+/// What starts a search by the keys assigned instead of by name.
+const BY_KEY: &str = "key:";
+
+/// The commands `query` finds: by the words of their name, or after `key:` by one of their keys.
+pub(super) fn listed(query: &str) -> Vec<Command> {
+    let query = query.trim().to_lowercase();
+    let keys = query.strip_prefix(BY_KEY).map(key_words);
+    Command::ALL
+        .iter()
+        .copied()
+        .filter(|&command| match &keys {
+            Some(wanted) => {
+                wanted.is_empty() || chords(command).iter().any(|c| has_keys(c, wanted))
+            }
+            None => {
+                let name = title(command).to_lowercase();
+                query.split_whitespace().all(|word| name.contains(word))
+            }
+        })
+        .collect()
+}
+
+/// The keys named in `text`, apart: `ctrl+shift-a` is three.
+fn key_words(text: &str) -> Vec<&str> {
+    let mut words = Vec::new();
+    for mut word in text.split_whitespace() {
+        // A `+` or `-` with something on both sides joins keys; elsewhere it is one.
+        while let Some((held, key)) = word
+            .split_once(['+', '-'])
+            .filter(|(held, key)| !held.is_empty() && !key.is_empty())
+        {
+            words.push(held);
+            word = key;
+        }
+        // One just typed waits for the next key.
+        let typed = word.strip_suffix(['+', '-']).filter(|w| !w.is_empty());
+        words.push(typed.unwrap_or(word));
+    }
+    words
+}
+
+/// Whether every word is a whole key of `chord`, as stored or as shown.
+fn has_keys(chord: &Chord, words: &[&str]) -> bool {
+    let key = Chord {
+        key: chord.key.clone(),
+        ..Chord::default()
+    };
+    let name = shown(&key).to_lowercase();
+    words.iter().all(|&word| {
+        let held = match word {
+            "ctrl" => chord.control,
+            "alt" => chord.alt,
+            "shift" => chord.shift,
+            "cmd" | "super" => chord.platform,
+            "space" | "espacio" => chord.after_space,
+            _ => false,
+        };
+        let digit = chord.key == DIGIT && word.parse().is_ok_and(|n: u8| (1..=9).contains(&n));
+        held || digit || word == chord.key || word == name
+    })
 }
 
 fn refused(refusal: Refusal) -> String {
@@ -398,9 +462,20 @@ impl ReviewView {
                 cx.notify();
             }))
         });
-        let groups =
-            Scope::ALL.map(|scope| {
-                let commands = Command::ALL.iter().filter(|c| c.scope() == scope);
+        let found = listed(self.nav.field(Field::KeySearch).read(cx).text());
+        let search = row().flex_none().child(self.search_box(
+            Field::KeySearch,
+            tr(
+                "Buscar por nombre, o key:ctrl+t",
+                "Search by name, or key:ctrl+t",
+            ),
+            cx,
+        ));
+        let groups = Scope::ALL
+            .into_iter()
+            .filter(|scope| found.iter().any(|c| c.scope() == *scope))
+            .map(|scope| {
+                let commands = found.iter().filter(|c| c.scope() == scope);
                 div()
                     .flex()
                     .flex_col()
@@ -424,7 +499,15 @@ impl ReviewView {
             .flex()
             .flex_col()
             .gap(zpx(8.))
+            .child(search)
             .child(row().child(all))
+            .when(found.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_color(rgb(ink::muted()))
+                        .child(tr("Sin resultados.", "No results.")),
+                )
+            })
             .children(groups)
     }
 

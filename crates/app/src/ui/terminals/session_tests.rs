@@ -2,7 +2,10 @@
 use super::*;
 use crate::ui::{ModalKey, terminals::to_worker::Answer};
 use crate::ui::{ai::Starter, new_terminal::Plus};
-use crate::ui::{navigation::Panel, windows::WindowRef};
+use crate::ui::{
+    navigation::{Field, Panel},
+    windows::WindowRef,
+};
 use pr00fview_core::domain::commands::{Declaration, Kind, Limit, Outcome};
 use pr00fview_core::{
     domain::session::{Ask, Choice, Conversation, Entry, Phase, ToolState},
@@ -2215,6 +2218,8 @@ fn a_declared_command_takes_its_button_only_once_the_user_approved_what_is_shown
         let (host, _) = connected(v, cx);
         let mut entry = CommandEntry {
             declaration: Declaration {
+                allow_args: false,
+                args: Vec::new(),
                 id: 1,
                 folder: "terminals".into(),
                 label: "test".into(),
@@ -2227,6 +2232,7 @@ fn a_declared_command_takes_its_button_only_once_the_user_approved_what_is_shown
             },
             run: None,
             log: None,
+            tabs: None,
         };
         let told = |v: &mut ReviewView, entry: &CommandEntry, cx: &mut Context<ReviewView>| {
             host.answer([Update::Commands(vec![entry.clone()], Limit::default())]);
@@ -2744,6 +2750,8 @@ fn a_command_that_ends_is_marked_and_running_from_the_view_opens_no_list() {
         let (host, ids) = connected(v, cx);
         let mut entry = CommandEntry {
             declaration: Declaration {
+                allow_args: false,
+                args: Vec::new(),
                 id: 1,
                 folder: "terminals".into(),
                 label: "test".into(),
@@ -2761,6 +2769,7 @@ fn a_command_that_ends_is_marked_and_running_from_the_view_opens_no_list() {
                 cpu: None,
             }),
             log: None,
+            tabs: None,
         };
         let told = |v: &mut ReviewView, entry: &CommandEntry, cx: &mut Context<ReviewView>| {
             host.answer([Update::Commands(vec![entry.clone()], Limit::default())]);
@@ -3367,6 +3376,8 @@ fn the_sessions_of_the_open_project_are_listed_first() {
 fn idle_command(id: u64, label: &str, last: Option<Outcome>) -> CommandEntry {
     CommandEntry {
         declaration: Declaration {
+            allow_args: false,
+            args: Vec::new(),
             id,
             folder: "terminals".into(),
             label: label.into(),
@@ -3379,6 +3390,7 @@ fn idle_command(id: u64, label: &str, last: Option<Outcome>) -> CommandEntry {
         },
         run: None,
         log: None,
+        tabs: None,
     }
 }
 
@@ -3390,6 +3402,87 @@ fn hear(
 ) {
     host.answer([Update::Commands(entries.to_vec(), Limit::default())]);
     v.poll_terminals(cx);
+}
+
+#[test]
+fn reusable_commands_require_explicit_opt_in_and_a_simple_base() {
+    with_view(|v, cx| {
+        let (host, _) = connected(v, cx);
+        v.terminals.command_form = Some(Kind::Test);
+        v.terminals.allow_args = true;
+        v.terminals
+            .command_name
+            .update(cx, |input, cx| input.reset("test", cx));
+        v.terminals
+            .command_line
+            .update(cx, |input, cx| input.reset("make test | cat", cx));
+        assert!(!v.add_written_command(cx));
+        v.terminals
+            .command_line
+            .update(cx, |input, cx| input.reset("make test", cx));
+        assert!(v.add_written_command(cx));
+        assert_eq!(
+            host.asked(),
+            [Command::Commands(CommandAction::AddWithArgs {
+                folder: "terminals".into(),
+                label: "test".into(),
+                command: "make test".into(),
+                kind: Kind::Test,
+            })]
+        );
+    });
+}
+
+#[test]
+fn reusable_approval_and_plain_run_never_include_previous_arguments() {
+    with_view(|v, cx| {
+        let (host, _) = connected(v, cx);
+        let mut entry = idle_command(1, "test", None);
+        entry.declaration.allow_args = true;
+        entry.declaration.approved = false;
+        entry.declaration.args = vec!["old".into()];
+        v.approve_command(&entry.declaration, cx);
+        assert_eq!(
+            host.asked(),
+            [Command::Commands(CommandAction::ApproveWithArgs {
+                folder: "terminals".into(),
+                label: "test".into(),
+                command: "make test".into(),
+                overrides: false,
+                kind: Kind::Test,
+            })]
+        );
+        entry.declaration.approved = true;
+        hear(v, &host, std::slice::from_ref(&entry), cx);
+        v.terminals.args_for = Some(entry.declaration.clone());
+        v.terminals
+            .command_args
+            .update(cx, |input, cx| input.reset("--filter 'two words'", cx));
+        assert!(v.submit_args(cx));
+        assert!(v.terminals.args_for.is_none());
+        v.run_declared("terminals".into(), "test".into(), cx);
+        assert_eq!(
+            host.asked(),
+            [
+                Command::Commands(CommandAction::RunWithArgs {
+                    folder: "terminals".into(),
+                    label: "test".into(),
+                    command: "make test".into(),
+                    args: vec!["--filter".into(), "two words".into()],
+                }),
+                Command::Commands(CommandAction::Run {
+                    folder: "terminals".into(),
+                    label: "test".into()
+                }),
+            ]
+        );
+        v.terminals.args_for = Some(entry.declaration.clone());
+        entry.declaration.command = "other".into();
+        hear(v, &host, &[entry], cx);
+        assert!(v.terminals.args_for.is_none());
+        assert!(!v.submit_args(cx));
+        assert!(host.asked().is_empty());
+    });
 }
 
 #[test]
@@ -3688,6 +3781,8 @@ fn the_common_commands_are_in_the_bar_of_files_with_no_file_open() {
         assert!(v.file_bar(None, cx).is_none());
         let entry = |label: &str, id| CommandEntry {
             declaration: Declaration {
+                allow_args: false,
+                args: Vec::new(),
                 id,
                 folder: "terminals".into(),
                 label: label.into(),
@@ -3700,6 +3795,7 @@ fn the_common_commands_are_in_the_bar_of_files_with_no_file_open() {
             },
             run: None,
             log: None,
+            tabs: None,
         };
         // A custom command stays in the footer's list.
         host.answer([Update::Commands(vec![entry("deploy", 1)], Limit::default())]);
@@ -3757,6 +3853,8 @@ fn a_view_off_screen_is_dotted_when_it_changes_until_it_is_opened() {
         v.terminals.diff.open = true;
         let mut entry = CommandEntry {
             declaration: Declaration {
+                allow_args: false,
+                args: Vec::new(),
                 id: 1,
                 folder: "terminals".into(),
                 label: "test".into(),
@@ -3769,6 +3867,7 @@ fn a_view_off_screen_is_dotted_when_it_changes_until_it_is_opened() {
             },
             run: None,
             log: None,
+            tabs: None,
         };
         let told = |v: &mut ReviewView, entry: &CommandEntry, cx: &mut Context<ReviewView>| {
             host.answer([Update::Commands(vec![entry.clone()], Limit::default())]);
@@ -4020,6 +4119,8 @@ fn blocking_script(v: &mut ReviewView, cx: &mut Context<ReviewView>) {
     let (host, _) = connected(v, cx);
     let entry = |id, running| CommandEntry {
         declaration: Declaration {
+            allow_args: false,
+            args: Vec::new(),
             id,
             folder: "terminals".into(),
             label: format!("job{id}"),
@@ -4037,6 +4138,7 @@ fn blocking_script(v: &mut ReviewView, cx: &mut Context<ReviewView>) {
             cpu: None,
         }),
         log: None,
+        tabs: None,
     };
     v.terminals.commands = vec![entry(1, true), entry(2, false)];
     // This window last read them off; another one has allowed them since.
@@ -4596,6 +4698,24 @@ fn a_worker_of_an_integrated_chat_opens_as_a_chat_of_that_agent() {
 }
 
 #[test]
+fn the_model_of_a_profile_reaches_an_opencode_chat() {
+    with_view(|v, cx| {
+        let (host, _) = overview_of_two(v, cx);
+        let tuning = pr00fview_core::domain::profile::Tuning {
+            model: Some("m".into()),
+            effort: None,
+        };
+        v.terminals.preset = tuning.clone();
+        let starter = Starter::Integrated(Agent::OpenCode);
+        v.create_terminal(Path::new("/w/api"), Some(starter), None, cx);
+        assert!(host.asked().iter().any(|c| matches!(
+            c,
+            Command::Agent(AgentCommand::StartProfile { tuning: sent, .. }) if *sent == tuning
+        )));
+    });
+}
+
+#[test]
 fn a_held_message_to_a_worker_is_sent_relayed_or_kept_as_the_user_says() {
     with_view(|v, cx| {
         let (host, _) = overview_of_two(v, cx);
@@ -4835,6 +4955,8 @@ fn only_an_approved_declared_debugger_is_typed_into_a_terminal() {
         let (host, _) = connected(v, cx);
         let entry = |id, label: &str, kind, approved| CommandEntry {
             declaration: Declaration {
+                allow_args: false,
+                args: Vec::new(),
                 id,
                 folder: "terminals".into(),
                 label: label.into(),
@@ -4847,6 +4969,7 @@ fn only_an_approved_declared_debugger_is_typed_into_a_terminal() {
             },
             run: None,
             log: None,
+            tabs: None,
         };
         let listed = vec![
             entry(1, "yes", Kind::Debug, true),
@@ -5073,8 +5196,20 @@ fn with_chat(
     check: impl FnOnce(ChatWindow, &mut gpui::AsyncApp, gpui::Entity<crate::ui::editor::Editor>)
     + 'static,
 ) -> FakeHost {
+    with_chat_of(&Default::default(), agent, conversation, check)
+}
+
+/// [`with_chat`], whose service the check can make say more through `service`.
+fn with_chat_of(
+    service: &std::sync::OnceLock<FakeHost>,
+    agent: Agent,
+    conversation: Conversation,
+    check: impl FnOnce(ChatWindow, &mut gpui::AsyncApp, gpui::Entity<crate::ui::editor::Editor>)
+    + 'static,
+) -> FakeHost {
     let host = FakeHost::default();
     let answers = host.clone();
+    let _ = service.set(host.clone());
     gpui_platform::headless().run(move |cx| {
         let services = services_with(
             Arc::new(|_| Err(io::Error::other("not under test"))),
@@ -5127,35 +5262,72 @@ fn undo_turns_to_an_older_prompt_and_takes_the_conversation_back() {
         phase: Phase::Ready,
         ..Conversation::default()
     };
-    let host = with_chat(Agent::ClaudeCode, conversation, |window, cx, input| {
-        let press = |key: &str, cx: &mut gpui::AsyncApp| {
-            let taken = window.update(cx, |v, _, cx| v.menu_key(key, cx)).unwrap();
-            draw_chat(window, cx);
-            taken
-        };
-        let open = |cx: &mut gpui::AsyncApp| {
-            input.update(cx, |input, cx| input.type_text("/undo", cx));
+    let answers: Arc<std::sync::OnceLock<FakeHost>> = Default::default();
+    let shown = conversation.clone();
+    let service = answers.clone();
+    let host = with_chat_of(
+        &answers,
+        Agent::ClaudeCode,
+        conversation,
+        move |window, cx, input| {
+            // What the service shows next.
+            let draw = move |c: &Conversation, cx: &mut gpui::AsyncApp| {
+                let tab = window
+                    .update(cx, |v, _, _| v.terminals.current_tab().unwrap().id)
+                    .unwrap();
+                let update = Update::Conversation(tab, Arc::new(c.clone()));
+                service.get().unwrap().answer([update]);
+                window.update(cx, |v, _, cx| v.poll_terminals(cx)).unwrap();
+                draw_chat(window, cx);
+            };
+            let press = |key: &str, cx: &mut gpui::AsyncApp| {
+                let taken = window.update(cx, |v, _, cx| v.menu_key(key, cx)).unwrap();
+                draw_chat(window, cx);
+                taken
+            };
+            let open = |cx: &mut gpui::AsyncApp| {
+                input.update(cx, |input, cx| input.type_text("/undo", cx));
+                assert!(press("enter", cx));
+                assert_eq!(input.read_with(cx, |input, _| input.text().to_owned()), "");
+            };
+            open(cx);
+            assert!(press("escape", cx));
+            assert!(!press("enter", cx), "Esc closed it");
+            open(cx);
+            for key in ["up", "up", "down", "up", "enter"] {
+                assert!(press(key, cx), "{key}");
+            }
+            let text = |cx: &mut gpui::AsyncApp| input.read_with(cx, |i, _| i.text().to_owned());
+            assert_eq!(text(cx), "", "not before the agent went back");
+            // Written while the agent is asked, which then refuses.
+            input.update(cx, |input, cx| input.type_text("draft", cx));
+            let mut refused = shown.clone();
+            refused
+                .entries
+                .push(Entry::Notice("Could not go back".into()));
+            draw(&refused, cx);
+            assert_eq!(text(cx), "draft");
+            // Asked again, it goes back: what was written stays after the prompt.
+            input.update(cx, |input, cx| input.reset("", cx));
+            open(cx);
+            assert!(press("up", cx));
             assert!(press("enter", cx));
-            assert_eq!(input.read_with(cx, |input, _| input.text().to_owned()), "");
-        };
-        open(cx);
-        assert!(press("escape", cx));
-        assert!(!press("enter", cx), "Esc closed it");
-        open(cx);
-        for key in ["up", "up", "down", "up", "enter"] {
-            assert!(press(key, cx), "{key}");
-        }
-        assert_eq!(
-            input.read_with(cx, |input, _| input.text().to_owned()),
-            "one"
-        );
-    });
+            input.update(cx, |input, cx| input.type_text("draft", cx));
+            let back = Conversation {
+                rewinds: 1,
+                phase: Phase::Ready,
+                ..Conversation::default()
+            };
+            draw(&back, cx);
+            assert_eq!(text(cx), "one\ndraft");
+        },
+    );
     let told = host.asked();
     let back = told.iter().filter_map(|c| match c {
         Command::Agent(AgentCommand::Rewind { at, .. }) => Some(*at),
         _ => None,
     });
-    assert_eq!(back.collect::<Vec<_>>(), [0]);
+    assert_eq!(back.collect::<Vec<_>>(), [0, 0]);
 }
 
 #[test]
@@ -5285,5 +5457,159 @@ fn a_press_anywhere_over_the_chat_box_places_the_caret_and_a_drag_selects() {
         send(PlatformInput::MouseMove(drag), cx);
         send(up(to), cx);
         assert_eq!(selected(cx), 0..11);
+    });
+}
+
+#[test]
+fn restore_chats_uses_the_saved_profile_even_for_legacy_opencode_tabs() {
+    for agent in Agent::ALL {
+        with_view(move |v, cx| {
+            let host = FakeHost::default();
+            let (mut list, [(_, tab), _]) = stored_chat();
+            list.sessions.set_integrated_agent(tab, agent);
+            list.sessions.set_conversation(tab, Some("abc".into()));
+            v.adopt_terminals(list, Box::new(host.clone()), cx);
+            host.asked();
+            host.answer([Update::Link(Link::Connected), Update::Snapshot(vec![])]);
+            v.poll_terminals(cx);
+            assert!(
+                host.asked()
+                    .contains(&Command::Agent(AgentCommand::StartProfile {
+                        tab,
+                        cwd: "/w/api".into(),
+                        agent,
+                        first: None,
+                        tuning: Default::default(),
+                        resume: Some(Resume {
+                            session: "abc".into(),
+                            worker: false
+                        }),
+                    }))
+            );
+        });
+    }
+}
+
+#[test]
+fn a_task_is_read_from_its_menu_and_from_the_history() {
+    use pr00fview_core::domain::task_list::TaskList;
+    with_view(|v, cx| {
+        let project = PathBuf::from("/w/api");
+        let mut list = TaskList::default();
+        list.add("done long ago", Some("1"), None);
+        list.add("waits", Some("2"), None);
+        list.finish(1);
+        v.assume_tasks(&[at("/w/api", "/w/api", "main")], &project, list);
+
+        v.open_task_menu(project.clone(), 2, Default::default(), cx);
+        assert!(v.task_popup_open());
+        v.open_task_details(project.clone(), 2, cx);
+        assert_eq!(v.detailed_task().map(|t| t.title.as_str()), Some("waits"));
+        v.close_task_popup(cx);
+        assert!(!v.task_popup_open());
+
+        v.open_task_history(project.clone(), cx);
+        let ids = |v: &ReviewView, cx: &gpui::App| -> Vec<u64> {
+            v.history_tasks(cx).iter().map(|t| t.id).collect()
+        };
+        assert_eq!(ids(v, cx), [2, 1]);
+        let field = v.nav.field(Field::TaskHistory).clone();
+        field.update(cx, |input, cx| input.type_text("long", cx));
+        assert_eq!(ids(v, cx), [1]);
+        // Reading one from the history comes back to it when closed.
+        v.open_task_details(project.clone(), 1, cx);
+        assert_eq!(v.detailed_task().map(|t| t.id), Some(1));
+        assert!(v.task_popup_key("enter", cx));
+        assert!(v.task_popup_key("escape", cx));
+        assert!(v.detailed_task().is_none());
+        assert_eq!(ids(v, cx), [1]);
+        assert!(!v.task_popup_key("a", cx));
+        assert!(v.task_popup_key("escape", cx));
+        assert!(!v.task_popup_open());
+        // Opened again, the search starts empty.
+        v.open_task_history(project.clone(), cx);
+        assert_eq!(ids(v, cx), [2, 1]);
+    });
+}
+
+/// Entries of two projects: `terminals` is the first session's, `/elsewhere` another one.
+fn listed_commands(v: &mut ReviewView, host: &FakeHost, cx: &mut Context<ReviewView>) -> [u64; 2] {
+    let (first, second) = (
+        v.terminals.sessions.all()[0].clone(),
+        &v.terminals.sessions.all()[1],
+    );
+    let second = second.clone();
+    let project = first.cwd.clone();
+    let place =
+        |worktree: &Path, project: &Path| pr00fview_core::domain::terminal_overview::Place {
+            project: project.into(),
+            worktree: worktree.into(),
+            branch: None,
+        };
+    let sibling = PathBuf::from("/sibling-worktree");
+    let other = PathBuf::from("/elsewhere");
+    let places = [
+        place(&first.cwd, &project),
+        place(&second.cwd, &project),
+        place(&sibling, &project),
+        place(&other, &other),
+    ];
+    v.assume_tasks(&places, &project, Default::default());
+    let (mine, theirs) = (first.tabs[0].id, second.tabs[0].id);
+    let used = |id, folder: &Path, approved, tabs: &[u64]| {
+        let mut entry = idle_command(id, "test", None);
+        entry.declaration.folder = folder.into();
+        entry.declaration.approved = approved;
+        entry.tabs = Some(tabs.to_vec());
+        entry
+    };
+    let entries = [
+        used(1, &first.cwd, true, &[mine]),
+        used(2, &sibling, true, &[theirs]),
+        used(3, &other, true, &[mine, theirs]),
+        used(4, &sibling, false, &[]),
+        used(5, &other, false, &[mine]),
+    ];
+    hear(v, host, &entries, cx);
+    [first.id, second.id]
+}
+
+fn ids(entries: Vec<&CommandEntry>) -> Vec<u64> {
+    entries.iter().map(|e| e.declaration.id).collect()
+}
+
+#[test]
+fn the_commands_card_lists_only_what_the_session_on_screen_used() {
+    with_view(|v, cx| {
+        let (host, _) = connected(v, cx);
+        let [first, second] = listed_commands(v, &host, cx);
+        v.terminals.selected = Some(first);
+        assert_eq!(ids(v.card_commands()), [1]);
+        v.terminals.selected = Some(second);
+        assert_eq!(ids(v.card_commands()), [2]);
+    });
+}
+
+#[test]
+fn the_permissions_panel_lists_every_command_of_the_project_and_of_no_other() {
+    with_view(|v, cx| {
+        let (host, _) = connected(v, cx);
+        let [first, _] = listed_commands(v, &host, cx);
+        v.terminals.selected = Some(first);
+        v.terminals.shown = true;
+        assert_eq!(ids(v.panel_commands()), [1, 2, 4]);
+    });
+}
+
+#[test]
+fn a_service_that_records_no_use_leaves_the_card_listing_the_whole_project() {
+    with_view(|v, cx| {
+        let (host, _) = connected(v, cx);
+        let [first, _] = listed_commands(v, &host, cx);
+        v.terminals.selected = Some(first);
+        let mut entries = v.terminals.commands.clone();
+        entries.iter_mut().for_each(|e| e.tabs = None);
+        hear(v, &host, &entries, cx);
+        assert_eq!(ids(v.card_commands()), [1, 2, 4]);
     });
 }

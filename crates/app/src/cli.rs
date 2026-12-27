@@ -5,13 +5,13 @@
 //! report <text> | wait |
 //! status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>]
 //! [--branch <branch>] | task list [--pending | --all | --batch <name>] | task done <number> |
-//! command set <label> <command> [--overrides] [--kind <category>] | command run <label> [--wait] | command stop <number> |
+//! command set <label> <command> [--overrides] [--allow-args] [--kind <category>] | command run <label> [--wait [--verbose]] [-- <args...>] | command once <shell-line> [--wait [--verbose]] | command stop <number> |
 //! command list [--all] | worktree list | worktree remove <branch or folder>]`.
 use std::path::PathBuf;
 
 use pr00fview_core::{application::workspace::Target, domain::commands::Kind};
 
-pub const USAGE: &str = "usage: pr00fview [--welcome] [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> [--task <number>] | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task list [--pending | --all | --batch <name>] | task done <number> | command set <label> <command> [--overrides] [--kind build|run|lint|check|test|debug] | command run <label> [--wait] | command stop <number> | command list [--all] | worktree list | worktree remove <branch or folder>]";
+pub const USAGE: &str = "usage: pr00fview [--welcome] [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> [--task <number>] | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task list [--pending | --all | --batch <name>] | task done <number> | command set <label> <command> [--overrides] [--allow-args] [--kind build|run|lint|check|test|debug] | command run <label> [--wait [--verbose]] [-- <args...>] | command once <shell-line> [--wait [--verbose]] | command stop <number> | command list [--all] | worktree list | worktree remove <branch or folder>]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -60,9 +60,9 @@ pub enum Mode {
 /// Which tasks `task list` prints.
 #[derive(Debug, PartialEq, Eq)]
 pub enum TaskView {
-    /// The batches with something left.
+    /// Unfinished tasks and counts of finished batches.
     Open,
-    /// Only the tasks not done.
+    /// Unfinished tasks without the finished batch summary.
     Pending,
     All,
     Batch(String),
@@ -74,6 +74,7 @@ pub enum CommandMode {
         label: String,
         command: String,
         overrides: bool,
+        allow_args: bool,
         /// The button that lists it; `None`: the one its label names, if any.
         kind: Option<Kind>,
     },
@@ -81,6 +82,13 @@ pub enum CommandMode {
         label: String,
         /// Until the command ends.
         wait: bool,
+        verbose: bool,
+        args: Vec<String>,
+    },
+    Once {
+        line: String,
+        wait: bool,
+        verbose: bool,
     },
     Stop(u64),
     List {
@@ -207,10 +215,12 @@ fn command_mode(args: &[String]) -> Option<CommandMode> {
     let said = |text: &String| !text.trim().is_empty();
     match args {
         [set, label, command, flags @ ..] if set == "set" && said(label) && said(command) => {
+            let mut allow_args = false;
             let (mut overrides, mut kind) = (false, None);
             let mut flags = flags.iter();
             while let Some(flag) = flags.next() {
                 match flag.as_str() {
+                    "--allow-args" if !allow_args => allow_args = true,
                     "--overrides" if !overrides => overrides = true,
                     "--kind" if kind.is_none() => kind = Some(category(flags.next()?)?),
                     _ => return None,
@@ -220,17 +230,37 @@ fn command_mode(args: &[String]) -> Option<CommandMode> {
                 label: label.clone(),
                 command: command.clone(),
                 overrides,
+                allow_args,
                 kind,
             })
         }
-        [run, label, flags @ ..] if run == "run" && said(label) => {
-            let wait = match flags {
-                [] => false,
-                [flag] if flag == "--wait" => true,
+        [run, label, flags @ ..] if matches!(run.as_str(), "run" | "once") && said(label) => {
+            let (wait, rest) = match flags {
+                [flag, rest @ ..] if flag == "--wait" => (true, rest),
+                _ => (false, flags),
+            };
+            let (verbose, rest) = match rest {
+                [flag, rest @ ..] if wait && flag == "--verbose" => (true, rest),
+                _ => (false, rest),
+            };
+            if run == "once" {
+                return rest.is_empty().then(|| CommandMode::Once {
+                    line: label.clone(),
+                    wait,
+                    verbose,
+                });
+            }
+            let args = match rest {
+                [] => Vec::new(),
+                [separator, args @ ..] if separator == "--" => args.to_vec(),
                 _ => return None,
             };
-            let label = label.clone();
-            Some(CommandMode::Run { label, wait })
+            Some(CommandMode::Run {
+                label: label.clone(),
+                wait,
+                verbose,
+                args,
+            })
         }
         [stop, id] if stop == "stop" => Some(CommandMode::Stop(id.parse().ok()?)),
         [list] if list == "list" => Some(CommandMode::List { all: false }),
@@ -481,6 +511,28 @@ mod tests {
     }
 
     #[test]
+    fn command_once_accepts_one_line_and_only_wait_flags() {
+        let once = |flags: &[&str]| {
+            let mut items = vec!["--agents", "command", "once", "echo a && echo b"];
+            items.extend_from_slice(flags);
+            parse(argv(&items))
+        };
+        for flags in [&[][..], &["--wait"], &["--wait", "--verbose"]] {
+            assert_eq!(
+                once(flags),
+                Some(Mode::Command(CommandMode::Once {
+                    line: "echo a && echo b".into(),
+                    wait: !flags.is_empty(),
+                    verbose: flags.len() == 2,
+                }))
+            );
+        }
+        for flags in [&["--verbose"][..], &["--", "args"], &["--wait", "--wait"]] {
+            assert!(once(flags).is_none());
+        }
+    }
+
+    #[test]
     fn commands_are_declared_run_stopped_and_listed() {
         let parsed = |items: &[&str]| parse(argv(items));
         let asked = |command| Some(Mode::Command(command));
@@ -489,11 +541,54 @@ mod tests {
                 label: "test".into(),
                 command: "make test".into(),
                 overrides,
+                allow_args: false,
                 kind: None,
             })
         };
         let set = ["--agents", "command", "set", "test", "make test"];
         assert_eq!(parsed(&set), declared(false));
+        assert_eq!(
+            parsed(&[&set[..], &["--allow-args"]].concat()),
+            asked(CommandMode::Set {
+                label: "test".into(),
+                command: "make test".into(),
+                overrides: false,
+                allow_args: true,
+                kind: None,
+            })
+        );
+        assert_eq!(
+            parsed(&[&set[..], &["--allow-args", "--allow-args"]].concat()),
+            None
+        );
+        assert_eq!(
+            parsed(&[
+                "--agents", "command", "run", "test", "--wait", "--", "--wait", "", "a b", "--"
+            ]),
+            asked(CommandMode::Run {
+                label: "test".into(),
+                wait: true,
+                verbose: false,
+                args: argv(&["--wait", "", "a b", "--"])
+            })
+        );
+        assert_eq!(
+            parsed(&["--agents", "command", "run", "test", "--wait", "--verbose"]),
+            asked(CommandMode::Run {
+                label: "test".into(),
+                wait: true,
+                verbose: true,
+                args: vec![],
+            })
+        );
+        assert_eq!(
+            parsed(&["--agents", "command", "run", "test", "--verbose"]),
+            None
+        );
+        assert_eq!(
+            parsed(&["--agents", "command", "run", "test", "extra"]),
+            None
+        );
         assert_eq!(
             parsed(&[&set[..], &["--overrides"]].concat()),
             declared(true)
@@ -506,6 +601,7 @@ mod tests {
                     label: "test".into(),
                     command: "make test".into(),
                     overrides: true,
+                    allow_args: false,
                     kind: Some(Kind::of(kind)),
                 })
             );
@@ -522,7 +618,9 @@ mod tests {
             parsed(&["--agents", "command", "run", "test"]),
             asked(CommandMode::Run {
                 label: "test".into(),
-                wait: false
+                wait: false,
+                verbose: false,
+                args: vec![],
             })
         );
         assert_eq!(

@@ -251,6 +251,7 @@ pub(super) fn encode_conversation(tab: u64, conversation: &Conversation) -> Valu
         "is": "conversation", "tab": tab,
         "phase": code(&PHASES, conversation.phase),
         "ran": conversation.ran, "failed": conversation.failed,
+        "dropped": conversation.dropped,
         "entries": conversation.entries.iter().map(entry).collect::<Vec<_>>(),
         "asks": asks,
         "session": conversation.session,
@@ -264,6 +265,7 @@ pub(super) fn encode_conversation(tab: u64, conversation: &Conversation) -> Valu
         "queued": conversation.queued,
         "reclaimed": conversation.reclaimed,
         "reclaims": conversation.reclaims,
+        "rewinds": conversation.rewinds,
         "since": conversation.since,
         "checkpoints": conversation.checkpoints,
     })
@@ -308,6 +310,7 @@ pub(super) fn decode_conversation(value: &Value) -> Option<Conversation> {
         phase: read_code(&PHASES, &value["phase"])?,
         ran: value["ran"].as_bool()?,
         failed: value["failed"].as_bool()?,
+        dropped: usize::try_from(value["dropped"].as_u64().unwrap_or(0)).ok()?,
         entries: value["entries"]
             .as_array()?
             .iter()
@@ -353,6 +356,7 @@ pub(super) fn decode_conversation(value: &Value) -> Option<Conversation> {
         prompted: None,
         reclaimed: read_list(&value["reclaimed"], |q| q.as_str().map(String::from)),
         reclaims: value["reclaims"].as_u64().unwrap_or(0),
+        rewinds: value["rewinds"].as_u64().unwrap_or(0),
         // Only the service adds to a turn.
         stopping: false,
         effort: value["effort"].as_str().map(String::from),
@@ -455,7 +459,9 @@ mod tests {
             effort: Some("low".into()),
             queued: vec!["next".into()],
             reclaimed: vec!["back".into()],
+            dropped: 7,
             reclaims: 2,
+            rewinds: 3,
             checkpoints: vec![(0, "before".into())],
             prompted: None,
             stopping: false,
@@ -529,6 +535,9 @@ mod tests {
                 }],
             }],
         };
+        let mut sent = encode_conversation(4, &conversation);
+        sent.as_object_mut().unwrap().remove("dropped");
+        assert_eq!(decode_conversation(&sent).unwrap().dropped, 0);
         let sent = encode_conversation(4, &conversation);
         assert_eq!(decode_conversation(&sent), Some(conversation));
     }

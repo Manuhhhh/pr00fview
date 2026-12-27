@@ -37,8 +37,9 @@ pub(in crate::ui) struct Talks {
     pub(in crate::ui) shown: Option<(u64, Arc<Conversation>)>,
     /// What is being written for each tab.
     pub(in crate::ui) prompts: HashMap<u64, Entity<Editor>>,
-    /// What the agent said in the conversation on screen, read as Markdown: by the place
-    /// of its entry, with the text that was read.
+    /// Tab owning the rendered history, even while the panel is hidden.
+    rendered: Option<u64>,
+    /// Markdown and its source text, keyed by position before history trimming.
     read: HashMap<usize, (String, Rc<Vec<Block>>)>,
     /// The blocks of those messages that are fading in, by entry and place in it.
     arrived: Arrived,
@@ -52,9 +53,13 @@ pub(in crate::ui) struct Talks {
     reading: bool,
     /// The groups of tools shown whole, by the id of their first one.
     open: HashSet<String>,
+    /// Expanded system lines, by prompt and line within it.
+    expanded: HashSet<(usize, usize)>,
     pub(in crate::ui) scroll: ScrollHandle,
     /// The prompts `/undo` shows to go back to.
     pub(super) wheel: Option<super::chat_undo::Wheel>,
+    /// By tab: the prompt being gone back to, until the agent says it did.
+    pub(super) going_back: HashMap<u64, super::chat_undo::Back>,
     /// The list open over the box, and the row the keys are on.
     menu: Option<Opened>,
     /// The row the keys are on, and the text it was chosen for.
@@ -100,9 +105,69 @@ fn fading(arrived: &Arrived, block: (usize, usize)) -> Option<Duration> {
     (since.elapsed() < *wait + markdown::FADE).then_some(*wait)
 }
 
+/// Scroll targets are group indices, but a message keeps its original position.
+fn entry_keys(chat: &Conversation) -> std::ops::Range<usize> {
+    chat.dropped..chat.dropped.saturating_add(chat.entries.len())
+}
+
+impl Talks {
+    fn retain_history(&mut self, tab: u64, chat: &Conversation) {
+        let same = self.rendered.replace(tab) == Some(tab);
+        let range = entry_keys(chat);
+        let kept = |key: &usize| same && range.contains(key);
+        self.read.retain(|key, _| kept(key));
+        self.arrived.retain(|(key, _), _| kept(key));
+        self.expanded.retain(|(key, _)| kept(key));
+    }
+}
+
 #[cfg(test)]
 mod fade_tests {
     use super::*;
+
+    #[test]
+    fn tool_calls_keep_render_keys_when_history_rolls_over() {
+        use pr00fview_core::domain::session::Happened;
+
+        let mut chat = Conversation::default();
+        let tool = |n: usize| Happened::Tool {
+            id: n.to_string(),
+            title: Some("read".into()),
+            state: None,
+        };
+        // Fill the history so the next call evicts one entry.
+        for n in 0..298 {
+            chat.apply(tool(n));
+        }
+        chat.entries
+            .push(Entry::Prompt("[Pr00fview] keep open".into()));
+        chat.apply(Happened::Said {
+            message: "reply".into(),
+            text: "already shown".into(),
+        });
+        let mut keys = entry_keys(&chat).rev();
+        let message = keys.next().unwrap();
+        let notice = keys.next().unwrap();
+        let mut talks = Talks::default();
+        talks.retain_history(1, &chat);
+        talks.expanded.insert((notice, 0));
+        let blocks = Rc::new(Vec::new());
+        talks
+            .read
+            .insert(message, ("already shown".into(), blocks.clone()));
+        let start = Instant::now();
+        arrive(&mut talks.arrived, message, 0..1, start);
+        chat.apply(tool(300));
+        assert_eq!(chat.dropped, 1);
+        talks.retain_history(1, &chat);
+        let mut keys = entry_keys(&chat).rev().skip(1);
+        let kept = keys.next().unwrap();
+        assert!(talks.expanded.contains(&(keys.next().unwrap(), 0)));
+        assert!(Rc::ptr_eq(&talks.read[&kept].1, &blocks));
+        assert_eq!(talks.arrived[&(kept, 0)].0, start);
+        talks.retain_history(2, &chat);
+        assert!(talks.expanded.is_empty() && talks.read.is_empty() && talks.arrived.is_empty());
+    }
 
     #[test]
     fn integrated_blocks_that_arrive_together_fade_one_after_another() {
@@ -622,11 +687,15 @@ impl ReviewView {
             input
         });
         self.take_back(tab, &conversation, cx);
+        self.went_back(tab, &conversation, cx);
         let talks = &mut self.terminals.talks;
         let (other, turned) = talks.shown.as_ref().map_or((false, false), |(on, c)| {
-            let other = *on != tab || conversation.entries.len() < c.entries.len();
+            let other = *on != tab
+                || conversation.dropped < c.dropped
+                || entry_keys(&conversation).end < entry_keys(c).end;
             (other, other || c.since != conversation.since)
         });
+        talks.retain_history(tab, &conversation);
         if other {
             talks.marked.clear();
             talks.preview = None;
@@ -671,17 +740,29 @@ impl ReviewView {
             );
             self.notice = Some(late.into());
         } else if let Some(input) = talks.prompts.get(&tab).cloned() {
-            let held = talks.attached.remove(&tab).unwrap_or_default();
-            let draft = input.read(cx).text().to_owned();
-            let (text, files) = prompt::merge(&now.reclaimed, &draft, &held);
-            let last = files.iter().filter_map(|a| a.number).max();
-            talks.marks.insert(tab, last.unwrap_or(0));
-            talks.attached.insert(tab, files);
-            input.update(cx, |input, cx| {
-                input.reset("", cx);
-                input.type_text(&text, cx);
-            });
+            self.write_back(tab, &now.reclaimed, &input, cx);
         }
+    }
+
+    /// Writes `taken` in the box of `tab`, before what it holds.
+    pub(super) fn write_back(
+        &mut self,
+        tab: u64,
+        taken: &[String],
+        input: &Entity<Editor>,
+        cx: &mut Context<Self>,
+    ) {
+        let talks = &mut self.terminals.talks;
+        let held = talks.attached.remove(&tab).unwrap_or_default();
+        let draft = input.read(cx).text().to_owned();
+        let (text, files) = prompt::merge(taken, &draft, &held);
+        let last = files.iter().filter_map(|a| a.number).max();
+        talks.marks.insert(tab, last.unwrap_or(0));
+        talks.attached.insert(tab, files);
+        input.update(cx, |input, cx| {
+            input.reset("", cx);
+            input.type_text(&text, cx);
+        });
     }
 
     /// Whether no subagent of the conversation on screen is at work.
@@ -843,16 +924,15 @@ impl ReviewView {
     /// Reads as Markdown, one batch at a time, the messages on screen that changed.
     fn read_messages(&mut self, cx: &mut Context<Self>) {
         let talks = &mut self.terminals.talks;
-        let Some((_, conversation)) = &talks.shown else {
+        let Some((tab, conversation)) = &talks.shown else {
             return;
         };
         if talks.reading {
             return;
         }
-        let stale: Vec<(usize, String)> = conversation
-            .entries
-            .iter()
-            .enumerate()
+        let tab = *tab;
+        let stale: Vec<(usize, String)> = entry_keys(conversation)
+            .zip(&conversation.entries)
             .filter_map(|(at, entry)| match entry {
                 Entry::Message { text, .. } => Some((at, text)),
                 _ => None,
@@ -887,6 +967,14 @@ impl ReviewView {
                     && !super::super::settings::reduced_motion();
                 let now = Instant::now();
                 for (at, text, blocks) in read {
+                    // Another snapshot may have arrived while Markdown was being read.
+                    if !talks
+                        .shown
+                        .as_ref()
+                        .is_some_and(|(on, chat)| *on == tab && entry_keys(chat).contains(&at))
+                    {
+                        continue;
+                    }
                     let before = talks.read.get(&at).filter(|r| text.starts_with(&r.0));
                     let before = before.map_or(0, |r| r.1.len());
                     if live {
@@ -1242,10 +1330,7 @@ impl ReviewView {
             Some(Menu::Effort) => c
                 .efforts()
                 .iter()
-                .map(|level| {
-                    let on = c.effort_in_use() == Some(level);
-                    choosable(marked(on, level), "", Act::Tune(None, Some(level.clone())))
-                })
+                .map(|level| choosable(level.clone(), "", Act::Tune(None, Some(level.clone()))))
                 .collect(),
             Some(Menu::Mode) => modes()
                 .into_iter()
@@ -1537,14 +1622,14 @@ impl ReviewView {
     /// The list over the box.
     fn chat_list(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let rows = self.chat_rows(cx);
-        let (tab, _, input) = self.chat_talk()?;
+        let (tab, c, input) = self.chat_talk()?;
         let draft = input.read(cx).text();
         if rows.is_empty() && self.chat_opened(tab, draft).is_none() {
             return None;
         }
         let chosen = self.chosen(draft).min(rows.len().saturating_sub(1));
         if self.chat_opened(tab, draft) == Some(Menu::Effort) && !rows.is_empty() {
-            return Some(self.effort_slider(rows, chosen, cx));
+            return Some(self.effort_slider(rows, chosen, c.effort_in_use(), cx));
         }
         let talks = &self.terminals.talks;
         let none = rows.is_empty().then(|| {
@@ -1647,10 +1732,12 @@ impl ReviewView {
         &self,
         rows: Vec<Choosable>,
         chosen: usize,
+        in_use: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let last = rows.len().saturating_sub(1);
         let levels = rows.into_iter().enumerate().map(|(at, choice)| {
+            let active = in_use == Some(choice.name.as_str());
             let dot = div()
                 .size(zpx(if at == chosen { 12. } else { 8. }))
                 .rounded_full()
@@ -1687,7 +1774,10 @@ impl ReviewView {
                             ink::border()
                         }))),
                 )
-                .child(note(choice.name, ink::muted()))
+                .child(note(
+                    choice.name,
+                    if active { ink::green() } else { ink::muted() },
+                ))
                 // The knob follows a drag and snaps to the level under it.
                 .on_mouse_move(cx.listener(move |v, e: &gpui::MouseMoveEvent, _, cx| {
                     if e.pressed_button == Some(MouseButton::Left) {
@@ -1800,7 +1890,7 @@ impl ReviewView {
                 let system: Vec<_> = system
                     .iter()
                     .enumerate()
-                    .map(|(n, line)| self.system_notice(at, place * 100 + n, line, cx))
+                    .map(|(n, line)| self.system_notice(at, (place, n), line, cx))
                     .collect();
                 let (body, files) = prompt::split(&written);
                 let body = (!body.is_empty()).then(|| {
@@ -1823,7 +1913,7 @@ impl ReviewView {
                 let cards = files
                     .iter()
                     .enumerate()
-                    .map(|(file, one)| file_card(("agent-sent-file", place * 100 + file), one, ""));
+                    .map(|(file, one)| file_card(("agent-sent-file", file), one, ""));
                 let sent = (body.is_some() || !files.is_empty()).then(|| {
                     div()
                         .flex()
@@ -1834,6 +1924,7 @@ impl ReviewView {
                         .child(row().gap(zpx(6.)).flex_wrap().justify_end().children(cards))
                 });
                 div()
+                    .id(("agent-prompt-entry", place))
                     .flex()
                     .flex_col()
                     .gap(zpx(6.))
@@ -1843,7 +1934,7 @@ impl ReviewView {
                     .into_any_element()
             }
             Entry::Message { text, .. } => div()
-                .id(("agent-message", at))
+                .id(("agent-message", place))
                 .min_w_0()
                 .child(
                     match self.terminals.talks.read.get(&place).filter(|read| {
@@ -1858,7 +1949,8 @@ impl ReviewView {
                         // Not shown raw first, only to fade in once read.
                         None if !super::super::settings::reduced_motion()
                             && self.terminals.talks.shown.as_ref().is_some_and(|(_, c)| {
-                                c.phase == Phase::Working && place + 1 == c.entries.len()
+                                c.phase == Phase::Working
+                                    && Some(place) == entry_keys(c).next_back()
                             }) =>
                         {
                             div()
@@ -1935,12 +2027,11 @@ impl ReviewView {
     fn system_notice(
         &self,
         at: usize,
-        number: usize,
+        key: (usize, usize),
         line: &str,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let key = format!("notice:{number}");
-        let open = self.terminals.talks.open.contains(&key);
+        let open = self.terminals.talks.expanded.contains(&key);
         let text = line.strip_prefix(SYSTEM).unwrap_or(line).trim().to_owned();
         let mark = if open { Icon::Down } else { Icon::Next };
         let header = row()
@@ -1952,7 +2043,7 @@ impl ReviewView {
                 el.child(div().flex_1().min_w_0().truncate().child(text.clone()))
             });
         div()
-            .id(("agent-system-notice", number))
+            .id(("agent-system-notice", key.1))
             .min_w_0()
             .px(zpx(10.))
             .py(zpx(4.))
@@ -1965,9 +2056,9 @@ impl ReviewView {
             .child(header)
             .when(open, |el| el.child(div().pt(zpx(4.)).child(text)))
             .on_click(cx.listener(move |v, _, _, cx| {
-                let open = &mut v.terminals.talks.open;
+                let open = &mut v.terminals.talks.expanded;
                 if !open.remove(&key) {
-                    open.insert(key.clone());
+                    open.insert(key);
                 }
                 v.terminals.talks.scroll.scroll_to_item(at);
                 cx.notify();
@@ -2343,12 +2434,12 @@ impl ReviewView {
         let entries = conversation.map_or(&[][..], |c| &c.entries);
         talks.marked.repaint();
         let empty = entries.is_empty();
-        let mut place = 0;
+        let mut place = conversation.map_or(0, |c| c.dropped);
         let said: Vec<Div> = groups(entries)
             .enumerate()
             .map(|(at, group)| {
                 let said = column(self.said(at, place, group, cx));
-                place += group.len();
+                place = place.saturating_add(group.len());
                 said
             })
             .collect();

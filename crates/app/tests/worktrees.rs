@@ -382,6 +382,29 @@ fn a_report_marks_the_task_of_its_branch() {
 }
 
 #[test]
+fn command_once_wait_returns_the_exit_code_and_verbose_output() {
+    let mut sandbox = Sandbox::new("once");
+    sandbox.inside();
+    let host = sandbox.host.as_ref().unwrap();
+    host.send(Ask::Commands(CommandAction::Yolo(true)));
+    until("Allow all in the test service", || {
+        host.poll().iter().any(|u| matches!(u, Update::Yolo(true)))
+    });
+    let cwd = sandbox.main();
+    let out = sandbox.run(
+        &cwd,
+        &["command", "once", "echo failed-line; exit 7", "--wait"],
+    );
+    assert_eq!(out.status.code(), Some(7));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("failed-line"));
+    let out = sandbox.run(
+        &cwd,
+        &["command", "once", "echo passed-line", "--wait", "--verbose"],
+    );
+    assert!(succeeded(&out).contains("passed-line"));
+}
+
+#[test]
 fn a_queued_or_running_command_keeps_a_worktree() {
     let mut sandbox = Sandbox::new("command");
     sandbox.inside();
@@ -533,7 +556,11 @@ fn tasks_are_listed_and_spawn_links_one_and_tells_what_is_open() {
         said.contains("Other terminals: 1 open, 1 working."),
         "{said}"
     );
-    assert!(said.contains("pr00fview --agents task list"), "{said}");
+    assert!(
+        !said.contains("[done]:") && !said.contains("command set"),
+        "{said}"
+    );
+    let said = agents(&["worktree", "list"]);
     assert!(
         said.contains(&format!(
             "{} [done]: unused, can be removed",
@@ -550,6 +577,8 @@ fn tasks_are_listed_and_spawn_links_one_and_tells_what_is_open() {
 
     let other = sandbox.worktree("other");
     let said = succeeded(&sandbox.remove("done"));
+    assert!(!said.contains("[other]:"), "{said}");
+    let said = agents(&["worktree", "list"]);
     assert!(
         said.contains(&format!(
             "{} [other]: unused, can be removed",

@@ -91,14 +91,22 @@ pub(super) enum Question {
 
 /// What a program asks about the declared commands.
 pub(super) enum Ask {
+    Once {
+        folder: PathBuf,
+        command: String,
+    },
+    OnceStatus(u64),
     Declare {
         folder: PathBuf,
         label: String,
         command: String,
         overrides: bool,
         kind: Kind,
+        allow_args: bool,
     },
     Run {
+        args: Vec<String>,
+        supports_args: bool,
         folder: PathBuf,
         label: String,
     },
@@ -106,18 +114,32 @@ pub(super) enum Ask {
     List,
 }
 
-fn decode_ask(value: &Value) -> Option<Ask> {
+fn decode_ask(value: &Value, supports_args: bool) -> Option<Ask> {
     let folder = || Some(value["folder"].as_str()?.into());
     let label = || Some(value["label"].as_str()?.into());
     Some(match value["what"].as_str()? {
-        "declare" => Ask::Declare {
+        what @ ("declare" | "declare_args") if supports_args || what == "declare" => Ask::Declare {
+            allow_args: what == "declare_args",
             folder: folder()?,
             label: label()?,
             command: value["command"].as_str()?.into(),
             overrides: value["overrides"].as_bool()?,
             kind: read_kind(&value["kind"], value["label"].as_str()?),
         },
-        "run" => Ask::Run {
+        "once" if value.get("args").is_none() => Ask::Once {
+            folder: folder()?,
+            command: value["command"].as_str()?.into(),
+        },
+        "once_status" => Ask::OnceStatus(value["id"].as_u64()?),
+        "run_args" if supports_args => Ask::Run {
+            supports_args,
+            args: wire::commands::read_args(value)?,
+            folder: folder()?,
+            label: label()?,
+        },
+        "run" if value.get("args").is_none() => Ask::Run {
+            supports_args,
+            args: Vec::new(),
             folder: folder()?,
             label: label()?,
         },
@@ -131,13 +153,13 @@ pub(super) fn terminal_value(list: &str, tab: u64) -> String {
     format!("{tab}:{list}")
 }
 
-pub(super) fn decode_question(value: &Value) -> Option<Question> {
+pub(super) fn decode_question(value: &Value, supports_args: bool) -> Option<Question> {
     let from = value["from"].as_u64();
     Some(match value["do"].as_str()? {
         "agents" => Question::List { from: from? },
         "command" => Question::Command {
             from: from?,
-            ask: decode_ask(value)?,
+            ask: decode_ask(value, supports_args)?,
         },
         "tell" => Question::Tell {
             from: from?,

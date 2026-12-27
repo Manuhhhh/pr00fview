@@ -7,7 +7,7 @@ use std::{
 
 use pr00fview_core::domain::{
     agent::Agent,
-    profile::{self, Profile, Role, SELECTED_PREFERENCE as SELECTED, Tuning},
+    profile::{self, Profile, SELECTED_PREFERENCE as SELECTED, Setup, Tuning},
 };
 use serde_json::Value;
 
@@ -100,7 +100,7 @@ fn parse(text: &str) -> Result<Vec<Profile>, String> {
     Ok(profiles)
 }
 
-fn role(value: &Value) -> Result<Role, String> {
+fn role(value: &Value) -> Result<Setup, String> {
     let command = value["agent"].as_str().ok_or("needs an \"agent\"")?;
     let agent = Agent::from_command(command).ok_or_else(|| format!("unknown agent {command}"))?;
     let text = |key: &str| match &value[key] {
@@ -108,7 +108,7 @@ fn role(value: &Value) -> Result<Role, String> {
         Value::String(text) => Ok(Some(text.clone()).filter(|t| !t.is_empty())),
         _ => Err(format!("\"{key}\" must be text")),
     };
-    Ok(Role {
+    Ok(Setup {
         agent,
         tuning: Tuning {
             model: text("model")?,
@@ -137,7 +137,7 @@ mod tests {
             profiles[0].orchestrator.tuning.effort.as_deref(),
             Some("high")
         );
-        assert_eq!(profiles[0].workers, Role::plain(Agent::Codex));
+        assert_eq!(profiles[0].workers, Setup::plain(Agent::Codex));
     }
 
     #[test]

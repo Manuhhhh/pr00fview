@@ -57,6 +57,7 @@ pub(super) enum Field {
     Commit,
     History,
     HistoryFile,
+    TaskHistory,
     Branch,
     PrBase,
     PrTitle,
@@ -76,6 +77,8 @@ pub(super) enum Field {
     SliderValue,
     /// The search over the extension cards.
     ExtensionSettings,
+    /// The search over the keybinds.
+    KeySearch,
     /// The link of a repository to install extensions from.
     ExtensionLink,
     /// The name of the branch of a new worktree.
@@ -108,7 +111,7 @@ fn is_space(typed: &Keystroke) -> bool {
 }
 
 impl Field {
-    const ALL: [Self; 24] = [
+    const ALL: [Self; 26] = [
         Self::Files,
         Self::Code,
         Self::Theorems,
@@ -117,6 +120,7 @@ impl Field {
         Self::Commit,
         Self::History,
         Self::HistoryFile,
+        Self::TaskHistory,
         Self::Branch,
         Self::PrBase,
         Self::PrTitle,
@@ -129,6 +133,7 @@ impl Field {
         Self::ImageName,
         Self::SliderValue,
         Self::ExtensionSettings,
+        Self::KeySearch,
         Self::ExtensionLink,
         Self::Worktree,
         Self::WorktreeStart,
@@ -209,7 +214,7 @@ pub(super) struct Navigator {
     /// The brief message at the bottom, and how many have been shown.
     pub(in crate::ui) banner: Option<String>,
     pub(in crate::ui) banners: u64,
-    inputs: [Entity<Editor>; 24],
+    inputs: [Entity<Editor>; Field::ALL.len()],
     pub(super) files: Arc<Vec<PathBuf>>,
     pub(super) catalog: catalog::Catalog,
     pub(super) has_lean: bool,
@@ -300,7 +305,8 @@ impl Navigator {
                     | Field::SoundName
                     | Field::ImageName
                     | Field::SliderValue
-                    | Field::ExtensionSettings => cx.notify(),
+                    | Field::ExtensionSettings
+                    | Field::KeySearch => cx.notify(),
                     Field::ExtensionLink => view.link_changed(cx),
                     Field::Worktree => view.plan_worktree(cx),
                     Field::PrBase => view.pull_base_changed(cx),
@@ -1021,6 +1027,7 @@ impl ReviewView {
             .as_ref()
             .is_some_and(|d| d.editor.focus_handle(cx).is_focused(window));
         let covered = self.discard.is_some()
+            || self.task_popup_open()
             || self.terminals.closing.is_some()
             || self.terminals.to_worker.is_some()
             || self.worktrees.open.is_some()
@@ -1061,6 +1068,13 @@ impl ReviewView {
             self.welcome_key(&typed.key, window, cx);
             window.prevent_default();
             cx.stop_propagation();
+            return;
+        }
+        if self.task_popup_open() {
+            if self.task_popup_key(&typed.key, cx) {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
             return;
         }
         // Opening from the keyboard: Shift+Enter asks for a new window.
@@ -1319,6 +1333,7 @@ impl ReviewView {
                     | Field::Changes
                     | Field::History
                     | Field::HistoryFile
+                    | Field::TaskHistory
                     | Field::PrTitle
                     | Field::PrBody
                     | Field::Color
@@ -1329,6 +1344,7 @@ impl ReviewView {
                     | Field::ImageName
                     | Field::SliderValue
                     | Field::ExtensionSettings
+                    | Field::KeySearch
                     | Field::Worktree
                     | Field::WorktreeStart
                     | Field::Terminals => {}

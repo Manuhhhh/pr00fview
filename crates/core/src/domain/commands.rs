@@ -83,6 +83,41 @@ fn plain(text: &str, most: usize) -> bool {
     !text.trim().is_empty() && text.chars().count() <= most && !text.contains(unseen)
 }
 
+/// A program and fixed words that can be split without interpreting shell syntax.
+pub fn accepts_args(command: &str) -> bool {
+    plain(command, MAX_COMMAND)
+        && command
+            .chars()
+            .all(|c| c.is_alphanumeric() || " _-./:+,@=".contains(c))
+        && command
+            .split_whitespace()
+            .next()
+            .is_some_and(|program| !program.contains('=') && !program.starts_with('-'))
+}
+
+/// Only a plain Flint invocation. Keep distinct launcher paths distinct.
+fn flint(command: &str) -> Option<(&str, &str, bool)> {
+    if !accepts_args(command) {
+        return None;
+    }
+    let mut words = command.split_whitespace();
+    let program = words.next()?;
+    let action = words.next()?;
+    (program.rsplit('/').next() == Some("flint")
+        && matches!(action, "test" | "build" | "check" | "clippy" | "lint"))
+    .then(|| (program, action, words.next().is_some()))
+}
+
+/// Literal arguments, including empty strings, that fit on a visible line.
+pub fn valid_args(args: &[String]) -> bool {
+    args.len() <= 128
+        && args
+            .iter()
+            .flat_map(|arg| arg.chars())
+            .enumerate()
+            .all(|(i, c)| i < 1024 && !unseen(c))
+}
+
 /// Whether all of a declaration can be shown as it would run.
 fn showable(folder: &Path, label: &str, command: &str) -> bool {
     folder.is_absolute()
@@ -107,8 +142,11 @@ pub struct Declaration {
     /// The folder it runs in, absolute.
     pub folder: PathBuf,
     pub label: String,
-    /// The line a shell runs.
+    /// The shell line, or a program with fixed words when arguments are allowed.
     pub command: String,
+    pub allow_args: bool,
+    /// Last completed arguments in storage, current arguments in a busy entry.
+    pub args: Vec<String>,
     /// Its footer button runs it in place of what an extension offers.
     pub overrides: bool,
     /// The button that lists it, whatever its label.
@@ -118,6 +156,15 @@ pub struct Declaration {
     /// The longest run that passed.
     pub longest: Option<Duration>,
     pub last: Option<Outcome>,
+}
+
+// Reserve a separate number space so a saved command never shares a log or stop ID.
+const ONCE: u64 = 1 << 63;
+
+impl Declaration {
+    pub fn is_once(&self) -> bool {
+        self.id >= ONCE
+    }
 }
 
 /// Grants kept at once; the oldest go first.
@@ -138,6 +185,7 @@ pub struct Grant {
     pub place: Place,
     pub label: String,
     pub command: String,
+    pub allow_args: bool,
     pub overrides: bool,
     pub kind: Kind,
 }
@@ -155,6 +203,7 @@ pub struct Run {
     pub id: u64,
     /// `None`: the user asked.
     pub by: Option<Asker>,
+    pub args: Vec<String>,
     pub running: bool,
     /// It passed its limit, and whoever judges it was told.
     pub overdue: bool,
@@ -168,6 +217,8 @@ pub struct Run {
 pub enum Rejected {
     /// The folder, label or command cannot be shown as it would run.
     Invalid,
+    /// Run this reusable Flint declaration with literal arguments instead.
+    Reuse(u64),
     Full,
     Unknown,
     Unapproved,
@@ -230,6 +281,10 @@ impl Limit {
 #[derive(Debug, Default)]
 pub struct Queue {
     declarations: Vec<Declaration>,
+    one_offs: Vec<Declaration>,
+    next_once: u64,
+    // A fast exit can precede the waiter's first poll. Keep only recent results.
+    completed: std::collections::VecDeque<Declaration>,
     /// In the order they were asked for.
     runs: Vec<Run>,
     /// One per place and label, the oldest first.
@@ -246,7 +301,11 @@ impl Queue {
     pub fn stored(declarations: Vec<Declaration>) -> Self {
         let mut queue = Self::default();
         for mut declared in declarations {
-            if queue.declarations.len() == MAX_DECLARATIONS
+            if declared.is_once()
+                || queue.declarations.len() == MAX_DECLARATIONS
+                || (declared.allow_args && !accepts_args(&declared.command))
+                || (!declared.allow_args && !declared.args.is_empty())
+                || !valid_args(&declared.args)
                 || !showable(&declared.folder, &declared.label, &declared.command)
             {
                 continue;
@@ -280,6 +339,7 @@ impl Queue {
             place: place.clone(),
             label: declared.label.clone(),
             command: declared.command.clone(),
+            allow_args: declared.allow_args,
             overrides: declared.overrides,
             kind: declared.kind,
         };
@@ -306,7 +366,14 @@ impl Queue {
         };
         if self.position(folder, &label).is_none()
             && self
-                .declare_as(folder, &label, &grant.command, grant.overrides, grant.kind)
+                .declare_mode(
+                    folder,
+                    &label,
+                    &grant.command,
+                    grant.overrides,
+                    grant.kind,
+                    grant.allow_args,
+                )
                 .is_err()
         {
             return false;
@@ -318,9 +385,22 @@ impl Queue {
         let covered = !declared.approved
             && declared.command == grant.command
             && declared.overrides == grant.overrides
-            && declared.kind == grant.kind;
+            && declared.kind == grant.kind
+            && declared.allow_args == grant.allow_args;
         declared.approved |= covered;
         covered
+    }
+
+    /// Revoke only the approval that was removed, including its argument policy.
+    pub fn revoke_declaration(&mut self, place: Option<&Place>, d: &Declaration) {
+        self.grants.retain(|g| {
+            place.is_some_and(|place| g.place != *place)
+                || g.label != d.label
+                || g.command != d.command
+                || g.overrides != d.overrides
+                || g.kind != d.kind
+                || g.allow_args != d.allow_args
+        });
     }
 
     /// Takes back the yes to this line at `place`.
@@ -357,7 +437,11 @@ impl Queue {
         let (runs, grants) = (&self.runs, &self.grants);
         self.declarations.retain(|d| {
             let kept = grants.iter().any(|g| {
-                g.label == d.label && g.command == d.command && g.overrides == d.overrides
+                g.label == d.label
+                    && g.command == d.command
+                    && g.overrides == d.overrides
+                    && g.allow_args == d.allow_args
+                    && g.kind == d.kind
             });
             !(d.approved && kept && gone(&d.folder)) || runs.iter().any(|r| r.id == d.id)
         });
@@ -369,11 +453,18 @@ impl Queue {
 
     /// Turning it off drops the queued runs it alone allowed; running ones go on.
     pub fn set_yolo(&mut self, on: bool) {
+        if self.yolo && !on {
+            self.one_offs
+                .retain(|d| d.approved || self.runs.iter().any(|r| r.id == d.id && r.running));
+        }
         self.yolo = on;
         if !on {
             let declarations = &self.declarations;
-            self.runs
-                .retain(|r| r.running || declarations.iter().any(|d| d.id == r.id && d.approved));
+            self.runs.retain(|r| {
+                r.running
+                    || r.id >= ONCE && self.one_offs.iter().any(|d| d.id == r.id)
+                    || declarations.iter().any(|d| d.id == r.id && d.approved)
+            });
         }
     }
 
@@ -382,7 +473,10 @@ impl Queue {
     }
 
     pub fn declaration(&self, id: u64) -> Option<&Declaration> {
-        self.declarations.iter().find(|d| d.id == id)
+        self.declarations
+            .iter()
+            .chain(&self.one_offs)
+            .find(|d| d.id == id)
     }
 
     pub fn run(&self, id: u64) -> Option<&Run> {
@@ -402,6 +496,11 @@ impl Queue {
 
     pub fn running(&self) -> impl Iterator<Item = &Run> {
         self.runs.iter().filter(|r| r.running)
+    }
+
+    pub fn named(&self, folder: &Path, label: &str) -> Option<&Declaration> {
+        self.position(folder, label)
+            .map(|at| &self.declarations[at])
     }
 
     fn position(&self, folder: &Path, label: &str) -> Option<usize> {
@@ -445,15 +544,39 @@ impl Queue {
         overrides: bool,
         kind: Kind,
     ) -> Result<u64, Rejected> {
-        if !showable(folder, label, command) {
+        self.declare_mode(folder, label, command, overrides, kind, false)
+    }
+
+    pub fn declare_mode(
+        &mut self,
+        folder: &Path,
+        label: &str,
+        command: &str,
+        overrides: bool,
+        kind: Kind,
+        allow_args: bool,
+    ) -> Result<u64, Rejected> {
+        if !showable(folder, label, command) || (allow_args && !accepts_args(command)) {
             return Err(Rejected::Invalid);
+        }
+        if let Some((program, action, extra)) = flint(command) {
+            let label = normal(label);
+            if let Some(base) = self.declarations.iter().find(|d| {
+                d.folder == folder
+                    && d.allow_args
+                    && (extra || d.label != label)
+                    && flint(&d.command) == Some((program, action, false))
+            }) {
+                return Err(Rejected::Reuse(base.id));
+            }
         }
         if let Some(at) = self.position(folder, label) {
             let declared = &mut self.declarations[at];
             let id = declared.id;
             let same = declared.command == command
                 && declared.overrides == overrides
-                && declared.kind == kind;
+                && declared.kind == kind
+                && declared.allow_args == allow_args;
             if !same {
                 self.runs.retain(|r| r.id != id || r.running);
                 for run in self.runs.iter_mut().filter(|r| r.id == id) {
@@ -461,6 +584,8 @@ impl Queue {
                         .get_or_insert_with(|| Box::new(declared.clone()));
                 }
                 declared.command = command.into();
+                declared.allow_args = allow_args;
+                declared.args.clear();
                 declared.overrides = overrides;
                 declared.kind = kind;
                 declared.approved = false;
@@ -473,11 +598,16 @@ impl Queue {
             return Err(Rejected::Full);
         }
         let id = self.declarations.iter().map(|d| d.id).max().unwrap_or(0) + 1;
+        if id >= ONCE {
+            return Err(Rejected::Full);
+        }
         self.declarations.push(Declaration {
             id,
             folder: folder.into(),
             label: normal(label),
             command: command.into(),
+            allow_args,
+            args: Vec::new(),
             overrides,
             kind,
             approved: false,
@@ -496,14 +626,93 @@ impl Queue {
         overrides: bool,
         kind: Kind,
     ) -> bool {
+        self.approve_mode(folder, label, command, overrides, kind, false)
+    }
+
+    pub fn approve_mode(
+        &mut self,
+        folder: &Path,
+        label: &str,
+        command: &str,
+        overrides: bool,
+        kind: Kind,
+        allow_args: bool,
+    ) -> bool {
         let Some(at) = self.position(folder, label) else {
             return false;
         };
         let declared = &mut self.declarations[at];
-        let same =
-            declared.command == command && declared.overrides == overrides && declared.kind == kind;
+        let same = declared.command == command
+            && declared.overrides == overrides
+            && declared.kind == kind
+            && declared.allow_args == allow_args;
         declared.approved |= same;
         same
+    }
+
+    /// Seed IDs at service startup so a restart does not immediately reuse logs.
+    pub fn with_once_seed(mut self, seed: u64) -> Self {
+        self.next_once = self.next_once.max(seed & (ONCE - 1));
+        self
+    }
+
+    pub fn one_offs(&self) -> &[Declaration] {
+        &self.one_offs
+    }
+
+    pub fn completed_once(&self, id: u64) -> Option<&Declaration> {
+        self.completed.iter().find(|d| d.id == id)
+    }
+
+    /// Enter the ordinary queue, without acquiring a name or a repository grant.
+    pub fn request_once(
+        &mut self,
+        folder: &Path,
+        command: &str,
+        by: Asker,
+    ) -> Result<u64, Rejected> {
+        if !showable(folder, "once", command) {
+            return Err(Rejected::Invalid);
+        }
+        if self.one_offs.len() >= MAX_DECLARATIONS {
+            return Err(Rejected::Full);
+        }
+        let id = ONCE.checked_add(self.next_once).ok_or(Rejected::Full)?;
+        self.next_once += 1;
+        self.one_offs.push(Declaration {
+            id,
+            folder: folder.into(),
+            label: format!("once {id}"),
+            command: command.into(),
+            allow_args: false,
+            args: Vec::new(),
+            overrides: false,
+            kind: Kind::Custom,
+            approved: false,
+            longest: None,
+            last: None,
+        });
+        self.runs.push(Run {
+            id,
+            by: Some(by),
+            args: Vec::new(),
+            running: false,
+            overdue: false,
+            replaced: None,
+        });
+        Ok(id)
+    }
+
+    pub fn approve_once(&mut self, id: u64, folder: &Path, command: &str) -> bool {
+        let Some(d) = self
+            .one_offs
+            .iter_mut()
+            .find(|d| d.id == id && d.folder == folder && d.command == command)
+        else {
+            return false;
+        };
+        d.approved = true;
+        true
     }
 
     /// Queues the approved command of `label` in `folder`.
@@ -513,10 +722,24 @@ impl Queue {
         label: &str,
         by: Option<Asker>,
     ) -> Result<u64, Rejected> {
-        let declared = self
-            .position(folder, label)
-            .map(|at| &self.declarations[at])
-            .ok_or(Rejected::Unknown)?;
+        self.request_args(folder, label, by, None, Vec::new())
+    }
+
+    pub fn request_args(
+        &mut self,
+        folder: &Path,
+        label: &str,
+        by: Option<Asker>,
+        expected_base: Option<&str>,
+        args: Vec<String>,
+    ) -> Result<u64, Rejected> {
+        let declared = self.named(folder, label).ok_or(Rejected::Unknown)?;
+        if !valid_args(&args)
+            || (!declared.allow_args && (!args.is_empty() || expected_base.is_some()))
+            || expected_base.is_some_and(|base| base != declared.command)
+        {
+            return Err(Rejected::Invalid);
+        }
         if !declared.approved && !self.yolo {
             return Err(Rejected::Unapproved);
         }
@@ -527,6 +750,7 @@ impl Queue {
         self.runs.push(Run {
             id,
             by,
+            args,
             running: false,
             overdue: false,
             replaced: None,
@@ -545,7 +769,7 @@ impl Queue {
         let mut started = Vec::new();
         for at in 0..self.runs.len() {
             let run = &self.runs[at];
-            if run.running {
+            if run.running || (!self.yolo && self.declaration(run.id).is_none_or(|d| !d.approved)) {
                 continue;
             }
             if self.kind(run.id) != Kind::Run {
@@ -562,15 +786,27 @@ impl Queue {
 
     /// The end of a run. Its times stay only if the command did not change meanwhile.
     pub fn finish(&mut self, id: u64, outcome: Outcome) {
-        let stale = self.replaced(id).is_some();
-        self.runs.retain(|r| r.id != id);
+        let Some(at) = self.runs.iter().position(|r| r.id == id) else {
+            return;
+        };
+        let run = self.runs.remove(at);
+        if let Some(at) = self.one_offs.iter().position(|d| d.id == id) {
+            let mut done = self.one_offs.remove(at);
+            done.last = Some(outcome);
+            if self.completed.len() == MAX_DECLARATIONS {
+                self.completed.pop_front();
+            }
+            self.completed.push_back(done);
+            return;
+        }
         let Some(declared) = self.declarations.iter_mut().find(|d| d.id == id) else {
             return;
         };
         // What just ended is not what is declared now.
-        if stale {
+        if run.replaced.is_some() {
             return;
         }
+        declared.args = run.args;
         declared.last = Some(outcome);
         if let Outcome::Passed(took) = outcome {
             declared.longest = declared.longest.max(Some(took));
@@ -581,6 +817,7 @@ impl Queue {
     pub fn cancel(&mut self, id: u64) -> bool {
         let running = self.run(id).is_some_and(|r| r.running);
         if !running {
+            self.one_offs.retain(|d| d.id != id);
             self.runs.retain(|r| r.id != id);
         }
         running

@@ -6,7 +6,7 @@ use crate::{
     acp, attachments, claude_sessions, platform,
     terminal::{agents, agents::TERMINAL_VARIABLE, endpoint, wire},
 };
-use pr00fview_core::domain::profile::{Role, Tuning};
+use pr00fview_core::domain::profile::{Setup, Tuning};
 use pr00fview_core::{
     domain::{
         agent::{Activity, Agent, AiFeature, Presence, chime},
@@ -45,6 +45,7 @@ struct Start<'a> {
     agent: Agent,
     first: Option<String>,
     chosen: &'a [String],
+    resume: Option<&'a str>,
     /// A new or restored worker starts without global edit permissions.
     worker: bool,
 }
@@ -56,7 +57,7 @@ pub(super) type Notice = Rc<Cell<bool>>;
 /// How long after its turn a steer may still be answered. Past it, it is taken to be refused.
 const ACK_WAIT: Duration = Duration::from_secs(5);
 /// How long an agent has to go back, which for Claude Code is to start again.
-const REWIND_WAIT: Duration = Duration::from_secs(30);
+pub(super) const REWIND_WAIT: Duration = Duration::from_secs(30);
 
 /// A rewind asked for. The conversation stays as it is until the agent says it did it.
 #[derive(Clone, Copy)]
@@ -399,7 +400,7 @@ impl Service {
                 id,
                 (list.into(), tab),
                 &cwd,
-                Role::plain(Agent::OpenCode),
+                Setup::plain(Agent::OpenCode),
                 None,
                 None,
             ),
@@ -411,7 +412,7 @@ impl Service {
                 tuning,
                 resume,
             } => {
-                let role = Role { agent, tuning };
+                let role = Setup { agent, tuning };
                 self.new_chat(id, (list.into(), tab), &cwd, role, first, resume)
             }
             AgentCommand::Prompt { tab, text } => {
@@ -590,6 +591,7 @@ impl Service {
         let (planning, limited) = (held.planning, held.limited);
         let queued = held.conversation.queued.clone();
         let reclaims = held.conversation.reclaims;
+        let rewinds = held.conversation.rewinds;
         let reclaimed = held.conversation.reclaimed.clone();
         let (session, owed) = (held.conversation.session.clone(), held.owed);
         // Looked for before anything ends: a conversation is not lost to an agent that
@@ -645,6 +647,7 @@ impl Service {
         let mut point = None;
         if let Some(resume) = &resume {
             if same {
+                conversation.dropped = held.conversation.dropped;
                 conversation.entries = held.conversation.entries.clone();
                 conversation.usage = held.conversation.usage;
                 conversation.checkpoints = held.conversation.checkpoints.clone();
@@ -658,6 +661,7 @@ impl Service {
         conversation.options = options;
         conversation.queued = queued;
         conversation.reclaims = reclaims;
+        conversation.rewinds = rewinds;
         conversation.reclaimed = reclaimed;
         self.close_agent(&name);
         let start = Start {
@@ -665,6 +669,7 @@ impl Service {
             agent,
             first,
             chosen: &chosen,
+            resume: None,
             worker: limited,
         };
         self.start_agent(id, name.clone(), start);
@@ -708,8 +713,7 @@ impl Service {
     /// What a window keeps to bring the chat of `name` back after this service is gone.
     fn resumable(&self, name: &Name) -> Option<Update> {
         let held = self.agents.get(name)?;
-        (held.agent == Agent::ClaudeCode)
-            .then(|| Update::Resumable(name.1, held.conversation.session.clone()))
+        Some(Update::Resumable(name.1, held.conversation.session.clone()))
     }
 
     fn tell_resumable(&mut self, name: &Name) {
@@ -725,11 +729,11 @@ impl Service {
         id: u64,
         name: Name,
         cwd: &Path,
-        role: Role,
+        role: Setup,
         first: Option<String>,
         resume: Option<Resume>,
     ) {
-        let Role { agent, tuning } = role;
+        let Setup { agent, tuning } = role;
         // A tab whose agent still runs keeps what it has.
         if self.agents.get(&name).is_some_and(Integrated::live) {
             let start = Start {
@@ -737,12 +741,12 @@ impl Service {
                 agent,
                 first,
                 chosen: &[],
+                resume: None,
                 worker: false,
             };
             self.start_agent(id, name, start);
             return;
         }
-        let resume = resume.filter(|_| agent == Agent::ClaudeCode);
         let session = resume.as_ref().map(|resume| resume.session.as_str());
         // Claude takes preferences at launch. A resumed conversation keeps its own.
         // Other agents receive Tune when they advertise the available models.
@@ -768,7 +772,8 @@ impl Service {
         } else {
             Vec::new()
         };
-        let rewound = session.and_then(remembered::rewound);
+        let claude = session.filter(|_| agent == Agent::ClaudeCode);
+        let rewound = claude.and_then(remembered::rewound);
         go_back(&mut chosen, rewound.as_deref());
         let spawned = task.is_some();
         let worker = spawned || resume.as_ref().is_some_and(|resume| resume.worker);
@@ -781,12 +786,13 @@ impl Service {
             return;
         }
         let worker = worker || remembered::was_worker(&name);
-        let first = task.or(first);
+        let first = task.or(first).filter(|_| session.is_none());
         let start = Start {
             cwd,
             agent,
             first,
             chosen: &chosen,
+            resume: session,
             worker,
         };
         self.start_agent(id, name.clone(), start);
@@ -802,15 +808,15 @@ impl Service {
         let planning = !worker && remembered::planning() && allowed(AiFeature::Spawn);
         let mut recalled = Conversation::default();
         let mut point = None;
-        if let Some(session) = session {
+        if let Some(session) = claude {
             point = self.recall(&mut recalled, cwd, session);
             if recalled.entries.is_empty() {
                 recalled.entries.push(Entry::Notice(
                     "The saved transcript of this conversation was not found.".into(),
                 ));
             }
-            recalled.session = Some(session.into());
         }
+        recalled.session = session.map(str::to_owned);
         let Some(held) = self.agents.get_mut(&name) else {
             return;
         };
@@ -841,6 +847,7 @@ impl Service {
             agent,
             first,
             chosen,
+            resume,
             worker,
         } = start;
         // A tab holds one process.
@@ -859,7 +866,7 @@ impl Service {
         }
         let limited =
             worker || self.is_worker(&name) || self.awaited_chat(&name.0, cwd, agent).is_some();
-        match self.spawn_agent(&name, agent, cwd, chosen) {
+        match self.spawn_agent(&name, agent, cwd, chosen, resume) {
             Ok((serial, session)) => {
                 self.agents.insert(
                     name.clone(),
@@ -905,6 +912,7 @@ impl Service {
         agent: Agent,
         cwd: &Path,
         chosen: &[String],
+        resume: Option<&str>,
     ) -> std::io::Result<(u64, Box<dyn AgentSession>)> {
         self.serial += 1;
         let serial = self.serial;
@@ -926,7 +934,7 @@ impl Service {
         }
         let started = executable(&env, program).and_then(|path| {
             acp::start_agent(
-                agent,
+                (agent, resume),
                 &chosen,
                 path.into(),
                 env,
@@ -963,7 +971,7 @@ impl Service {
         }
         held.rewinding = Some(Rewinding {
             at,
-            by: Instant::now() + REWIND_WAIT,
+            by: Instant::now() + self.rewind_wait,
         });
         if held.agent != Agent::ClaudeCode {
             if let Some(session) = &held.session {
@@ -998,7 +1006,7 @@ impl Service {
         let (agent, cwd) = (held.agent, held.cwd.clone());
         let mut chosen = acp::native::claude::chosen(&held.conversation.options, resume.as_deref());
         go_back(&mut chosen, point);
-        let (serial, session) = self.spawn_agent(name, agent, &cwd, &chosen)?;
+        let (serial, session) = self.spawn_agent(name, agent, &cwd, &chosen, None)?;
         if let Some(held) = self.agents.get_mut(name) {
             held.serial = serial;
             held.session = Some(session);
@@ -1067,6 +1075,14 @@ impl Service {
             }
             self.redraw(name);
             return;
+        }
+        // It continues the whole conversation and does not say where that ends.
+        if let Some(held) = self.agents.get(name)
+            && let Some(id) = &held.conversation.session
+            && let Some(point) = self.transcript(&held.cwd, id).1
+            && let Some(session) = &held.session
+        {
+            session.seed(&point);
         }
         self.not_rewound(name, why);
     }
@@ -1202,6 +1218,10 @@ impl Service {
         let Some(held) = self.agents.get_mut(&name) else {
             return;
         };
+        // ACP may echo a prompt we already showed when we sent it.
+        if matches!(happened, Happened::Recalled(_)) && held.conversation.phase != Phase::Starting {
+            return;
+        }
         let rewinding = held.rewinding.is_some();
         match &happened {
             Happened::Rewound(Ok(())) => return self.rewound(&name),

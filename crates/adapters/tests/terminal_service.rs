@@ -1632,7 +1632,7 @@ impl Orchestrator {
     /// One whose worker runs `steps`, as those of [`worker`].
     fn with_worker(sandbox: &mut Sandbox, setup: &str, steps: &str) -> Self {
         // Its prompt is not known: what was typed is all there is to go by.
-        Self::running(sandbox, setup, steps, Agent::OpenCode, "opencode")
+        Self::running(sandbox, setup, steps, Agent::Antigravity, "agy")
     }
 
     /// One whose agent draws whatever the test tells it to.
@@ -1648,7 +1648,7 @@ impl Orchestrator {
         command: &str,
     ) -> Self {
         let (host, mut seen, inside) = boss(sandbox, &worker_script(steps));
-        // A worker of Codex is another Codex; any other one runs Claude Code.
+        // A worker is of its creator's agent; Antigravity takes no first prompt, so it gets Claude Code.
         let bin = sandbox.root.path().join("bin");
         fs::copy(bin.join("claude"), bin.join("codex")).unwrap();
         let work = sandbox.work();
@@ -1723,8 +1723,8 @@ impl Orchestrator {
     /// The line that tells of a report, submitted.
     fn told(&self) -> String {
         format!(
-            "\x1b[200~[Pr00fview] The worker in {} reported. \
-             Run pr00fview --agents wait to read it. Keep spawning pending work meanwhile. \
+            "\x1b[200~[Pr00fview] Worker in {} reported. \
+             Run pr00fview --agents wait. \
              Other terminals: 1 open, 0 working.\x1b[201~\r",
             self.folder.display()
         )
@@ -1755,6 +1755,9 @@ fn parallel_planning_turned_on_at_work_reaches_the_draft_once_idle() {
     it.says("done", Activity::Done);
     until("the plan", || it.got().ends_with("\x1b[201~"));
     let draft = it.got();
+    assert!(draft.contains("expand P to pr00fview --agents before running"));
+    let draft = draft.replace("P ", "pr00fview --agents ");
+    assert!(draft.contains("check pr00fview --agents task list and launch newly unblocked work"));
     assert!(draft.contains("task add") && draft.contains("--batch") && draft.contains("--task"));
     assert!(draft.contains("pr00fview --agents command list"));
     assert!(draft.contains("pr00fview --agents command run <label>"));
@@ -1763,6 +1766,10 @@ fn parallel_planning_turned_on_at_work_reaches_the_draft_once_idle() {
     assert!(draft.contains("never git worktree add"));
     assert!(draft.contains("run pr00fview --agents and pr00fview --agents worktree list"));
     assert!(draft.contains("A folder where an agent you did not spawn works is taken"));
+    assert!(draft.contains(
+        "In your own folder, delegate edits to new worktrees and ask the user before \
+         switching or merging"
+    ));
     assert!(draft.contains("read its diff"));
     assert!(draft.contains("pr00fview --agents close <branch>"));
     assert!(draft.contains("git branch -d <branch>, never -D"));
@@ -1818,7 +1825,7 @@ fn what_is_pasted_waits_while_the_user_is_writing() {
 }
 
 #[test]
-fn parallel_planning_survives_reconnecting_and_reminds_on_a_report() {
+fn parallel_planning_survives_reconnecting_without_repeating_the_plan_on_reports() {
     let mut sandbox = Sandbox::new();
     let mut it = Orchestrator::new(&mut sandbox);
     it.says("done", Activity::Done);
@@ -1839,10 +1846,7 @@ fn parallel_planning_survives_reconnecting_and_reminds_on_a_report() {
     it.says("working", Activity::Working);
     agents::report(&it.worker, "done").unwrap();
     it.says("done", Activity::Done);
-    let line = it.told().replace(
-        "\x1b[201~",
-        " Check pr00fview --agents task list for newly unblocked independent tasks.\x1b[201~",
-    );
+    let line = it.told();
     it.holds(&format!("{draft}\r{line}"));
 }
 
@@ -2004,8 +2008,8 @@ fn keys_that_write_nothing_do_not_hold_a_report_back() {
 /// The line that tells of a worker that ended without a report, submitted.
 fn silent(folder: &Path, open: usize) -> String {
     format!(
-        "\x1b[200~[Pr00fview] The worker in {} finished without a report. \
-         Run pr00fview --agents wait to check it. Keep spawning pending work meanwhile. \
+        "\x1b[200~[Pr00fview] Worker in {} finished without a report. \
+         Run pr00fview --agents wait. \
          Other terminals: {open} open, 0 working.\x1b[201~\r",
         folder.display()
     )
@@ -2786,6 +2790,70 @@ fn a_command_added_in_a_window_is_listed_approved() {
 }
 
 #[test]
+fn redundant_flint_command_points_to_the_existing_label() {
+    let mut sandbox = Sandbox::new();
+    let (_host, _seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
+    let me = inside(1);
+    let work = sandbox.work().canonicalize().unwrap();
+    agents::declare_with_args(&me, &work, "suite", "/tools/flint test", false, None).unwrap();
+    let err =
+        agents::declare(&me, &work, "one", "/tools/flint test --locked", false, None).unwrap_err();
+    assert!(format!("{err:?}").contains("command run suite --wait --"));
+    let entries = agents::listed(&me).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(!entries[0].declaration.approved);
+}
+
+#[test]
+fn reusable_command_runs_literal_arguments_and_can_run_without_them() {
+    let mut sandbox = Sandbox::new();
+    let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
+    let me = inside(1);
+    let work = sandbox.work().canonicalize().unwrap();
+    let base = "echo fixed";
+    agents::declare_with_args(&me, &work, "test", base, false, None).unwrap();
+    seen.until(&host, "the base", |s| {
+        commands(s)
+            .first()
+            .is_some_and(|e| e.declaration.allow_args)
+    });
+    approve(&host, &commands(&seen)[0]);
+    refused(
+        agents::run_command(&me, &work, "test"),
+        agents::Refused::NotApproved,
+    );
+    host.send(Command::Commands(CommandAction::ApproveWithArgs {
+        folder: work.clone(),
+        label: "test".into(),
+        command: base.into(),
+        overrides: false,
+        kind: Kind::Test,
+    }));
+    seen.until(&host, "approval with arguments", |s| {
+        commands(s)[0].declaration.approved
+    });
+    let args = vec!["a b".into(), "".into(), "$(touch ran)".into()];
+    agents::run_command_with_args(&me, &work, "test", &args).unwrap();
+    seen.until(&host, "literal arguments", |s| {
+        commands(s)[0].declaration.last.is_some()
+    });
+    let entry = &agents::listed(&me).unwrap()[0];
+    assert_eq!(entry.declaration.args, args);
+    let log = entry.log.as_ref().unwrap();
+    assert_eq!(
+        fs::read_to_string(log).unwrap(),
+        "fixed a b  $(touch ran)\n"
+    );
+    assert!(!work.join("ran").exists());
+    agents::run_command(&me, &work, "test").unwrap();
+    seen.until(&host, "no arguments", |s| {
+        let entry = &commands(s)[0];
+        entry.run.is_none() && entry.declaration.args.is_empty() && entry.declaration.last.is_some()
+    });
+    assert_eq!(fs::read_to_string(log).unwrap(), "fixed\n");
+}
+
+#[test]
 fn a_declared_command_runs_only_as_the_user_approved_it() {
     let mut sandbox = Sandbox::new();
     let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
@@ -3042,7 +3110,7 @@ fn a_message_to_its_own_worker_is_submitted_once_that_one_can_take_it() {
     let boss = it.boss.clone();
     let send = |text: &str| agents::tell(&boss, 2, text).unwrap();
     it.seen.says(&it.host, 2, Agent::ClaudeCode, None);
-    let sent = |text: &str| pasted(1, "OpenCode", &work, text) + "\r";
+    let sent = |text: &str| pasted(1, Agent::Antigravity.name(), &work, text) + "\r";
     let empty = empty(Agent::ClaudeCode);
 
     it.worker_writes(&empty);
@@ -3159,8 +3227,15 @@ if os.path.basename(__file__) == "codex":
     send({"id": init["id"], "result": {}})
     assert receive()["method"] == "initialized"
     start = receive()
-    assert start["method"] == "thread/start"
-    send({"id": start["id"], "result": {"thread": {"id": "th", "historyMode": "paginated"},
+    thread = {"id": "th", "historyMode": "paginated"}
+    if start["method"] == "thread/resume":
+        assert start["params"]["threadId"] == "th"
+        thread["turns"] = [{"id":"old", "items":[
+            {"type":"userMessage","content":[{"type":"text","text":"hello"}]},
+            {"type":"agentMessage","id":"previous","text":"done: hello"}]}]
+    else:
+        assert start["method"] == "thread/start"
+    send({"id": start["id"], "result": {"thread": thread,
                                        "model": "swift",
                                        "reasoningEffort": "low"}})
     while True:
@@ -3269,11 +3344,19 @@ if os.path.basename(__file__) == "claude":
 if os.path.basename(__file__) == "pi":
     models = [{"provider": "local", "id": "swift", "name": "Swift", "reasoning": True},
               {"provider": "lab", "id": "atlas", "name": "Atlas", "reasoning": True}]
-    state = {"model": models[0], "thinkingLevel": "low"}
+    state = {"model": models[0], "thinkingLevel": "low", "sessionFile": "/tmp/pi-test.jsonl"}
     def ok(command, data=None):
         send({"type": "response", "id": command["id"], "command": command["type"],
               "success": True, "data": data or {}})
     start = receive()
+    if start["type"] == "switch_session":
+        assert start["sessionPath"] == state["sessionFile"]
+        ok(start, {"cancelled": False})
+        history = receive()
+        assert history["type"] == "get_messages"
+        ok(history, {"messages":[{"role":"user","content":"hello"},
+            {"role":"assistant","content":[{"type":"text","text":"done: hello"}]}]})
+        start = receive()
     assert start["type"] == "get_state"
     ok(start, state)
     asked = []
@@ -3356,10 +3439,15 @@ while True:
     message = receive()
     method, ident = message.get("method"), message.get("id")
     if method == "initialize":
-        result = {"protocolVersion": 1, "agentCapabilities": {}}
+        result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
         if os.path.exists(os.path.join(folder, "steering")):
             result["_meta"] = {"steering": {"supported": True}}
         send({"id": ident, "result": result})
+    elif method == "session/load":
+        assert message["params"]["sessionId"] == "s1"
+        update({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hello"}})
+        say("done: hello")
+        send({"id": ident, "result": {"configOptions": config}})
     elif method == "session/new":
         send({"id": ident, "result": {"sessionId": "s1", "configOptions": config}})
         update({"sessionUpdate": "available_commands_update", "availableCommands": [inspect]})
@@ -3456,6 +3544,7 @@ impl Sandbox {
                 cwd: self.work(),
                 agent: profile,
                 first: first.map(str::to_owned),
+                tuning: Default::default(),
                 resume: None,
             },
         );
@@ -3558,6 +3647,7 @@ fn a_resumed_chat_tells_its_history_and_says_when_the_transcript_is_gone() {
                 cwd: work.clone(),
                 agent: Agent::ClaudeCode,
                 first: None,
+                tuning: Default::default(),
                 resume: Some(Resume {
                     session: id.into(),
                     worker: false,
@@ -3602,6 +3692,7 @@ fn a_restored_worker_does_not_get_what_was_allowed_every_chat() {
         cwd: sandbox.work(),
         agent: Agent::ClaudeCode,
         first: None,
+        tuning: Default::default(),
         resume: Some(Resume {
             session: "abc".into(),
             worker,
@@ -3659,7 +3750,7 @@ fn integrated_profiles_launch_their_own_program_and_send_the_first_prompt_once()
         ),
         (Agent::Codex, "codex", vec!["app-server"]),
         (Agent::Antigravity, "agy", vec!["acp"]),
-        (Agent::Pi, "pi", vec!["--mode", "rpc", "--no-session"]),
+        (Agent::Pi, "pi", vec!["--mode", "rpc"]),
         (Agent::OpenCode, "opencode", vec!["acp"]),
     ] {
         let sandbox = Sandbox::new().with_fake_acp();
@@ -4157,6 +4248,7 @@ fn yolo_and_allowing_everything_are_one_setting() {
         cwd: sandbox.work(),
         agent: Agent::ClaudeCode,
         first: None,
+        tuning: Default::default(),
         resume: None,
     };
     agent(&host, claude(1));
@@ -4423,6 +4515,7 @@ fn integrated_profiles_are_never_sent_to_an_opencode_only_service() {
             cwd: "/w".into(),
             agent: Agent::Codex,
             first: Some("private".into()),
+            tuning: Default::default(),
             resume: None,
         },
     );
@@ -4437,7 +4530,26 @@ fn native_profiles_never_send_a_prompt_to_an_old_adapter_service() {
             cwd: "/w".into(),
             agent: Agent::Codex,
             first: Some("private".into()),
+            tuning: Default::default(),
             resume: None,
+        },
+    );
+}
+
+#[test]
+fn restore_chats_never_sends_a_saved_profile_to_a_claude_only_resume_service() {
+    unsupported_agent(
+        br#"{"welcome":2,"acp":true,"acp_profiles":true,"agent_resume":true}"#,
+        AgentCommand::StartProfile {
+            tab: 1,
+            cwd: "/w".into(),
+            agent: Agent::OpenCode,
+            first: None,
+            tuning: Default::default(),
+            resume: Some(Resume {
+                session: "saved".into(),
+                worker: false,
+            }),
         },
     );
 }
@@ -4464,16 +4576,23 @@ fn unsupported_agent(welcome: &'static [u8], action: AgentCommand) {
         std::iter::from_fn(|| read(&mut stream)).collect::<Vec<_>>()
     });
     let (_, host) = sandbox.window("c");
+    let restoring = matches!(
+        &action,
+        AgentCommand::StartProfile {
+            resume: Some(_),
+            ..
+        }
+    );
     agent(&host, action);
     let mut seen = Seen::default();
     seen.until(&host, "the refusal", |s| {
         s.state(1) == Some(TabState::Interrupted)
     });
-    assert!(
-        seen.updates
-            .iter()
-            .any(|u| matches!(u, Update::Failed(Fault::NoIntegratedAgents)))
-    );
+    assert!(seen.updates.iter().any(|u| if restoring {
+        matches!(u, Update::Failed(Fault::Service(why)) if why.contains("older"))
+    } else {
+        matches!(u, Update::Failed(Fault::NoIntegratedAgents))
+    }));
     drop(host);
     assert!(older.join().unwrap().iter().all(|m| !m.contains("agent")));
 }
@@ -4645,6 +4764,7 @@ fn accepting_edits_and_allowing_all_are_remembered_after_a_restart() {
             cwd: sandbox.work(),
             agent: Agent::ClaudeCode,
             first: None,
+            tuning: Default::default(),
             resume: None,
         },
     );
@@ -4875,6 +4995,7 @@ fn a_worker_of_an_integrated_chat_is_an_integrated_chat_that_yolo_covers() {
         cwd: cwd.into(),
         agent: Agent::ClaudeCode,
         first: None,
+        tuning: Default::default(),
         resume: None,
     };
     host.send(Command::Show(Some(1)));
@@ -4985,7 +5106,7 @@ fn recording(sandbox: &mut Sandbox, worker: &str) -> (Host, Seen, PathBuf) {
     let (host, mut seen, inside) = boss(sandbox, worker);
     let work = sandbox.work();
     // The orchestrator: an agent that waits and keeps what reaches it.
-    let boss_agent = work.join("opencode");
+    let boss_agent = work.join("agy");
     fs::write(
         &boss_agent,
         "#!/bin/sh\nstty raw -echo\nprintf '\\033[?2004h'\n\
@@ -4994,8 +5115,8 @@ fn recording(sandbox: &mut Sandbox, worker: &str) -> (Host, Seen, PathBuf) {
     )
     .unwrap();
     fs::set_permissions(&boss_agent, fs::Permissions::from_mode(0o755)).unwrap();
-    run(&host, "./opencode");
-    seen.says(&host, 1, Agent::OpenCode, Some(Activity::Done));
+    run(&host, "./agy");
+    seen.says(&host, 1, Agent::Antigravity, Some(Activity::Done));
     let folder = work.join("feature");
     fs::create_dir(&folder).unwrap();
     agents::spawn(&inside(1), &folder, &work.join("task.md")).unwrap();
@@ -5058,7 +5179,7 @@ fn enter_on_a_message_to_a_worker_asks_first_and_can_be_relayed() {
     seen.until(&host, "relayed", |s| {
         s.updates.iter().any(|u| matches!(u, Update::Relayed(2)))
     });
-    let boss_got = sandbox.work().join("opencode.got");
+    let boss_got = sandbox.work().join("agy.got");
     until("the orchestrator", || {
         fs::read_to_string(&boss_got).is_ok_and(|got| {
             got.contains("[Pr00fview]")
@@ -5082,6 +5203,7 @@ fn a_message_queued_while_a_command_runs_moves_it_aside_and_reaches_the_agent() 
             cwd: sandbox.work(),
             agent: Agent::ClaudeCode,
             first: None,
+            tuning: Default::default(),
             resume: None,
         },
     );
@@ -5272,6 +5394,7 @@ fn a_worker_chat_keeps_its_limit_when_the_service_restarts() {
         cwd: cwd.into(),
         agent: Agent::ClaudeCode,
         first: None,
+        tuning: Default::default(),
         resume: None,
     };
     let list;
@@ -5365,16 +5488,23 @@ fn a_window_from_before_categories_can_approve_a_command_of_another_one() {
     };
     frame(&mut old, &approve("make other", false));
     frame(&mut old, &approve("make", true));
-    // Wait for a reply on the same connection, after both stale approvals.
-    frame(&mut old, r#"{"do":"processes","tabs":[]}"#);
-    loop {
-        let reply = read_reply(&mut old);
-        assert!(!reply.is_empty());
-        if reply.contains(r#""is":"processes""#) {
-            break;
+    let flush = |old: &mut _| {
+        frame(old, r#"{"do":"processes","tabs":[]}"#);
+        loop {
+            let reply = read_reply(old);
+            assert!(!reply.is_empty());
+            if reply.contains(r#""is":"processes""#) {
+                break;
+            }
         }
-    }
+    };
+    flush(&mut old);
     assert!(!agents::listed(&me).unwrap()[0].declaration.approved);
+    agents::declare_with_args(&me, &work, "compile", "make", false, Some(Kind::Build)).unwrap();
+    frame(&mut old, &approve("make", false));
+    flush(&mut old);
+    assert!(!agents::listed(&me).unwrap()[0].declaration.approved);
+    agents::declare(&me, &work, "compile", "make", false, Some(Kind::Build)).unwrap();
     frame(&mut old, &approve("make", false));
     until("the yes", || {
         agents::listed(&me).unwrap()[0].declaration.approved
@@ -5498,6 +5628,46 @@ fn an_integrated_rewind_that_fails_is_told_and_changes_nothing() {
 }
 
 #[test]
+fn the_prompt_after_a_failed_claude_rewind_can_be_gone_back_to() {
+    let sandbox = Sandbox::new().with_fake_acp();
+    fs::write(sandbox.root.path().join("bin/refuse"), "").unwrap();
+    let work = fs::canonicalize(sandbox.work()).unwrap();
+    let project: String = work
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let kept = sandbox.root.path().join("h/.claude/projects").join(project);
+    fs::create_dir_all(&kept).unwrap();
+    // What Claude Code keeps of the two turns.
+    fs::write(
+        kept.join("s-fake.jsonl"),
+        concat!(
+            r#"{"type":"user","uuid":"p","message":{"content":"turn one"}}"#,
+            "\n",
+            r#"{"type":"assistant","uuid":"u-one","parentUuid":"p","message":{"id":"m","content":[{"type":"text","text":"done: turn one"}]}}"#,
+            "\n",
+            r#"{"type":"user","uuid":"q","parentUuid":"u-one","message":{"content":"turn two"}}"#,
+            "\n",
+            r#"{"type":"assistant","uuid":"u-two","parentUuid":"q","message":{"id":"n","content":[{"type":"text","text":"done: turn two"}]}}"#,
+        ),
+    )
+    .unwrap();
+    let (host, mut seen) = two_turns(&sandbox, Agent::ClaudeCode);
+    rewind(&host, &seen, "turn two");
+    seen.reaches(&host, "why it could not", |c| {
+        c.phase == Phase::Ready && c.entries.iter().any(|e| matches!(e, Entry::Notice(_)))
+    });
+    prompt(&host, "turn three");
+    seen.reaches(&host, "the reply", |c| {
+        c.phase == Phase::Ready && said(c).last() == Some(&"done: turn three")
+    });
+    let checkpoints = &seen.conversation(1).unwrap().checkpoints;
+    assert_eq!(checkpoints.len(), 3, "{checkpoints:?}");
+    assert_eq!(checkpoints[2].1, "u-two");
+}
+
+#[test]
 fn an_acp_chat_offers_nothing_to_go_back_to() {
     let sandbox = Sandbox::new().with_fake_acp();
     let (host, mut seen) = started(&sandbox);
@@ -5510,12 +5680,13 @@ fn an_acp_chat_offers_nothing_to_go_back_to() {
 
 #[test]
 fn an_integrated_rewind_never_answered_ends_the_agent_instead_of_hanging() {
-    let sandbox = Sandbox::new().with_fake_acp();
+    let mut sandbox = Sandbox::new().with_fake_acp();
+    sandbox
+        .env
+        .insert("PR00FVIEW_REWIND_WAIT_MS".into(), "500".into());
     fs::write(sandbox.root.path().join("bin/mute"), "").unwrap();
     let (host, mut seen) = two_turns(&sandbox, Agent::Codex);
     rewind(&host, &seen, "turn two");
-    // As long as it is given.
-    std::thread::sleep(Duration::from_secs(30));
     seen.reaches(&host, "the agent given up", |c| c.phase == Phase::Over);
     // What it may or may not remember is left as shown, with nobody to ask.
     let shown = seen.conversation(1).unwrap();
@@ -5578,6 +5749,7 @@ fn a_resumed_claude_chat_can_go_back_to_what_it_said_before() {
             cwd: sandbox.work(),
             agent: Agent::ClaudeCode,
             first: None,
+            tuning: Default::default(),
             resume: Some(Resume {
                 session: "abc".into(),
                 worker: false,
@@ -5657,6 +5829,7 @@ fn a_claude_rewind_outlives_the_service_until_the_next_prompt() {
                 cwd: sandbox.work(),
                 agent: Agent::ClaudeCode,
                 first: None,
+                tuning: Default::default(),
                 resume: Some(Resume {
                     session: "abc".into(),
                     worker: false,
@@ -5687,4 +5860,142 @@ fn a_claude_rewind_outlives_the_service_until_the_next_prompt() {
     let log = sandbox.acp_log();
     let argv = log.iter().rfind(|l| l["argv"].is_array()).unwrap()["argv"].to_string();
     assert!(argv.contains(r#""--resume-session-at","u-old""#), "{argv}");
+}
+
+#[test]
+fn command_once_is_visible_to_the_window_but_never_listed_or_reusable() {
+    let mut sandbox = Sandbox::new();
+    let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
+    let me = inside(1);
+    let work = sandbox.work().canonicalize().unwrap().join("sub");
+    fs::create_dir(&work).unwrap();
+    let line = "pwd; exit 7";
+    let id = agents::command_once(&me, &work, line).unwrap();
+    seen.until(&host, "pending one-off", |s| {
+        commands(s).iter().any(|e| e.declaration.id == id)
+    });
+    let pending = &commands(&seen)[0];
+    assert!(!pending.declaration.approved);
+    assert!(!pending.run.unwrap().running);
+    assert_eq!(pending.declaration.folder, work);
+    assert_eq!(pending.declaration.command, line);
+    assert!(agents::listed(&me).unwrap().is_empty());
+    host.send(Command::Commands(CommandAction::ApproveOnce {
+        id,
+        folder: work.clone(),
+        command: line.into(),
+    }));
+    seen.until(&host, "one-off gone", |s| commands(s).is_empty());
+    let done = &agents::once_status(&me, id).unwrap()[0];
+    assert!(matches!(
+        done.declaration.last,
+        Some(Outcome::Failed(Some(7), _))
+    ));
+    assert_eq!(
+        fs::read_to_string(done.log.as_ref().unwrap())
+            .unwrap()
+            .trim(),
+        work.to_str().unwrap()
+    );
+    assert!(agents::listed(&me).unwrap().is_empty());
+    let next = agents::command_once(&me, &work, line).unwrap();
+    assert_ne!(next, id);
+    assert!(
+        !agents::once_status(&me, next).unwrap()[0]
+            .declaration
+            .approved
+    );
+    agents::stop_command(&me, next).unwrap();
+    assert!(agents::once_status(&me, next).unwrap().is_empty());
+}
+
+#[test]
+fn restore_chats_continues_the_announced_session_without_replaying_a_prompt() {
+    for profile in [Agent::Codex, Agent::Pi, Agent::OpenCode, Agent::Antigravity] {
+        let sandbox = Sandbox::new().with_fake_acp();
+        let (_, host) = sandbox.window("original");
+        sandbox.start_profile(&host, 1, profile, Some("hello"));
+        let mut seen = Seen::default();
+        seen.first_reply(&host, 1);
+        let session = seen
+            .updates
+            .iter()
+            .find_map(|update| match update {
+                Update::Resumable(1, Some(id)) => Some(id.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no session for {profile:?}"));
+
+        let (_, reopened) = sandbox.window("reopened");
+        reopened.send(Command::Show(Some(1)));
+        agent(
+            &reopened,
+            AgentCommand::StartProfile {
+                tab: 1,
+                cwd: sandbox.work(),
+                agent: profile,
+                first: None,
+                tuning: Default::default(),
+                resume: Some(Resume {
+                    session,
+                    worker: false,
+                }),
+            },
+        );
+        let mut restored = Seen::default();
+        let chat = restored.first_reply(&reopened, 1);
+        assert_eq!(chat.entries[0], Entry::Prompt("hello".into()));
+        assert_eq!(said(chat), ["done: hello"]);
+        prompt(&reopened, "next");
+        restored.reaches(&reopened, "continued conversation", |c| {
+            c.phase == Phase::Ready && said(c) == ["done: hello", "done: next"]
+        });
+    }
+}
+
+#[test]
+fn a_window_hears_which_of_its_tabs_declared_or_ran_each_command() {
+    let mut sandbox = Sandbox::new();
+    let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
+    let work = sandbox.work().canonicalize().unwrap();
+    open(&host, &mut seen, 2, &work);
+    let used = |s: &Seen, label: &str| {
+        let found = commands(s).iter().find(|e| e.declaration.label == label);
+        found.and_then(|e| e.tabs.clone())
+    };
+
+    agents::declare(&inside(1), &work, "test", "true", false, None).unwrap();
+    seen.until(&host, "the declarer", |s| used(s, "test") == Some(vec![1]));
+    approve(&host, &commands(&seen)[0]);
+    seen.until(&host, "the approval", |s| {
+        commands(s)[0].declaration.approved
+    });
+    assert_eq!(used(&seen, "test"), Some(vec![1]), "approving is no use");
+
+    agents::run_command(&inside(2), &work, "test").unwrap();
+    seen.until(&host, "the runner", |s| used(s, "test") == Some(vec![1, 2]));
+
+    host.send(Command::Commands(CommandAction::Add {
+        folder: work.clone(),
+        label: "docs".into(),
+        command: "true".into(),
+        kind: Kind::Build,
+    }));
+    seen.until(&host, "added on screen", |s| {
+        used(s, "docs") == Some(vec![2])
+    });
+    host.send(Command::Show(Some(1)));
+    host.send(Command::Commands(CommandAction::Run {
+        folder: work.clone(),
+        label: "docs".into(),
+    }));
+    seen.until(&host, "run on screen", |s| {
+        used(s, "docs") == Some(vec![1, 2])
+    });
+    // What `command list` answers says nothing of tabs.
+    let listed = agents::listed(&inside(1)).unwrap();
+    assert!(listed.iter().all(|e| e.tabs.is_none()));
+    for tab in [1, 2] {
+        host.send(Command::Close { tab });
+    }
 }

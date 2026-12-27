@@ -1,8 +1,12 @@
 //! Keys that were changed, pressed on the window: what they run and what they no longer do.
 use super::*;
-use crate::ui::{keys, windows::WindowRef};
+use crate::ui::{
+    ai::{Starter, set_default_agent},
+    keys,
+    windows::WindowRef,
+};
 use gpui::{InputPreference, Keystroke, KeystrokeEvent, Window};
-use pr00fview_core::domain::{activation::Scope, keymap::Command};
+use pr00fview_core::domain::{activation::Scope, agent::Agent, keymap::Command};
 
 /// Presses `text` where every key goes first.
 fn press(text: &'static str, v: &mut ReviewView, w: &mut Window, cx: &mut Context<ReviewView>) {
@@ -177,5 +181,55 @@ fn one_list_of_extensions_takes_the_room_and_gives_it_back() {
         assert_eq!(v.ext.expanded(), Some(Scope::Global));
         v.toggle_expanded(Scope::Global, cx);
         assert_eq!(v.ext.expanded(), None);
+    });
+}
+
+#[test]
+fn the_new_agent_key_opens_a_session_with_the_default_agent_or_claude() {
+    with_window(|v, w, cx| {
+        let started = |v: &ReviewView| {
+            let id = v.terminals.selected.expect("a session");
+            let tab = v.terminals.sessions.get(id).expect("listed").active_tab();
+            v.terminals.sessions.integrated_agent(tab.id)
+        };
+        set_default_agent("codex-acp");
+        press("ctrl-shift-a", v, w, cx);
+        assert_eq!(started(v), Some(Agent::Codex));
+        // Without a default it is Claude, in its terminal, as from the box of the chat.
+        set_default_agent("");
+        assert_eq!(v.new_agent_starter(), Starter::Terminal(Agent::ClaudeCode));
+    });
+}
+
+#[test]
+fn the_search_of_the_keys_finds_by_name_or_by_assigned_key() {
+    use Command::*;
+    with_window(|v, w, cx| {
+        let listed = keys::listed;
+        assert_eq!(listed("  "), Command::ALL);
+        assert_eq!(listed("key:"), Command::ALL);
+        let named = listed("TERMINAL");
+        assert!(named.contains(&NewTerminal) && named.contains(&TerminalCopy));
+        assert!(!named.contains(&Save));
+        assert!(listed("qwerty").is_empty());
+        assert!(!listed("key:ctrl+cmd+a").contains(&SelectAll));
+
+        for query in ["key:ctrl+shift+t", "Key: Ctrl-Shift-T", "key:shift ctrl t"] {
+            assert_eq!(listed(query), [NewTerminal], "{query}");
+        }
+        // A key is a whole one: the `t` of `ctrl` or `shift` is not it.
+        assert_eq!(listed("key:t"), [NewTab, NewTerminal]);
+        assert_eq!(listed("key:f12"), [GoToDefinition]);
+        assert!(listed("key:ctrl++").contains(&ZoomIn));
+        let third = listed("key:ctrl+3");
+        assert!(third.contains(&PickFile) && !third.contains(&PickTab));
+        assert!(listed("key:space+e").contains(&GoToFile));
+
+        // It follows what was chosen.
+        v.show_settings(cx);
+        v.await_keys(NewTerminal, w, cx);
+        press("ctrl-alt-j", v, w, cx);
+        assert_eq!(listed("key:ctrl+alt+j"), [NewTerminal]);
+        assert!(listed("key:ctrl+shift+t").is_empty());
     });
 }
