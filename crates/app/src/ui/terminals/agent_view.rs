@@ -47,7 +47,7 @@ pub(in crate::ui) struct Talks {
     /// By tab: the number of the last image pasted into the box.
     pub(super) marks: HashMap<u64, u32>,
     /// Pasted images of each tab still being written.
-    saving: HashMap<u64, usize>,
+    pub(super) saving: HashMap<u64, usize>,
     /// Messages are being read off the window's thread.
     reading: bool,
     /// The groups of tools shown whole, by the id of their first one.
@@ -757,23 +757,7 @@ impl ReviewView {
 
     /// Stops the turn so that what waits, and what is written, goes at once.
     pub(in crate::ui) fn send_now(&mut self, cx: &mut Context<Self>) {
-        let Some((tab, c, input)) = self.chat_talk() else {
-            return self.send_prompt(cx);
-        };
-        let text = input.read(cx).text().trim().to_owned();
-        let files = self.terminals.talks.attached.get(&tab);
-        let filed = files.is_some_and(|f| f.iter().any(|one| prompt::goes(one, &text)));
-        let written = !text.is_empty() || filed;
-        self.send_prompt(cx);
-        // What could not be sent stays in the box, and the turn goes on. A command leaves
-        // the files for a later prompt.
-        let files = self.terminals.talks.attached.get(&tab);
-        let sent = input.read(cx).text().trim().is_empty()
-            && (!text.is_empty() || files.is_none_or(Vec::is_empty));
-        if c.phase == Phase::Working && sent && (written || !c.queued.is_empty()) {
-            self.terminals
-                .command(Command::Agent(AgentCommand::Cancel { tab }));
-        }
+        self.send_written(false, true, cx);
     }
 
     /// Whether Compact of `tab` waits for its second click.
@@ -921,15 +905,16 @@ impl ReviewView {
 
     /// Sends what was written, if the agent can take it now.
     pub(in crate::ui) fn send_prompt(&mut self, cx: &mut Context<Self>) {
-        self.send_written(false, cx);
+        self.send_written(false, false, cx);
     }
 
     /// Sends it to a worker's chat, as the user confirmed.
-    pub(super) fn send_confirmed_prompt(&mut self, cx: &mut Context<Self>) {
-        self.send_written(true, cx);
+    pub(super) fn send_confirmed_prompt(&mut self, now: bool, cx: &mut Context<Self>) {
+        self.send_written(true, now, cx);
     }
 
-    fn send_written(&mut self, confirmed: bool, cx: &mut Context<Self>) {
+    /// `now` stops the turn under way, only once there is something that can be sent.
+    fn send_written(&mut self, confirmed: bool, now: bool, cx: &mut Context<Self>) {
         let Some(tab) = self.integrated_tab() else {
             return;
         };
@@ -963,11 +948,20 @@ impl ReviewView {
         }
         let files = self.terminals.talks.attached.get(&tab);
         let none = !files.is_some_and(|files| files.iter().any(|a| prompt::goes(a, &text)));
-        if !ready || (text.is_empty() && none) || self.terminals.link != Link::Connected {
+        if !ready || self.terminals.link != Link::Connected {
+            return;
+        }
+        let shown = self.terminals.talks.shown.as_ref();
+        let working = now && shown.is_some_and(|(_, c)| c.phase == Phase::Working);
+        let cancel = Command::Agent(AgentCommand::Cancel { tab });
+        if text.is_empty() && none {
+            // Nothing written: what already waits goes now.
+            if working && shown.is_some_and(|(_, c)| !c.queued.is_empty()) {
+                self.terminals.command(cancel);
+            }
             return;
         }
         // What would not fit in the queue stays in the box.
-        let shown = self.terminals.talks.shown.as_ref();
         if shown.is_some_and(|(_, c)| {
             matches!(c.phase, Phase::Working | Phase::Starting) && !c.fits(&text)
         }) {
@@ -982,6 +976,9 @@ impl ReviewView {
                 false => prompt::compose(&text, files.map_or(&[][..], Vec::as_slice)),
             };
             self.ask_to_worker(tab, Some(message), true, cx);
+            if let Some(asked) = &mut self.terminals.to_worker {
+                asked.now = now;
+            }
             return;
         }
         // A command of the agent stands alone: the files wait for a prompt.
@@ -993,6 +990,9 @@ impl ReviewView {
                 prompt::compose(&text, &files.unwrap_or_default())
             }
         };
+        if working {
+            self.terminals.command(cancel);
+        }
         self.terminals
             .command(Command::Agent(AgentCommand::Prompt { tab, text }));
         input.update(cx, |input, cx| input.reset("", cx));
