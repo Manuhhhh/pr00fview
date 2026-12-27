@@ -25,7 +25,8 @@ pub(super) struct Codex {
     chosen: Tuning,
     next_ask: u64,
     turn: Option<Turn>,
-    /// Only a thread with paginated history can be reverted.
+    /// Only a thread with paginated history can be reverted. Codex 0.180.0 starts them
+    /// paginated without being asked; asking takes its experimental API.
     reverts: bool,
 }
 

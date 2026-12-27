@@ -5573,6 +5573,46 @@ fn an_integrated_rewind_that_fails_is_told_and_changes_nothing() {
 }
 
 #[test]
+fn the_prompt_after_a_failed_claude_rewind_can_be_gone_back_to() {
+    let sandbox = Sandbox::new().with_fake_acp();
+    fs::write(sandbox.root.path().join("bin/refuse"), "").unwrap();
+    let work = fs::canonicalize(sandbox.work()).unwrap();
+    let project: String = work
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let kept = sandbox.root.path().join("h/.claude/projects").join(project);
+    fs::create_dir_all(&kept).unwrap();
+    // What Claude Code keeps of the two turns.
+    fs::write(
+        kept.join("s-fake.jsonl"),
+        concat!(
+            r#"{"type":"user","uuid":"p","message":{"content":"turn one"}}"#,
+            "\n",
+            r#"{"type":"assistant","uuid":"u-one","parentUuid":"p","message":{"id":"m","content":[{"type":"text","text":"done: turn one"}]}}"#,
+            "\n",
+            r#"{"type":"user","uuid":"q","parentUuid":"u-one","message":{"content":"turn two"}}"#,
+            "\n",
+            r#"{"type":"assistant","uuid":"u-two","parentUuid":"q","message":{"id":"n","content":[{"type":"text","text":"done: turn two"}]}}"#,
+        ),
+    )
+    .unwrap();
+    let (host, mut seen) = two_turns(&sandbox, Agent::ClaudeCode);
+    rewind(&host, &seen, "turn two");
+    seen.reaches(&host, "why it could not", |c| {
+        c.phase == Phase::Ready && c.entries.iter().any(|e| matches!(e, Entry::Notice(_)))
+    });
+    prompt(&host, "turn three");
+    seen.reaches(&host, "the reply", |c| {
+        c.phase == Phase::Ready && said(c).last() == Some(&"done: turn three")
+    });
+    let checkpoints = &seen.conversation(1).unwrap().checkpoints;
+    assert_eq!(checkpoints.len(), 3, "{checkpoints:?}");
+    assert_eq!(checkpoints[2].1, "u-two");
+}
+
+#[test]
 fn an_acp_chat_offers_nothing_to_go_back_to() {
     let sandbox = Sandbox::new().with_fake_acp();
     let (host, mut seen) = started(&sandbox);
@@ -5585,12 +5625,13 @@ fn an_acp_chat_offers_nothing_to_go_back_to() {
 
 #[test]
 fn an_integrated_rewind_never_answered_ends_the_agent_instead_of_hanging() {
-    let sandbox = Sandbox::new().with_fake_acp();
+    let mut sandbox = Sandbox::new().with_fake_acp();
+    sandbox
+        .env
+        .insert("PR00FVIEW_REWIND_WAIT_MS".into(), "500".into());
     fs::write(sandbox.root.path().join("bin/mute"), "").unwrap();
     let (host, mut seen) = two_turns(&sandbox, Agent::Codex);
     rewind(&host, &seen, "turn two");
-    // As long as it is given.
-    std::thread::sleep(Duration::from_secs(30));
     seen.reaches(&host, "the agent given up", |c| c.phase == Phase::Over);
     // What it may or may not remember is left as shown, with nobody to ask.
     let shown = seen.conversation(1).unwrap();

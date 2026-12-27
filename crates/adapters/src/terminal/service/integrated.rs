@@ -55,7 +55,7 @@ pub(super) type Notice = Rc<Cell<bool>>;
 /// How long after its turn a steer may still be answered. Past it, it is taken to be refused.
 const ACK_WAIT: Duration = Duration::from_secs(5);
 /// How long an agent has to go back, which for Claude Code is to start again.
-const REWIND_WAIT: Duration = Duration::from_secs(30);
+pub(super) const REWIND_WAIT: Duration = Duration::from_secs(30);
 
 /// A rewind asked for. The conversation stays as it is until the agent says it did it.
 #[derive(Clone, Copy)]
@@ -578,6 +578,7 @@ impl Service {
         let (planning, limited) = (held.planning, held.limited);
         let queued = held.conversation.queued.clone();
         let reclaims = held.conversation.reclaims;
+        let rewinds = held.conversation.rewinds;
         let reclaimed = held.conversation.reclaimed.clone();
         let (session, owed) = (held.conversation.session.clone(), held.owed);
         // Looked for before anything ends: a conversation is not lost to an agent that
@@ -646,6 +647,7 @@ impl Service {
         conversation.options = options;
         conversation.queued = queued;
         conversation.reclaims = reclaims;
+        conversation.rewinds = rewinds;
         conversation.reclaimed = reclaimed;
         self.close_agent(&name);
         let start = Start {
@@ -936,7 +938,7 @@ impl Service {
         }
         held.rewinding = Some(Rewinding {
             at,
-            by: Instant::now() + REWIND_WAIT,
+            by: Instant::now() + self.rewind_wait,
         });
         if held.agent != Agent::ClaudeCode {
             if let Some(session) = &held.session {
@@ -1040,6 +1042,14 @@ impl Service {
             }
             self.redraw(name);
             return;
+        }
+        // It continues the whole conversation and does not say where that ends.
+        if let Some(held) = self.agents.get(name)
+            && let Some(id) = &held.conversation.session
+            && let Some(point) = self.transcript(&held.cwd, id).1
+            && let Some(session) = &held.session
+        {
+            session.seed(&point);
         }
         self.not_rewound(name, why);
     }
