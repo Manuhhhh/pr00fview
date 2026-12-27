@@ -535,9 +535,10 @@ impl Service {
                     self.send(id, &Update::Dismiss(tab));
                 }
                 if message["ask"] == true {
+                    self.choose_yolo(false);
                     self.choose_edits(false);
                 } else {
-                    self.restore_edits();
+                    self.restore_permissions();
                 }
                 self.send_commands(id);
                 self.send_agents(id, &list);

@@ -424,7 +424,9 @@ impl Service {
 
     /// Allows everything or stops, unless declared commands are switched off.
     pub(super) fn choose_yolo(&mut self, on: bool) {
-        self.set_yolo(on && allowed(AiFeature::Commands));
+        let on = on && allowed(AiFeature::Commands);
+        remembered::choose_yolo(on);
+        self.set_yolo(on);
     }
 
     /// Whether integrated agents edit files without asking; yolo covers it while on.
@@ -433,10 +435,16 @@ impl Service {
         self.set_edits(on);
     }
 
-    /// Accepting edits comes back with a window, unless declared commands are off.
-    pub(super) fn restore_edits(&mut self) {
-        if remembered::edits() && allowed(AiFeature::Commands) {
+    /// The chosen level comes back with a window, unless declared commands are off.
+    pub(super) fn restore_permissions(&mut self) {
+        if !allowed(AiFeature::Commands) {
+            return;
+        }
+        if remembered::edits() {
             self.set_edits(true);
+        }
+        if remembered::yolo() {
+            self.set_yolo(true);
         }
     }
 
@@ -470,7 +478,7 @@ impl Service {
         self.commands.queue.yolo()
     }
 
-    /// Yolo is on only while there is a window that shows it.
+    /// Yolo is on only while there is a window that shows it. The choice stays stored.
     pub(super) fn end_unseen_yolo(&mut self) {
         if !self.windows().is_empty() {
             return;
