@@ -370,10 +370,13 @@ impl Service {
             .sender(&(list.to_owned(), from))
             .and_then(|sender| sender.0);
         // A profile is of integrated chats; a terminal gets a worker of its own agent.
-        let role = self
-            .agents
-            .get(&(list.to_owned(), from))
-            .map(|held| profile::worker_of(crate::profiles::active().as_ref(), held.agent()));
+        let role = match self.agents.get(&(list.to_owned(), from)) {
+            Some(held) => {
+                let chosen = crate::profiles::active().map_err(|_| agents::Refused::Profile)?;
+                Some(profile::worker_of(chosen.as_ref(), held.agent()))
+            }
+            None => None,
+        };
         let worker = role.as_ref().map(|role| role.agent).or(agent);
         let line =
             line(worker.unwrap_or(Agent::ClaudeCode), task).ok_or(agents::Refused::UnsafePath)?;

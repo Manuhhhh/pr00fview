@@ -567,7 +567,7 @@ the first time:
 `agent` is the command of the agent; `model` and `effort` are optional and take the names that agent
 offers. Without them, what you chose last is used. The workers of a profile are those spawned by an
 integrated chat of its orchestrator's agent; any other agent gets workers of its own kind, as does a
-terminal. Without a profile, **New orchestrator** opens the default agent, or Claude Code. The file is
+terminal. If the selected profile cannot be read, those spawns are refused. Without a profile, **New orchestrator** opens the default agent, or Claude Code. The file is
 read only from your configuration folder, never from a repository.
 
 ### Integrated agents

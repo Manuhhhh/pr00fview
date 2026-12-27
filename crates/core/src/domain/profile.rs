@@ -17,6 +17,14 @@ impl Tuning {
     pub fn is_default(&self) -> bool {
         self.model.is_none() && self.effort.is_none()
     }
+
+    /// What it asks for, completed with `last` where it asks nothing.
+    pub fn or(&self, last: (Option<String>, Option<String>)) -> (Option<String>, Option<String>) {
+        (
+            self.model.clone().or(last.0),
+            self.effort.clone().or(last.1),
+        )
+    }
 }
 
 /// An agent and how it is set up.
@@ -81,6 +89,15 @@ mod tests {
         assert_eq!(selected(&profiles, "Mixed\n"), Some(&profiles[0]));
         assert_eq!(selected(&profiles, "gone"), None);
         assert_eq!(selected(&profiles, ""), None);
+    }
+
+    #[test]
+    fn what_a_profile_leaves_out_is_what_was_chosen_last() {
+        let last = (Some("big".into()), Some("high".into()));
+        let tuning = mixed().workers.tuning;
+        let both = (Some("small".into()), Some("high".into()));
+        assert_eq!(tuning.or(last.clone()), both);
+        assert_eq!(Tuning::default().or(last.clone()), last);
     }
 
     #[test]

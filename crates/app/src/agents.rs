@@ -1289,6 +1289,10 @@ fn explain(error: &Error) -> String {
             Refused::NoWindow => "open a Pr00fview window: it lists the terminals",
             Refused::UnknownSender => "your terminal is no longer running",
             Refused::UnsafePath => "the path of the task cannot be typed in a shell",
+            Refused::Profile => {
+                "the selected agent profile cannot be read: ask the user to fix profiles.json or \
+                 choose No profile in the footer"
+            }
             Refused::NotSpawned => "no agent spawned this terminal, so nobody awaits a report",
             Refused::TooLong => "the report is longer than 16 KiB",
             Refused::NotWorker => "no worker of yours is there",

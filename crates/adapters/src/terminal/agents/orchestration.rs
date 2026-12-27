@@ -55,9 +55,11 @@ pub enum Refused {
     BusyCommand,
     /// Neither the caller nor a worker of its asked for that run.
     NotYourCommand,
+    /// The selected agent profile cannot be read.
+    Profile,
 }
 
-const REFUSALS: [(Refused, &str); 18] = [
+const REFUSALS: [(Refused, &str); 19] = [
     (Refused::NoWindow, "window"),
     (Refused::UnknownSender, "sender"),
     (Refused::UnsafePath, "path"),
@@ -76,6 +78,7 @@ const REFUSALS: [(Refused, &str); 18] = [
     (Refused::NotApproved, "unapproved"),
     (Refused::BusyCommand, "busy"),
     (Refused::NotYourCommand, "notyours"),
+    (Refused::Profile, "profile"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

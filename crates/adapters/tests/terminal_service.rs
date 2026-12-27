@@ -4554,6 +4554,24 @@ fn restore_chats_never_sends_a_saved_profile_to_a_claude_only_resume_service() {
     );
 }
 
+#[test]
+fn the_model_of_a_profile_is_never_sent_to_a_service_that_would_drop_it() {
+    unsupported_agent(
+        br#"{"welcome":2,"acp":true,"acp_profiles":true,"native_agents":["codex"]}"#,
+        AgentCommand::StartProfile {
+            tab: 1,
+            cwd: "/w".into(),
+            agent: Agent::Codex,
+            first: None,
+            tuning: pr00fview_core::domain::profile::Tuning {
+                model: Some("small".into()),
+                effort: None,
+            },
+            resume: None,
+        },
+    );
+}
+
 fn unsupported_agent(welcome: &'static [u8], action: AgentCommand) {
     let sandbox = Sandbox::new();
     let folder = sandbox.socket().parent().unwrap().to_path_buf();
@@ -4576,19 +4594,18 @@ fn unsupported_agent(welcome: &'static [u8], action: AgentCommand) {
         std::iter::from_fn(|| read(&mut stream)).collect::<Vec<_>>()
     });
     let (_, host) = sandbox.window("c");
-    let restoring = matches!(
+    // Refused for what the service would do with it, not for lack of integrated agents.
+    let outdated = matches!(
         &action,
-        AgentCommand::StartProfile {
-            resume: Some(_),
-            ..
-        }
+        AgentCommand::StartProfile { resume, tuning, .. }
+            if resume.is_some() || !tuning.is_default()
     );
     agent(&host, action);
     let mut seen = Seen::default();
     seen.until(&host, "the refusal", |s| {
         s.state(1) == Some(TabState::Interrupted)
     });
-    assert!(seen.updates.iter().any(|u| if restoring {
+    assert!(seen.updates.iter().any(|u| if outdated {
         matches!(u, Update::Failed(Fault::Service(why)) if why.contains("older"))
     } else {
         matches!(u, Update::Failed(Fault::NoIntegratedAgents))

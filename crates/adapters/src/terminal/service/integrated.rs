@@ -763,10 +763,7 @@ impl Service {
         let mut options = Options::default();
         let mut chosen = if agent == Agent::ClaudeCode {
             if session.is_none() {
-                (options.model, options.effort) = match preset.is_default() {
-                    true => remembered::tuning(agent),
-                    false => (preset.model.clone(), preset.effort.clone()),
-                };
+                (options.model, options.effort) = preset.or(remembered::tuning(agent));
             }
             acp::native::claude::chosen(&options, session)
         } else {
@@ -1236,10 +1233,11 @@ impl Service {
             rewinding && held.agent == Agent::ClaudeCode && matches!(happened, Happened::Ready);
         let before = held.presence();
         // What the agent refused is not asked of the next one.
-        if let Happened::Refused { model, effort, .. } = &happened
-            && held.preset.is_default()
-        {
-            remembered::forget_tuning(held.agent, *model, *effort);
+        if let Happened::Refused { model, effort, .. } = &happened {
+            // What a profile asked for was never remembered.
+            let model = *model && held.preset.model.is_none();
+            let effort = *effort && held.preset.effort.is_none();
+            remembered::forget_tuning(held.agent, model, effort);
         }
         // A tool that starts is sure to answer, and the agent reads with the answer
         // what was written to it meanwhile.
@@ -1254,15 +1252,11 @@ impl Service {
         // Tune before Ready can send a first prompt, including a worker's task.
         if catalog && held.restore_tuning && !held.conversation.models.is_empty() {
             held.restore_tuning = false;
-            let (model, effort) = match held.preset.is_default() {
-                true => remembered::tuning(held.agent),
-                false => (held.preset.model.clone(), held.preset.effort.clone()),
-            };
+            let (model, effort) = held.preset.or(remembered::tuning(held.agent));
             // Only what was remembered is forgotten when the agent no longer offers it.
-            let remembered = held.preset.is_default();
             let saved = (
-                remembered && model.is_some(),
-                remembered && effort.is_some(),
+                held.preset.model.is_none() && model.is_some(),
+                held.preset.effort.is_none() && effort.is_some(),
             );
             held.tune(model, effort);
             let options = &held.conversation.options;

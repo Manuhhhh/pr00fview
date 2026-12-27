@@ -53,14 +53,23 @@ fn load_in(config: &Path) -> io::Result<Vec<Profile>> {
     }
 }
 
-/// The selected profile. One that cannot be read selects none. Blocking.
-pub fn active() -> Option<Profile> {
-    active_in(&config_dir().ok()?)
+/// The selected profile, none when none is chosen. A chosen one that cannot be read or is
+/// no longer in the file is an error, never silently another. Blocking.
+pub fn active() -> io::Result<Option<Profile>> {
+    active_in(&config_dir()?)
 }
 
-fn active_in(config: &Path) -> Option<Profile> {
-    let stored = fs::read_to_string(config.join("pr00fview").join(SELECTED)).ok()?;
-    profile::selected(&load_in(config).ok()?, &stored).cloned()
+fn active_in(config: &Path) -> io::Result<Option<Profile>> {
+    let stored = match fs::read_to_string(config.join("pr00fview").join(SELECTED)) {
+        Ok(stored) if !stored.trim().is_empty() => stored,
+        Ok(_) => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    profile::selected(&load_in(config)?, &stored)
+        .cloned()
+        .map(Some)
+        .ok_or_else(|| io::ErrorKind::NotFound.into())
 }
 
 /// The file to edit, written with examples when there is none. Blocking.
@@ -168,9 +177,16 @@ mod tests {
             .map(|p| p.name)
             .collect();
         assert_eq!(names, ["Claude", "Codex", "Mixed"]);
-        assert!(active_in(config).is_none());
+        assert!(active_in(config).unwrap().is_none());
         fs::write(config.join("pr00fview").join(SELECTED), "Mixed\n").unwrap();
-        assert_eq!(active_in(config).unwrap().workers.agent, Agent::Codex);
+        assert_eq!(
+            active_in(config).unwrap().unwrap().workers.agent,
+            Agent::Codex
+        );
+        for broken in ["{", "{\"profiles\":[]}"] {
+            fs::write(&file, broken).unwrap();
+            assert!(active_in(config).is_err(), "{broken}");
+        }
         fs::write(&file, "{\"profiles\":[]}").unwrap();
         file_with_examples(config).unwrap();
         assert!(load_in(config).unwrap().is_empty());

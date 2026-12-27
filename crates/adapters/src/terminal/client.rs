@@ -58,6 +58,8 @@ pub(super) struct Client {
     native_agents: Vec<Agent>,
     agent_restart: bool,
     agent_resume: bool,
+    /// It starts a chat with the model and effort asked for.
+    agent_tuning: bool,
     profile_resume: bool,
     agent_mode: bool,
     command_kinds: bool,
@@ -134,6 +136,7 @@ impl Client {
             native_agents: Vec::new(),
             agent_restart: false,
             agent_resume: false,
+            agent_tuning: false,
             profile_resume: false,
             agent_mode: false,
             command_kinds: false,
@@ -251,6 +254,7 @@ impl Client {
         self.agent_restart = welcome["agent_restart"] == true;
         self.profile_resume = welcome["profile_resume"] == true;
         self.agent_resume = welcome["agent_resume"] == true;
+        self.agent_tuning = welcome["agent_tuning"] == true;
         self.agent_mode = welcome["agent_mode"] == true;
         self.command_args = welcome["command_args"] == true;
         self.command_kinds = welcome["command_kinds"] == true;
@@ -385,6 +389,22 @@ impl Client {
                             if !self.supports_profile(*agent)))
                 {
                     self.push(Update::Failed(Fault::NoIntegratedAgents));
+                    self.push(Update::State(tab, TabState::Interrupted));
+                    return;
+                }
+                // It would drop the model and effort asked for, and spend on another.
+                if matches!(self.connection, Connection::Up { .. })
+                    && !self.agent_tuning
+                    && matches!(
+                        &command,
+                        Command::Agent(AgentCommand::StartProfile { tuning, resume: None, .. })
+                            if !tuning.is_default()
+                    )
+                {
+                    self.push(Update::Failed(Fault::Service(
+                        "The terminal service is older than this window; restart it to use this."
+                            .into(),
+                    )));
                     self.push(Update::State(tab, TabState::Interrupted));
                     return;
                 }
