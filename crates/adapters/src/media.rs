@@ -530,7 +530,8 @@ mod tests {
         };
         assert_eq!(size(&probe), (768, 576));
         probe["streams"][0]["side_data_list"] = serde_json::json!([{"rotation": -90}]);
-        assert_eq!(size(&probe), (576, 768));
+        // Rotating the 768 by 576 display frame puts its long side over the 720px cap.
+        assert_eq!(size(&probe), (540, 720));
         probe["streams"][0]["sample_aspect_ratio"] = "0:1".into();
         assert_eq!(size(&probe), (576, 720));
     }
