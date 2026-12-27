@@ -18,6 +18,8 @@ use pr00fview_core::{
     },
 };
 use std::{
+    cell::Cell,
+    rc::Rc,
     path::{Path, PathBuf},
     sync::{Arc, PoisonError},
     time::{Instant, SystemTime, UNIX_EPOCH},
@@ -46,6 +48,16 @@ struct Start<'a> {
     worker: bool,
 }
 
+/// Shared only on the service thread. The report or warning owns retries, so reading
+/// it with `wait` removes it even if a rejection is still on the way.
+pub(super) type Notice = Rc<Cell<bool>>;
+
+struct Pending {
+    text: String,
+    notice: Option<Notice>,
+    note: Option<&'static str>,
+}
+
 pub(super) struct Integrated {
     /// Tells its process apart from an earlier one of the same tab.
     serial: u64,
@@ -56,7 +68,12 @@ pub(super) struct Integrated {
     restore_tuning: bool,
     cwd: PathBuf,
     /// Dropped once over, which ends what the agent left running.
-    session: Option<acp::Session>,
+    session: Option<Box<dyn AgentSession>>,
+    /// Announced by the process, independent of Claude's unacknowledged stream.
+    acknowledges: bool,
+    pending: Option<Pending>,
+    /// A rejected steer or a slash command waits out this turn.
+    defer: bool,
     conversation: Conversation,
     state: TabState,
     /// Parallel planning is on for it.
@@ -93,45 +110,109 @@ fn send_tuning(
 }
 
 impl Integrated {
-    /// Sends `text` as a prompt, when one can be taken. What is owed goes with it, out of
-    /// the conversation; not with a command of the agent, which must stand alone.
     /// Whether a message from another agent would be kept, now or in the queue.
     pub(super) fn takes(&self, text: &str) -> bool {
-        self.ready() || self.conversation.fits(text)
+        self.live() && self.session.is_some() && (self.ready() || self.conversation.fits(text))
     }
 
-    /// Gives the queue to the turn under way, where the agent takes that. True when it did.
-    fn steer(&mut self) -> bool {
-        let Some(session) = self.session.as_ref().filter(|s| s.steers()) else {
-            return false;
+    fn can_steer(&self) -> bool {
+        !self.defer
+            && self.pending.is_none()
+            && self.conversation.can_steer()
+            && self.session.as_ref().is_some_and(|s| self.acknowledges || s.steers())
+    }
+
+    /// Notices never enter the editable queue or pass a queued command.
+    pub(super) fn accepts_notice(&self) -> bool {
+        self.conversation.queued.is_empty() && (self.ready() || self.can_steer())
+    }
+
+    fn steer(&mut self, text: String, notice: Option<Notice>) {
+        let Some(session) = &self.session else {
+            return;
         };
-        let Some(text) = self.conversation.steer() else {
-            return false;
-        };
-        // What is owed goes with it, as with any prompt.
-        match self.owed.take() {
+        let note = self.owed.take();
+        match note {
             Some(note) => {
                 let note = super::orchestration::planning_note(note);
                 session.steer(&format!("{text}\n\n{}", note.trim()));
             }
             None => session.steer(&text),
         }
-        true
+        if self.acknowledges {
+            self.pending = Some(Pending { text, notice, note });
+        } else {
+            // Claude reads even a late line as a new turn and announces Resumed.
+            // Sending it again at Stopped would duplicate it.
+            if self.agent == Agent::ClaudeCode && self.conversation.runs_command() {
+                session.background();
+            }
+            self.conversation.record_steer(text);
+            if let Some(told) = notice {
+                told.set(true);
+            }
+        }
     }
 
-    /// A command that runs would keep a queued message waiting: the message goes to the
-    /// turn now and the command is left running aside, never stopped. Not while the agent
-    /// waits for the user, and only Claude Code can do that.
-    fn make_way(&mut self) {
-        let waits = !self.conversation.asks.is_empty();
-        if self.agent != Agent::ClaudeCode || waits || !self.conversation.runs_command() {
+    fn acknowledge(&mut self, accepted: bool) {
+        let Some(Pending { text, notice, note }) = self.pending.take() else {
             return;
+        };
+        if accepted {
+            self.conversation.record_steer(text);
+            if let Some(told) = notice {
+                told.set(true);
+            }
+        } else {
+            self.defer = true;
+            if notice.is_none() {
+                self.conversation.queued.insert(0, text);
+            }
+            // If planning changed back while in flight, the changes cancel out.
+            if note.is_some() && self.owed.take().is_none() {
+                self.owed = note;
+            }
         }
-        if self.steer()
-            && let Some(session) = &self.session
-        {
-            session.background();
+    }
+
+    fn apply(&mut self, event: Happened) {
+        match event {
+            Happened::Steering => self.acknowledges = true,
+            Happened::Steered(accepted) => self.acknowledge(accepted),
+            // A stop alone says nothing about acceptance. Keep the slot until
+            // its reply, even if the next prompt has already arrived.
+            Happened::Stopped { .. } => self.defer = false,
+            Happened::Failed(_) => self.acknowledge(false),
+            _ => {}
         }
+        self.conversation.apply(event);
+    }
+
+    fn dispatch(&mut self) {
+        if self.ready() {
+            if let Some(text) = self.first.take().or_else(|| self.conversation.next_queued()) {
+                self.say(&text);
+            }
+        } else if self.can_steer() && let Some(text) = self.conversation.take_steer() {
+            self.steer(text, None);
+        }
+    }
+
+    fn send(&mut self, text: &str) -> bool {
+        if self.ready() && self.conversation.queued.is_empty() {
+            return self.say(text);
+        }
+        if !self.live() || self.session.is_none() || text.trim().is_empty() {
+            return false;
+        }
+        if self.conversation.phase == Phase::Ready {
+            // A late acknowledgement or a subagent's question still holds the slot.
+            self.conversation.queued.push(text.into());
+        } else if !self.conversation.queue(text) {
+            return false;
+        }
+        self.dispatch();
+        self.conversation.queued.is_empty() && self.pending.is_none()
     }
 
     fn tune(&mut self, model: Option<String>, effort: Option<String>) -> bool {
@@ -156,6 +237,7 @@ impl Integrated {
         if !self.conversation.prompt(text) {
             return false;
         }
+        self.defer = text.starts_with('/');
         self.conversation.since = seconds();
         match self.owed.filter(|_| !text.starts_with('/')) {
             Some(note) => {
@@ -173,7 +255,8 @@ impl Integrated {
     }
 
     pub(super) fn ready(&self) -> bool {
-        self.live() && self.session.is_some() && self.conversation.phase == Phase::Ready
+        self.live() && self.session.is_some() && self.pending.is_none()
+            && self.conversation.asks.is_empty() && self.conversation.phase == Phase::Ready
     }
 
     /// Answers for the user, in yolo mode or with everything allowed. True when it did.
@@ -198,6 +281,9 @@ impl Integrated {
     }
 
     pub(super) fn activity(&self) -> Option<Activity> {
+        if self.pending.is_some() && self.conversation.phase == Phase::Ready && self.conversation.asks.is_empty() {
+            return Some(Activity::Working);
+        }
         self.conversation.activity()
     }
 }
@@ -206,7 +292,7 @@ impl Integrated {
     fn presence(&self) -> Option<Presence> {
         (self.state == TabState::Live).then(|| Presence {
             agent: self.agent,
-            activity: self.conversation.activity(),
+            activity: self.activity(),
         })
     }
 }
@@ -283,6 +369,7 @@ impl Service {
                 let name = (list.into(), tab);
                 if let Some(held) = self.agents.get_mut(&name) {
                     held.conversation.reclaim();
+                    held.dispatch();
                     self.redraw(&name);
                 }
             }
@@ -291,6 +378,7 @@ impl Service {
                 if let Some(held) = self.agents.get_mut(&name)
                     && held.conversation.unqueue(at, &text)
                 {
+                    held.dispatch();
                     self.redraw(&name);
                 }
             }
@@ -342,6 +430,7 @@ impl Service {
         }
         held.conversation.options.mode = Some(mode);
         held.grant(all);
+        held.dispatch();
         self.changed(name, before);
     }
 
@@ -388,6 +477,7 @@ impl Service {
             };
             let before = held.presence();
             if held.grant(all) {
+                held.dispatch();
                 self.changed(&name, before);
             }
         }
@@ -400,7 +490,7 @@ impl Service {
             return;
         };
         // A turn is never cut by this.
-        if held.conversation.phase == Phase::Working {
+        if held.conversation.phase == Phase::Working || held.pending.is_some() {
             return;
         }
         let (agent, cwd) = (held.agent, held.cwd.clone());
@@ -677,7 +767,10 @@ impl Service {
                         first,
                         restore_tuning: agent != Agent::ClaudeCode,
                         cwd: cwd.into(),
-                        session: Some(session),
+                        session: Some(Box::new(session)),
+                        acknowledges: false,
+                        pending: None,
+                        defer: false,
                         conversation: Conversation::default(),
                         state: TabState::Live,
                         planning: false,
@@ -699,30 +792,29 @@ impl Service {
         }
     }
 
-    /// Gives a prompt to the agent of `name`; false when it cannot take one.
-    pub(super) fn say(&mut self, name: &Name, text: &str) -> bool {
+    /// Send a fixed line once. The caller retains the notice until accepted or read.
+    pub(super) fn notify_chat(&mut self, name: &Name, line: String, told: Notice) {
+        let Some(held) = self.agents.get_mut(name).filter(|h| h.accepts_notice()) else {
+            return;
+        };
+        let before = held.presence();
+        if held.ready() {
+            told.set(held.say(&line));
+        } else {
+            held.steer(line, Some(told));
+        }
+        self.changed(name, before);
+    }
+
+    /// False while the message waits, including for acknowledgement.
+    pub(super) fn say_or_keep(&mut self, name: &Name, text: &str) -> bool {
         let Some(held) = self.agents.get_mut(name) else {
             return false;
         };
         let before = held.presence();
-        let said = held.say(text);
+        let said = held.send(text);
         self.changed(name, before);
         said
-    }
-
-    /// Gives a prompt to the agent of `name` now, or once it can take it: what was written
-    /// is not lost to a turn that started meanwhile. False when it waits or nobody is there.
-    pub(super) fn say_or_keep(&mut self, name: &Name, text: &str) -> bool {
-        if self.say(name, text) {
-            return true;
-        }
-        if let Some(held) = self.agents.get_mut(name).filter(|held| held.live())
-            && held.conversation.queue(text)
-        {
-            held.make_way();
-            self.redraw(name);
-        }
-        false
     }
 
     /// The integrated agents of `list`, as other agents see them.
@@ -746,7 +838,8 @@ impl Service {
         };
         let before = held.presence();
         if let Some(session) = &held.session {
-            act(&mut held.conversation, session);
+            act(&mut held.conversation, session.as_ref());
+            held.dispatch();
         }
         self.changed(name, before);
     }
@@ -771,12 +864,9 @@ impl Service {
         if let Happened::Refused { model, effort, .. } = &happened {
             remembered::forget_tuning(held.agent, *model, *effort);
         }
-        // A tool that starts is sure to answer, and the agent reads with the answer
-        // what was written to it meanwhile.
-        let runs = matches!(&happened, Happened::Tool { title: Some(_), .. });
         let session = held.conversation.session.clone();
         let catalog = matches!(happened, Happened::Catalog { .. });
-        held.conversation.apply(happened);
+        held.apply(happened);
         // A command-only update must not consume the pending model choice. Queue
         // Tune before Ready can send a first prompt, including a worker's task.
         if catalog && held.restore_tuning && !held.conversation.models.is_empty() {
@@ -792,20 +882,10 @@ impl Service {
             );
         }
         let moved = held.conversation.session != session;
-        if runs {
-            held.steer();
-        }
         held.conversation.stamp(seconds());
         // Granted before anyone is told it waits.
         held.grant(all);
-        if held.conversation.phase == Phase::Ready
-            && let Some(text) = held
-                .first
-                .take()
-                .or_else(|| held.conversation.next_queued())
-        {
-            held.say(&text);
-        }
+        held.dispatch();
         if held.conversation.phase == Phase::Over {
             held.first = None;
             held.session = None;
@@ -822,6 +902,7 @@ impl Service {
         };
         if let Some(held) = self.agents.get_mut(&name) {
             let before = held.presence();
+            held.acknowledge(false);
             held.state = TabState::Ended(code);
             held.session = None;
             self.announce(&name.0, &Update::State(name.1, TabState::Ended(code)));
