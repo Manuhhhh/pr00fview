@@ -177,6 +177,12 @@ pub enum AgentCommand {
     Reclaim {
         tab: u64,
     },
+    /// Take the conversation back to before the prompt at `at` of its entries, forgetting
+    /// that prompt and all that followed. Files are left as they are.
+    Rewind {
+        tab: u64,
+        at: usize,
+    },
     /// Take back the prompt queued at `at`, when it still reads `text`.
     Unqueue {
         tab: u64,

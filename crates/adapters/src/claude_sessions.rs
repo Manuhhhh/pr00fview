@@ -3,6 +3,7 @@
 use pr00fview_core::domain::session::{Happened, Past, ToolState};
 use serde_json::Value;
 use std::{
+    collections::HashMap,
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -143,24 +144,67 @@ pub fn for_user(folder: &Path) -> Vec<Past> {
 }
 
 /// What was said in the conversation `id` of `folder`, as its agent would report it.
-pub fn history(config: &Path, folder: &Path, id: &str) -> Vec<Happened> {
+///
+/// What was rewound is left out. Each prompt is followed by its checkpoint, where known,
+/// and the checkpoint of the next one is returned with it.
+/// With `upto`, nothing after that line is told: it was rewound.
+pub fn history(
+    config: &Path,
+    folder: &Path,
+    id: &str,
+    upto: Option<&str>,
+) -> (Vec<Happened>, Option<String>) {
     // The id names a file of the folder and nothing else.
     if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        return Vec::new();
+        return Default::default();
     }
     let path = place(config, folder).join(format!("{id}.jsonl"));
     let Ok(mut file) = File::open(path) else {
-        return Vec::new();
+        return Default::default();
     };
     let size = file.metadata().map_or(0, |m| m.len());
     let mut told = Vec::new();
+    // Before the first prompt of the whole file there is nothing: it is the empty point.
+    let mut point = (size <= HISTORY).then(String::new);
+    // By the id of each line, what was told and the point right after it.
+    let mut after: HashMap<String, (usize, Option<String>)> = HashMap::new();
+    let mut reached = false;
     for line in lines(&mut file, size.saturating_sub(HISTORY), HISTORY) {
-        // Other lines, such as `api-request-blob`, repeat earlier calls without their results.
-        if line["isSidechain"] == true || !(line["type"] == "user" || line["type"] == "assistant") {
+        if reached {
+            break;
+        }
+        reached = upto.is_some() && line["uuid"].as_str() == upto;
+        let prompted = (line["type"] == "user" && line["isSidechain"] != true)
+            .then(|| prompt(&line))
+            .flatten();
+        // A prompt that does not follow the last line was written after a rewind, which
+        // dropped all that came after the line it does follow.
+        let parent = line["parentUuid"].as_str().filter(|_| prompted.is_some());
+        if let Some((kept, then)) = parent.and_then(|parent| after.get(parent)) {
+            told.truncate(*kept);
+            point.clone_from(then);
+        }
+        if let Some(uuid) = line["uuid"].as_str()
+            && line["type"] == "assistant"
+            && line["isSidechain"] != true
+        {
+            point = Some(uuid.into());
+        }
+        let id = line["uuid"].as_str().map(String::from);
+        let mut keep = |told: &Vec<Happened>, point: &Option<String>| {
+            if let Some(id) = &id {
+                after.insert(id.clone(), (told.len(), point.clone()));
+            }
+        };
+        if let Some(text) = prompted {
+            told.push(Happened::Recalled(text));
+            told.extend(point.take().map(Happened::Checkpoint));
+            keep(&told, &point);
             continue;
         }
-        if let Some(text) = prompt(&line) {
-            told.push(Happened::Recalled(text));
+        // Other lines, such as `api-request-blob`, repeat earlier calls without their results.
+        if line["isSidechain"] == true || !(line["type"] == "user" || line["type"] == "assistant") {
+            keep(&told, &point);
             continue;
         }
         let message = &line["message"];
@@ -192,8 +236,9 @@ pub fn history(config: &Path, folder: &Path, id: &str) -> Vec<Happened> {
                 _ => {}
             }
         }
+        keep(&told, &point);
     }
-    told
+    (told, point)
 }
 
 #[cfg(test)]
@@ -223,8 +268,8 @@ mod tests {
         fs::write(kept.join("one.jsonl"), &said).unwrap();
         fs::write(kept.join("empty.jsonl"), "{}").unwrap();
         let listed = list(&config, folder);
-        let told = history(&config, folder, "one");
-        let outside = history(&config, folder, "../one");
+        let (told, _) = history(&config, folder, "one", None);
+        let (outside, _) = history(&config, folder, "../one", None);
         fs::remove_dir_all(&config).unwrap();
         assert_eq!(
             listed,
@@ -234,7 +279,8 @@ mod tests {
             }]
         );
         assert_eq!(told[0], Happened::Recalled("Fix  the\nbug".into()));
-        assert!(matches!(&told[1], Happened::Said { text, .. } if text == "On it"));
+        assert_eq!(told[1], Happened::Checkpoint(String::new()));
+        assert!(matches!(&told[2], Happened::Said { text, .. } if text == "On it"));
         assert_eq!(
             told.last(),
             Some(&Happened::Recalled("/review this".into()))
@@ -246,7 +292,52 @@ mod tests {
                 ..
             })
         ));
-        assert!(matches!(&told[2], Happened::Tool { title: Some(t), .. } if t == "Bash · ls"));
+        assert!(matches!(&told[3], Happened::Tool { title: Some(t), .. } if t == "Bash · ls"));
         assert!(outside.is_empty());
+    }
+
+    #[test]
+    fn a_rewound_branch_is_not_told_again_and_each_prompt_has_its_checkpoint() {
+        let config = std::env::temp_dir().join(format!("pr00fview-rewound-{}", std::process::id()));
+        let folder = Path::new("/w/app");
+        let kept = place(&config, folder);
+        fs::create_dir_all(&kept).unwrap();
+        let user = |id: &str, parent: &str, text: &str| {
+            serde_json::json!({"type":"user","uuid":id,"parentUuid":parent,
+                "message":{"content":text}})
+            .to_string()
+        };
+        let reply = |id: &str, parent: &str| {
+            serde_json::json!({"type":"assistant","uuid":id,"parentUuid":parent,
+                "message":{"id":id,"content":[{"type":"text","text":id}]}})
+            .to_string()
+        };
+        let said = [
+            user("u1", "", "one"),
+            reply("a1", "u1"),
+            r#"{"type":"attachment","uuid":"x1","parentUuid":"a1"}"#.into(),
+            user("u2", "x1", "two"),
+            reply("a2", "u2"),
+            // Written after going back to before "two".
+            user("u3", "a1", "three"),
+            reply("a3", "u3"),
+        ]
+        .join("\n");
+        fs::write(kept.join("one.jsonl"), said).unwrap();
+        let told = history(&config, folder, "one", None);
+        fs::remove_dir_all(&config).unwrap();
+        let message = |id: &str| Happened::Said {
+            message: id.into(),
+            text: id.into(),
+        };
+        let expected = vec![
+            Happened::Recalled("one".into()),
+            Happened::Checkpoint(String::new()),
+            message("a1"),
+            Happened::Recalled("three".into()),
+            Happened::Checkpoint("a1".into()),
+            message("a3"),
+        ];
+        assert_eq!(told, (expected, Some("a3".into())));
     }
 }

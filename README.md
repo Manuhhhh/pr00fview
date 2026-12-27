@@ -536,6 +536,7 @@ Agent messages are shown as Markdown, and a run of tool calls takes one line tha
 | Command | Effect |
 | --- | --- |
 | `/new`, `/clear` | When the agent is idle, start a fresh conversation in the same tab. |
+| `/undo` | **Claude Code, Codex and Pi.** Go back to before an earlier prompt. The prompts turn over the conversation: **↑** older, **↓** newer, **Enter** goes back and **Esc** closes. Only the conversation goes back, files are left as they are; the text of the prompt returns to the box and the agent forgets what followed. |
 | `/resume` | **Claude Code only.** Continue a past conversation of that folder, read from Claude Code's own files under `~/.claude` (or `CLAUDE_CONFIG_DIR`). |
 | `/model`, `/effort` | Choose a model or reasoning level from the agent’s catalog. The buttons under the box appear when the agent offers choices. |
 | `/permissions` | **Claude Code only.** **Ask**, **Accept edits** or **Plan**. None skips every permission. |

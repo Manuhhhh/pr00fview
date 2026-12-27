@@ -66,6 +66,8 @@ enum Order {
     Reply(u64, Vec<String>),
     Tune(Option<String>, Option<String>),
     Background,
+    Rewind(String),
+    Seed(String),
 }
 
 pub struct Session {
@@ -166,6 +168,14 @@ impl AgentSession for Session {
     fn cancel(&self) {
         let _ = self.orders.try_send(Order::Cancel);
     }
+
+    fn rewind(&self, point: &str) {
+        let _ = self.orders.try_send(Order::Rewind(point.into()));
+    }
+
+    fn seed(&self, point: &str) {
+        let _ = self.orders.try_send(Order::Seed(point.into()));
+    }
 }
 
 /// Starts the agent and opens one session in `cwd`. `tell` receives everything that happens,
@@ -188,7 +198,7 @@ pub(crate) fn start_agent(
     tell: impl Fn(Happened) + Send + Sync + 'static,
     ended: impl FnOnce(Option<i32>) + Send + 'static,
 ) -> io::Result<Session> {
-    let (arguments, provider) = native::provider(agent);
+    let (arguments, provider) = native::provider(agent, chosen);
     let chosen = chosen.iter().map(String::as_str);
     let arguments: Vec<&str> = arguments.iter().copied().chain(chosen).collect();
     launch(
@@ -615,7 +625,11 @@ async fn talk(
                             })?;
                     }
                     Order::Steer(_) => tell(Happened::Steered(false)),
-                    Order::Reply(..) | Order::Background => {}
+                    Order::Reply(..) | Order::Background | Order::Seed(_) => {}
+                    // This protocol takes no checkpoints, so none can be asked of it.
+                    Order::Rewind(_) => {
+                        tell(Happened::Rewound(Err("This agent cannot go back".into())))
+                    }
                     Order::Cancel => {
                         cx.send_notification(CancelNotification::new(session.clone()))?;
                         cancel_asks(&waiting)?;

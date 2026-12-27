@@ -24,6 +24,10 @@ pub(super) enum Input {
     Reply(u64, Vec<String>),
     Tune(Option<String>, Option<String>),
     Background,
+    /// Forget everything from a checkpoint on.
+    Rewind(String),
+    /// The checkpoint of the next prompt of a continued conversation.
+    Seed(String),
     Frame(Value),
 }
 
@@ -41,10 +45,14 @@ pub(super) trait Protocol: Send {
     }
 }
 
-pub(super) fn provider(agent: Agent) -> (&'static [&'static str], Option<Box<dyn Protocol>>) {
+/// `chosen`: what is added to the arguments of this start.
+pub(super) fn provider(
+    agent: Agent,
+    chosen: &[String],
+) -> (&'static [&'static str], Option<Box<dyn Protocol>>) {
     match agent {
         Agent::Codex => (codex::ARGS, Some(Box::<codex::Codex>::default())),
-        Agent::ClaudeCode => (claude::ARGS, Some(Box::<claude::Claude>::default())),
+        Agent::ClaudeCode => (claude::ARGS, Some(Box::new(claude::Claude::new(chosen)))),
         Agent::Pi => (pi::ARGS, Some(Box::<pi::Pi>::default())),
         Agent::OpenCode | Agent::Antigravity => (&["acp"], None),
     }
@@ -92,6 +100,8 @@ pub(super) async fn talk(
                 Ok(Order::Reply(id, answers)) => Some(Input::Reply(id, answers)),
                 Ok(Order::Tune(model, effort)) => Some(Input::Tune(model, effort)),
                 Ok(Order::Background) => Some(Input::Background),
+                Ok(Order::Rewind(point)) => Some(Input::Rewind(point)),
+                Ok(Order::Seed(point)) => Some(Input::Seed(point)),
                 Err(_) => None,
             })
         };

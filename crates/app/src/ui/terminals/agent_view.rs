@@ -53,6 +53,8 @@ pub(in crate::ui) struct Talks {
     /// The groups of tools shown whole, by the id of their first one.
     open: HashSet<String>,
     pub(in crate::ui) scroll: ScrollHandle,
+    /// The prompts `/undo` shows to go back to.
+    pub(super) wheel: Option<super::chat_undo::Wheel>,
     /// The list open over the box, and the row the keys are on.
     menu: Option<Opened>,
     /// The row the keys are on, and the text it was chosen for.
@@ -136,6 +138,7 @@ pub(in crate::ui) enum Menu {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Act {
     New,
+    Undo,
     Open(Menu),
     Resume(String),
     Tune(Option<String>, Option<String>),
@@ -203,6 +206,14 @@ fn commands(c: &Conversation, typed: &str, claude: bool) -> Vec<Choosable> {
             Act::New,
         ),
         ("clear", tr("Igual que /new", "Same as /new"), Act::New),
+        (
+            "undo",
+            tr(
+                "Vuelve atrás en la conversación",
+                "Goes back in the conversation",
+            ),
+            Act::Undo,
+        ),
         (
             "resume",
             tr(
@@ -466,7 +477,7 @@ fn file_card(
 }
 
 /// A message that was sent, as what the user wrote and the lines Pr00fview said in it.
-fn notices(message: &str) -> (String, Vec<&str>) {
+pub(super) fn notices(message: &str) -> (String, Vec<&str>) {
     let ours = |line: &str| line.trim_start().starts_with(SYSTEM);
     let (said, rest): (Vec<&str>, Vec<&str>) = message.lines().partition(|line| ours(line));
     if said.is_empty() {
@@ -629,6 +640,9 @@ impl ReviewView {
         let before = talks.shown.as_ref().filter(|(on, _)| *on == tab);
         if asked.is_some() && asked != before.and_then(|(_, c)| c.asks.first().map(|ask| ask.id)) {
             talks.summoned.set(true);
+        }
+        if other || conversation.phase != Phase::Ready || !conversation.asks.is_empty() {
+            talks.wheel = None;
         }
         let working = conversation.phase == Phase::Working;
         self.terminals.talks.shown = Some((tab, conversation));
@@ -1339,6 +1353,13 @@ impl ReviewView {
                 self.chat_menu(menu, cx);
                 return true;
             }
+            Act::Undo => {
+                if typed {
+                    input.update(cx, |input, cx| input.reset("", cx));
+                }
+                self.open_undo(tab, &c, cx);
+                return true;
+            }
             Act::New => (c.options.clone(), None),
             Act::Resume(id) => (c.options.clone(), Some(id)),
             // Changed where it runs, so a turn under way goes on.
@@ -1425,10 +1446,17 @@ impl ReviewView {
         stroke: &gpui::Keystroke,
         cx: &mut Context<Self>,
     ) -> bool {
+        let held = stroke.modifiers;
+        // Nothing is typed behind the open wheel.
+        if self.wheel().is_some() {
+            return !held.control
+                && !held.platform
+                && stroke.key_char.is_some()
+                && !matches!(stroke.key.as_str(), "enter" | "escape");
+        }
         let Some((tab, _, input)) = self.chat_talk() else {
             return false;
         };
-        let held = stroke.modifiers;
         let listed = self.chat_opened(tab, input.read(cx).text()) == Some(Menu::Model);
         if !listed || held.control || held.platform {
             return false;
@@ -1450,6 +1478,10 @@ impl ReviewView {
 
     /// The keys a shown list takes before the box does.
     pub(in crate::ui) fn menu_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        if let Some(wheel) = self.wheel() {
+            self.wheel_key(wheel, key, cx);
+            return true;
+        }
         let rows = self.chat_rows(cx).len();
         let Some((tab, _, input)) = self.chat_talk() else {
             return false;
@@ -1538,8 +1570,14 @@ impl ReviewView {
                         .text_color(rgb(ink::muted()))
                         .child(choice.about),
                 )
-                .on_click(cx.listener(move |v, _, _, cx| {
+                .on_click(cx.listener(move |v, _, window, cx| {
                     v.chat_choose(Some(at), cx);
+                    // The wheel is turned from the box.
+                    if v.wheel().is_some()
+                        && let Some((.., input)) = v.chat_talk()
+                    {
+                        window.focus(&input.focus_handle(cx), cx);
+                    }
                 }))
         });
         let search = (self.chat_opened(tab, draft) == Some(Menu::Model)).then(|| {
@@ -2024,6 +2062,14 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) -> Div {
         let focus = input.focus_handle(cx);
+        let (press, drag) = (input.clone(), input.clone());
+        // A button's press is its own: it does not place the caret.
+        let button = || {
+            let input = input.clone();
+            move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
+                input.update(cx, |input, _| input.claim_press())
+            }
+        };
         let text = input.read(cx).text().to_owned();
         // Rows on screen, so a long line that wraps makes the box taller too.
         // A low window keeps room for the conversation above it.
@@ -2043,6 +2089,7 @@ impl ReviewView {
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(ink::selected())))
                 .child(icon(mark, color))
+                .on_mouse_down(MouseButton::Left, button())
         };
         let attached = self.terminals.talks.attached.get(&tab);
         let written = !text.trim().is_empty()
@@ -2063,6 +2110,7 @@ impl ReviewView {
             buttons_in_box.push(
                 row()
                     .id("agent-stop")
+                    .on_mouse_down(MouseButton::Left, button())
                     .flex_none()
                     .justify_center()
                     .size(zpx(side))
@@ -2144,7 +2192,15 @@ impl ReviewView {
                     .rounded(zpx(12.))
                     .bg(rgb(ink::panel()))
                     .cursor_text()
-                    .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&focus, cx))
+                    // The text cursor shows all over it, so a press anywhere places
+                    // the caret and a drag selects, also beside the text itself.
+                    .on_mouse_down(MouseButton::Left, move |event, w, cx| {
+                        w.focus(&focus, cx);
+                        press.update(cx, |input, cx| input.press_beside(event, w, cx));
+                    })
+                    .on_mouse_move(move |event, _, cx| {
+                        drag.update(cx, |input, cx| input.drag_beside(event.position, cx));
+                    })
                     .child(
                         round("agent-attach", Icon::Plus, ink::muted())
                             .on_click(cx.listener(move |v, _, _, cx| v.pick_attachments(tab, cx))),
@@ -2317,19 +2373,27 @@ impl ReviewView {
             .py(zpx(12.))
             .when(empty, |el| el.justify_center().child(greeting))
             .when(!empty, |el| {
+                let entries = div()
+                    .id("agent-entries")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(zpx(12.))
+                    .overflow_y_scroll()
+                    .track_scroll(&talks.scroll)
+                    .children(said)
+                    .children(working)
+                    .children(aside);
                 el.child(
                     div()
-                        .id("agent-entries")
+                        .relative()
                         .flex()
                         .flex_col()
                         .flex_1()
                         .min_h_0()
-                        .gap(zpx(12.))
-                        .overflow_y_scroll()
-                        .track_scroll(&talks.scroll)
-                        .children(said)
-                        .children(working)
-                        .children(aside),
+                        .child(entries)
+                        .children(self.chat_wheel()),
                 )
             })
             .children(asks)

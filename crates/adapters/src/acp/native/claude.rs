@@ -59,6 +59,9 @@ pub(super) struct Claude {
     subagents: HashSet<String>,
     /// What each command that runs was said to do, in case it is left running.
     commands: HashMap<String, String>,
+    /// The checkpoint of the next prompt: the last thing it answered, empty in a new
+    /// conversation, and `None` when nothing says where it would go back to.
+    point: Option<String>,
 }
 
 /// The commands and models the initialization answers.
@@ -164,6 +167,19 @@ fn permission(id: &str, allowed: Option<Value>) -> Action {
 }
 
 impl Claude {
+    /// `chosen`: the arguments of [`chosen`] and any added after them.
+    pub(super) fn new(chosen: &[String]) -> Self {
+        let after = |flag: &str| chosen.iter().skip_while(|a| *a != flag).nth(1);
+        let point = match after("--resume-session-at") {
+            Some(point) => Some(point.clone()),
+            None => after("--resume").is_none().then(String::new),
+        };
+        Self {
+            point,
+            ..Self::default()
+        }
+    }
+
     fn request(&mut self, frame: &Value) -> Result<Action, String> {
         let id = frame["request_id"]
             .as_str()
@@ -323,6 +339,10 @@ impl Claude {
         }
         let message = &frame["message"];
         if frame["type"] == "assistant" {
+            // `--resume-session-at` takes this, and drops all that was said after it.
+            if let Some(uuid) = frame["uuid"].as_str() {
+                self.point = Some(uuid.into());
+            }
             let used = &message["usage"];
             let context = [
                 "input_tokens",
@@ -562,7 +582,23 @@ impl Protocol for Claude {
                 self.said = false;
                 self.message.clear();
                 self.streamed = 0;
+                if let Some(point) = &self.point {
+                    out.push(Action::Tell(Happened::Checkpoint(point.clone())));
+                }
+                // Unanswered, going back to before the last answer would also forget this
+                // prompt, which stays shown. A command of its own may answer nothing.
+                if !text.starts_with('/') {
+                    self.point = None;
+                }
                 out.push(user(&text));
+            }
+            // Only starting the process again takes it back.
+            Input::Rewind(_) => {
+                let why = "Claude Code cannot go back while running".into();
+                out.push(Action::Tell(Happened::Rewound(Err(why))));
+            }
+            Input::Seed(point) => {
+                self.point.get_or_insert(point);
             }
             // One it reads too late opens a turn of its own, told as resumed.
             Input::Steer(text) => out.push(user(&text)),

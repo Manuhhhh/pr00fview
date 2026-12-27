@@ -122,6 +122,10 @@ pub(super) struct Pi {
     failure: Option<String>,
     next_ask: u64,
     pending: BTreeMap<u64, String>,
+    /// Whether this run's prompt was already looked up as a checkpoint.
+    marked: bool,
+    /// A fork asked for and not answered.
+    forking: bool,
 }
 
 fn cancelled(id: &str) -> Action {
@@ -218,7 +222,7 @@ impl Pi {
     // Pi handles commands asynchronously. Apply changes between turns, one
     // at a time, so a prompt cannot race set_model or use the previous effort.
     fn advance(&mut self, out: &mut Vec<Action>) {
-        if self.running || self.changing.is_some() {
+        if self.running || self.changing.is_some() || self.forking {
             return;
         }
         if let Some(id) = self.tune.model.take()
@@ -262,6 +266,7 @@ impl Pi {
             self.message += 1;
             self.streamed = 0;
             self.failure = None;
+            self.marked = false;
             out.push(Action::Send(
                 json!({"id":self.prompt_id,"type":"prompt","message":text}),
             ));
@@ -401,6 +406,32 @@ impl Pi {
                 }
                 self.finish(Some("Cancelled".into()), out);
             }
+            Some("get_fork_messages") if frame["id"] == format!("mark-{}", self.turn) => {
+                // Steers are read after the prompt is, so it is still the last one.
+                let messages = data["messages"].as_array();
+                if let Some(id) = messages
+                    .and_then(|m| m.last())
+                    .and_then(|m| m["entryId"].as_str())
+                {
+                    out.push(Action::Tell(Happened::Checkpoint(id.into())));
+                }
+            }
+            Some("fork") if self.forking => {
+                self.forking = false;
+                let done = if !success {
+                    Err(error())
+                } else if data["cancelled"] == true {
+                    Err("an extension of Pi cancelled it".into())
+                } else {
+                    Ok(())
+                };
+                if done.is_ok() {
+                    // The new branch takes the model and level it had then: set ours again.
+                    self.tune.model = self.tune.model.take().or_else(|| self.current.take());
+                    self.tune.effort = self.tune.effort.take().or_else(|| self.effort.clone());
+                }
+                out.push(Action::Tell(Happened::Rewound(done)));
+            }
             Some("parse") => return Err(error()),
             _ => {}
         }
@@ -485,6 +516,13 @@ impl Pi {
                         .ok_or("Pi text delta missing text")?,
                     out,
                 );
+            }
+            // Pi has saved the prompt by now, and nothing tells its entry but asking.
+            Some("message_end") if message["role"] == "user" && !self.marked => {
+                self.marked = true;
+                out.push(Action::Send(
+                    json!({"id":format!("mark-{}",self.turn),"type":"get_fork_messages"}),
+                ));
             }
             Some("message_end") if message["role"] == "assistant" => {
                 // Pi repeats the final text in the message. Some responses have no deltas.
@@ -595,7 +633,17 @@ impl Protocol for Pi {
                 self.finish(Some("Cancelled".into()), &mut out)
             }
             Input::Cancel => {}
-            Input::Mode(_) | Input::Reply(..) | Input::Background => {}
+            Input::Mode(_) | Input::Reply(..) | Input::Background | Input::Seed(_) => {}
+            Input::Rewind(_) if self.running || self.changing.is_some() || self.forking => {
+                let why = "Pi cannot go back now".into();
+                out.push(Action::Tell(Happened::Rewound(Err(why))));
+            }
+            Input::Rewind(entry) => {
+                self.forking = true;
+                out.push(Action::Send(
+                    json!({"id":"fork","type":"fork","entryId":entry}),
+                ));
+            }
             Input::Frame(frame) => self.event(&frame, &mut out)?,
         }
         self.advance(&mut out);
