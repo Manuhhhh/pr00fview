@@ -5,13 +5,13 @@
 //! report <text> | wait |
 //! status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>]
 //! [--branch <branch>] | task list [--pending | --all | --batch <name>] | task done <number> |
-//! command set <label> <command> [--overrides] [--allow-args] [--kind <category>] | command run <label> [--wait] [-- <args...>] | command stop <number> |
+//! command set <label> <command> [--overrides] [--allow-args] [--kind <category>] | command run <label> [--wait [--verbose]] [-- <args...>] | command stop <number> |
 //! command list [--all] | worktree list | worktree remove <branch or folder>]`.
 use std::path::PathBuf;
 
 use pr00fview_core::{application::workspace::Target, domain::commands::Kind};
 
-pub const USAGE: &str = "usage: pr00fview [--welcome] [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> [--task <number>] | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task list [--pending | --all | --batch <name>] | task done <number> | command set <label> <command> [--overrides] [--allow-args] [--kind build|run|lint|check|test|debug] | command run <label> [--wait] [-- <args...>] | command stop <number> | command list [--all] | worktree list | worktree remove <branch or folder>]";
+pub const USAGE: &str = "usage: pr00fview [--welcome] [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> [--task <number>] | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task list [--pending | --all | --batch <name>] | task done <number> | command set <label> <command> [--overrides] [--allow-args] [--kind build|run|lint|check|test|debug] | command run <label> [--wait [--verbose]] [-- <args...>] | command stop <number> | command list [--all] | worktree list | worktree remove <branch or folder>]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -60,9 +60,9 @@ pub enum Mode {
 /// Which tasks `task list` prints.
 #[derive(Debug, PartialEq, Eq)]
 pub enum TaskView {
-    /// The batches with something left.
+    /// Unfinished tasks and counts of finished batches.
     Open,
-    /// Only the tasks not done.
+    /// Unfinished tasks without the finished batch summary.
     Pending,
     All,
     Batch(String),
@@ -82,6 +82,7 @@ pub enum CommandMode {
         label: String,
         /// Until the command ends.
         wait: bool,
+        verbose: bool,
         args: Vec<String>,
     },
     Stop(u64),
@@ -233,6 +234,10 @@ fn command_mode(args: &[String]) -> Option<CommandMode> {
                 [flag, rest @ ..] if flag == "--wait" => (true, rest),
                 _ => (false, flags),
             };
+            let (verbose, rest) = match rest {
+                [flag, rest @ ..] if wait && flag == "--verbose" => (true, rest),
+                _ => (false, rest),
+            };
             let args = match rest {
                 [] => Vec::new(),
                 [separator, args @ ..] if separator == "--" => args.to_vec(),
@@ -241,6 +246,7 @@ fn command_mode(args: &[String]) -> Option<CommandMode> {
             Some(CommandMode::Run {
                 label: label.clone(),
                 wait,
+                verbose,
                 args,
             })
         }
@@ -525,8 +531,22 @@ mod tests {
             asked(CommandMode::Run {
                 label: "test".into(),
                 wait: true,
+                verbose: false,
                 args: argv(&["--wait", "", "a b", "--"])
             })
+        );
+        assert_eq!(
+            parsed(&["--agents", "command", "run", "test", "--wait", "--verbose"]),
+            asked(CommandMode::Run {
+                label: "test".into(),
+                wait: true,
+                verbose: true,
+                args: vec![],
+            })
+        );
+        assert_eq!(
+            parsed(&["--agents", "command", "run", "test", "--verbose"]),
+            None
         );
         assert_eq!(
             parsed(&["--agents", "command", "run", "test", "extra"]),
@@ -562,6 +582,7 @@ mod tests {
             asked(CommandMode::Run {
                 label: "test".into(),
                 wait: false,
+                verbose: false,
                 args: vec![],
             })
         );

@@ -533,7 +533,11 @@ fn tasks_are_listed_and_spawn_links_one_and_tells_what_is_open() {
         said.contains("Other terminals: 1 open, 1 working."),
         "{said}"
     );
-    assert!(said.contains("pr00fview --agents task list"), "{said}");
+    assert!(
+        !said.contains("[done]:") && !said.contains("command set"),
+        "{said}"
+    );
+    let said = agents(&["worktree", "list"]);
     assert!(
         said.contains(&format!(
             "{} [done]: unused, can be removed",
@@ -550,6 +554,8 @@ fn tasks_are_listed_and_spawn_links_one_and_tells_what_is_open() {
 
     let other = sandbox.worktree("other");
     let said = succeeded(&sandbox.remove("done"));
+    assert!(!said.contains("[other]:"), "{said}");
+    let said = agents(&["worktree", "list"]);
     assert!(
         said.contains(&format!(
             "{} [other]: unused, can be removed",

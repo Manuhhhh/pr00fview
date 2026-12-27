@@ -93,36 +93,26 @@ pub fn refused_without_ai() -> Option<i32> {
 
 /// How agents are told to use declared commands.
 const USE_COMMANDS: &str = "Builds, tests, lint, installs, benchmarks and anything heavy or over \
-    about 30 s go through the command queue, which runs them in turn to spare the machine and shows \
-    them in Commands; quick things stay in your shell. First check `pr00fview --agents command \
-    list`, declare what is missing with `pr00fview --agents command set`, adding `--kind \
-    build|run|lint|check|test|debug` so that the button of that category lists it, then run \
-    `pr00fview --agents command run <label> --wait`: it waits its turn and until it ends, prints \
-    the outcome and the last log lines and exits with the command's exit code. It may take long, \
-    so give it a long tool timeout or run it in the background; ending the wait does not end the \
-    command. Leave out `--wait` for what stays up, such as a server. A new line runs only once the \
-    user approves it: tell them and go on with other work. Delete worktrees only with \
-    `pr00fview --agents worktree remove <branch or folder>`, never with `rm` or \
-    `git worktree remove`.";
+    about 30 s go through the command queue (shows them in Commands). Check \
+    `pr00fview --agents command list`. Reuse a matching --allow-args base with \
+    `pr00fview --agents command run <label> --wait -- <args...>` (omit -- and args for fixed \
+    commands). Allow a long timeout. Ending the wait leaves it running. For missing \
+    commands use `pr00fview --agents command set \
+    <label> <line> --kind build|run|lint|check|test|debug`. Tell the user if approval is needed \
+    and continue other work. Remove worktrees only via `pr00fview --agents worktree remove \
+    <branch or folder>`.";
 
-/// What an orchestrator is told besides the news.
-const KEEP_SPAWNING: &str = "Keep spawning the pending work while you review a report.";
-
-/// How agents are told to keep the task list.
-const READ_TASKS: &str = "Before adding a task, read the list with `pr00fview --agents task list` \
-    to choose its batch and not add it twice. Keep work visible in Tasks, including work given \
-    to internal subagents. Record missing work with `pr00fview --agents task add`. Link each \
-    worker with `spawn --task <number>` when available. The orchestrator marks verified work \
-    with `pr00fview --agents task done <number>`.";
+const READ_TASKS: &str = "Before adding a task, read the list (`pr00fview --agents task list`). \
+    Reuse tasks or `pr00fview --agents task add <title> --batch <name>`, including subagent \
+    work. Link with `spawn --task <number>`. The orchestrator marks verified tasks done.";
 
 /// What a worker is told besides its task.
 fn brief(task: &str, branch: &str, instructions: Option<&str>) -> String {
     let mut brief = format!(
         "# Task on branch {branch}\n\n{task}\n\n## How to work\n\n\
-         - You are in a worktree of your own on that branch. Commit your work there.\n\
+         - Commit in this worktree.\n\
          - Do not merge, push or touch other worktrees.\n\
-         - Always finish by reporting, also when you failed or could not go on. Before you end \
-         your last turn, run:\n  \
+         - Always finish by reporting, also when you failed or got blocked. Run \
          `pr00fview --agents report \"<what you did, the commit, what you checked, what is left>\"`\n\
          - {USE_COMMANDS}\n- {READ_TASKS}\n"
     );
@@ -192,7 +182,6 @@ pub fn spawn(branch: &str, task: &str, id: Option<u64>) -> i32 {
     if let Some((id, project)) = id.zip(project) {
         link_task(&project, id, &branch);
     }
-    print_worktrees();
     0
 }
 
@@ -272,7 +261,7 @@ fn open(env: &verify_core::terminal::Env, branch: &str, saved: &Path) -> Result<
         Ok(counts) => {
             println!(
                 "Opened a worker on branch {} in {folder}. Run pr00fview --agents wait to \
-                 hear from it. {KEEP_SPAWNING}\n{USE_COMMANDS}\n{READ_TASKS}",
+                 hear from it.",
                 plan.branch
             );
             if let Some(counts) = counts {
@@ -491,7 +480,7 @@ fn task_lines(list: &TaskList, workers: &HashMap<String, WorkerAt>, view: &TaskV
             batch.tasks.len()
         );
         for task in batch.tasks {
-            if *view == TaskView::Pending && task.done {
+            if matches!(view, TaskView::Open | TaskView::Pending) && task.done {
                 continue;
             }
             if matches!(view, TaskView::Open | TaskView::Pending) && shown == MAX_TASKS {
@@ -631,22 +620,6 @@ fn worktree_lines(root: &Path, listed: Vec<Worktree>, terminals: &[PathBuf]) -> 
     out
 }
 
-/// Reminds whoever created or removed a worktree of those there are. That is done already:
-/// when they cannot be read, it is only said.
-fn print_worktrees() {
-    let Ok((root, listed, terminals)) = surroundings() else {
-        return;
-    };
-    let hint = match switched_off(AiFeature::Close, Refused::CloseOff) {
-        None => {
-            " (remove the unused ones with `pr00fview --agents worktree remove <branch or folder>`)"
-        }
-        Some(_) => "",
-    };
-    println!("Worktrees{hint}:");
-    print!("{}", worktree_lines(&root, listed, &terminals));
-}
-
 pub fn worktree_remove(target: &str) -> i32 {
     // Removing what a worker left is part of closing it.
     if let Some(off) = switched_off(AiFeature::Close, Refused::CloseOff) {
@@ -687,7 +660,6 @@ pub fn worktree_remove(target: &str) -> i32 {
             if !loss.ignored.is_empty() {
                 println!("Its ignored files went with it: {}", named(&loss.ignored));
             }
-            print_worktrees();
             0
         }
         Err(why) => {
@@ -842,7 +814,7 @@ pub fn command_set(
     }
 }
 
-pub fn command_run(label: &str, wait: bool, args: &[String]) -> i32 {
+pub fn command_run(label: &str, wait: bool, verbose: bool, args: &[String]) -> i32 {
     if !pr00fview_core::domain::commands::valid_args(args) {
         eprintln!("pr00fview: at most 128 visible single-line arguments and 1024 characters total");
         return 2;
@@ -862,7 +834,7 @@ pub fn command_run(label: &str, wait: bool, args: &[String]) -> i32 {
         Ok((id, before))
     });
     match done {
-        Ok((id, before)) if wait => wait_command(&env, id, &before),
+        Ok((id, before)) if wait => wait_command(&env, id, &before, verbose),
         Ok((id, _)) => {
             println!(
                 "Queued command {id}. Run pr00fview --agents command list to see how it goes."
@@ -876,8 +848,7 @@ pub fn command_run(label: &str, wait: bool, args: &[String]) -> i32 {
 /// How often a waited command is looked at.
 const LOOK: Duration = Duration::from_millis(500);
 
-fn wait_command(env: &verify_core::terminal::Env, id: u64, before: &Before) -> i32 {
-    println!("Queued command {id}; waiting for it to end. Ending this wait does not stop it.");
+fn wait_command(env: &verify_core::terminal::Env, id: u64, before: &Before, verbose: bool) -> i32 {
     let mut warned = false;
     let mut first = true;
     let list = || {
@@ -897,7 +868,7 @@ fn wait_command(env: &verify_core::terminal::Env, id: u64, before: &Before) -> i
     });
     match ended {
         Ok(ended) => {
-            let (said, code) = command_wait::outcome(id, &ended);
+            let (said, code) = command_wait::outcome(id, &ended, verbose);
             print!("{said}");
             code
         }
@@ -938,14 +909,53 @@ fn listing_of(mut entries: Vec<CommandEntry>, folder: Option<&Path>) -> String {
         entries.retain(|e| resolved(e.declaration.folder.clone()) == folder);
     }
     let elsewhere = total - entries.len();
-    let mut out = match entries.is_empty() && elsewhere > 0 {
-        true => "No command is declared for this folder.\n".into(),
-        false => listing(&entries),
+    let mut out = if entries.is_empty() && elsewhere > 0 {
+        "No command is declared for this folder.\n".into()
+    } else if folder.is_some() && !entries.is_empty() {
+        compact_listing(&entries)
+    } else {
+        listing(&entries)
     };
     if elsewhere > 0 {
         let _ = writeln!(
             out,
             "Declared in other folders, not shown: {elsewhere}. command list --all shows them."
+        );
+    }
+    out
+}
+
+fn compact_listing(entries: &[CommandEntry]) -> String {
+    let mut out = String::new();
+    for entry in entries {
+        let d = &entry.declaration;
+        let approval = if d.approved {
+            "approved"
+        } else {
+            "needs approval"
+        };
+        let args = if d.allow_args { " --allow-args" } else { "" };
+        let state = match entry.run {
+            Some(run) if !run.running => "queued".into(),
+            Some(run) => {
+                let warning = if run.overdue { " overdue" } else { "" };
+                format!("running {}{warning}", duration(run.elapsed))
+            }
+            None => match d.last {
+                None => "idle".into(),
+                Some(Outcome::Passed(_)) => "passed".into(),
+                Some(Outcome::Failed(Some(code), _)) => format!("failed (exit {code})"),
+                Some(Outcome::Failed(None, _)) => "failed".into(),
+                Some(Outcome::Stopped(_)) => "stopped".into(),
+            },
+        };
+        let _ = writeln!(
+            out,
+            "{}. {} [{}{args}, {approval}, {state}] {}",
+            d.id,
+            d.label,
+            d.kind.name(),
+            d.command
         );
     }
     out
@@ -1093,9 +1103,6 @@ fn tidings(news: &News) -> String {
             );
         }
         out.push('\n');
-    }
-    if !news.reports.is_empty() || !news.silent.is_empty() {
-        let _ = writeln!(out, "{KEEP_SPAWNING}\n{USE_COMMANDS}\n{READ_TASKS}\n");
     }
     if news.workers.is_empty() {
         out.push_str("No worker is open.\n");
@@ -1389,8 +1396,15 @@ mod tests {
         let one = shown(TaskView::Batch("done".into()));
         assert!(one.contains("old") && !one.contains("new"), "{one}");
         assert_eq!(shown(TaskView::Batch("none".into())), "No batch of that name.\n");
+        let mut list = TaskList::default();
         list.add("finished", Some("open"), None);
-        list.finish(u64::try_from(MAX_TASKS).unwrap() + 3);
+        list.finish(1);
+        list.add("new (after 1)", Some("open"), None);
+        let open = task_lines(&list, &HashMap::new(), &TaskView::Open);
+        assert!(open.contains("Batch open (1 of 2 done)") && !open.contains("[done]"));
+        assert!(open.contains("- 2 [pending] new (after 1)"));
+        let all = task_lines(&list, &HashMap::new(), &TaskView::All);
+        assert!(all.contains("[done] finished"));
         let pending = task_lines(&list, &HashMap::new(), &TaskView::Pending);
         assert!(!pending.contains("[done]") && !pending.contains("old"), "{pending}");
         assert!(pending.contains("- 2 [pending] new"), "{pending}");
@@ -1486,6 +1500,8 @@ mod orchestration_tests {
         assert!(told.contains("Before adding a task, read the list"));
         assert!(told.contains("pr00fview --agents task add"));
         assert!(told.contains("shows them in Commands"));
+        assert!(told.contains("--allow-args"));
+        assert!(told.contains("--wait -- <args...>"));
         assert!(told.contains("heavy or over about 30 s go through the command queue"));
         assert!(told.contains("command run <label> --wait"));
         assert!(told.contains("--kind build|run|lint|check|test"));
@@ -1502,10 +1518,8 @@ mod orchestration_tests {
         });
         assert_eq!(
             told,
-            format!(
-                "The worker in /w/a finished without a report: nothing says how it went.\n\n\
-                 {KEEP_SPAWNING}\n{USE_COMMANDS}\n{READ_TASKS}\n\nNo worker is open.\n"
-            )
+            "The worker in /w/a finished without a report: nothing says how it went.\n\n\
+             No worker is open.\n"
         );
     }
 
@@ -1531,13 +1545,10 @@ mod orchestration_tests {
         });
         assert_eq!(
             told,
-            format!(
-                "Report of the worker in /w/a (its claim, not proof: check it):\ndone\n\n\
-                 {KEEP_SPAWNING}\n{USE_COMMANDS}\n{READ_TASKS}\n\n\
-                 - /w/a: waiting for the user: ask them to answer in its terminal\n\
-                 - /w/b: its terminal ended\n\
-                 - /w/c: its agent left, its shell is still open\n"
-            )
+            "Report of the worker in /w/a (its claim, not proof: check it):\ndone\n\n\
+             - /w/a: waiting for the user: ask them to answer in its terminal\n\
+             - /w/b: its terminal ended\n\
+             - /w/c: its agent left, its shell is still open\n"
         );
         assert_eq!(tidings(&News::default()), "No worker is open.\n");
         assert_eq!(
@@ -1718,6 +1729,20 @@ mod brief_tests {
     }
 
     #[test]
+    fn command_list_defaults_to_one_line_and_all_keeps_details() {
+        let mut reusable = entry(false, None);
+        reusable.declaration.allow_args = true;
+        reusable.declaration.args = vec!["unit".into()];
+        let folder = reusable.declaration.folder.clone();
+        assert_eq!(
+            listing_of(vec![reusable.clone()], Some(&folder)),
+            "3. test [test --allow-args, needs approval, failed (exit 2)] make test\n"
+        );
+        let all = listing_of(vec![reusable], None);
+        assert!(all.contains("last arguments: [\"unit\"]") && all.contains("3.log"));
+    }
+
+    #[test]
     fn a_command_is_listed_with_its_state_its_times_and_its_log() {
         assert_eq!(listing(&[]), "No command is declared.\n");
         assert_eq!(
@@ -1740,6 +1765,9 @@ mod brief_tests {
             ..run
         };
         assert!(listing(&[entry(true, Some(queued))]).contains("   queued\n"));
+        let compact = compact_listing(&[entry(true, Some(run)), entry(true, Some(queued))]);
+        assert!(compact.contains("approved, running 4 min overdue"));
+        assert!(compact.contains("approved, queued"));
         let told = tidings(&News {
             overdue: vec![entry(true, Some(run))],
             ..News::default()
