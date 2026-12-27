@@ -60,6 +60,7 @@ pub(super) struct Client {
     agent_resume: bool,
     agent_mode: bool,
     command_kinds: bool,
+    command_args: bool,
     /// Apply a disconnected choice of Ask before the service restores permissions.
     ask_on_connect: bool,
     supports_ask_on_connect: bool,
@@ -134,6 +135,7 @@ impl Client {
             agent_resume: false,
             agent_mode: false,
             command_kinds: false,
+            command_args: false,
             ask_on_connect: false,
             supports_ask_on_connect: false,
             shutdown: false,
@@ -247,6 +249,7 @@ impl Client {
         self.agent_restart = welcome["agent_restart"] == true;
         self.agent_resume = welcome["agent_resume"] == true;
         self.agent_mode = welcome["agent_mode"] == true;
+        self.command_args = welcome["command_args"] == true;
         self.command_kinds = welcome["command_kinds"] == true;
         self.supports_ask_on_connect = welcome["ask_on_connect"] == true;
         self.shutdown = welcome["shutdown"] == true;
@@ -421,8 +424,15 @@ impl Client {
                 )));
                 return;
             }
-            Command::Commands(CommandAction::Add { .. })
-                if !self.command_kinds && matches!(self.connection, Connection::Up { .. }) =>
+            Command::Commands(action)
+                if matches!(self.connection, Connection::Up { .. })
+                    && match action {
+                        CommandAction::Add { .. } => !self.command_kinds,
+                        CommandAction::ApproveWithArgs { .. }
+                        | CommandAction::AddWithArgs { .. }
+                        | CommandAction::RunWithArgs { .. } => !self.command_args,
+                        _ => false,
+                    } =>
             {
                 self.push(Update::Failed(Fault::Service(
                     "The terminal service is older than this window; restart it to use this."

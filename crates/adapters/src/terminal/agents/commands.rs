@@ -38,12 +38,42 @@ pub fn declare(
     id(&command(env, kind.map(|_| "command_kinds"), question)?)
 }
 
+/// Requests separate approval for a base that accepts arbitrary literal arguments.
+pub fn declare_with_args(
+    env: &Env,
+    folder: &Path,
+    label: &str,
+    line: &str,
+    overrides: bool,
+    kind: Option<Kind>,
+) -> Result<u64, Error> {
+    let question = json!({
+        "do": "command", "what": "declare_args", "folder": folder.to_string_lossy(),
+        "label": label, "command": line, "overrides": overrides,
+        "kind": kind.map(Kind::name),
+    });
+    id(&command(env, Some("command_args"), question)?)
+}
+
 /// Queues the approved command of `label` in `folder`.
 pub fn run_command(env: &Env, folder: &Path, label: &str) -> Result<u64, Error> {
     let question = json!({
         "do": "command", "what": "run", "folder": folder.to_string_lossy(), "label": label,
     });
     id(&command(env, None, question)?)
+}
+
+/// Sends literal arguments only to services that understand them.
+pub fn run_command_with_args(
+    env: &Env,
+    folder: &Path,
+    label: &str,
+    args: &[String],
+) -> Result<u64, Error> {
+    let question = json!({
+        "do": "command", "what": "run_args", "args": args, "folder": folder.to_string_lossy(), "label": label,
+    });
+    id(&command(env, Some("command_args"), question)?)
 }
 
 /// Stops a command this terminal, or one of its workers, asked for.
@@ -69,6 +99,16 @@ mod tests {
 
     #[test]
     fn a_service_from_before_categories_is_not_given_one_to_ignore() {
+        unsupported(|env| declare(env, Path::new("/w"), "dev", "d", false, Some(Kind::Run)));
+    }
+
+    #[test]
+    fn older_services_never_receive_a_reusable_base_or_drop_arguments() {
+        unsupported(|env| declare_with_args(env, Path::new("/w"), "dev", "d", false, None));
+        unsupported(|env| run_command_with_args(env, Path::new("/w"), "dev", &["".into()]));
+    }
+
+    fn unsupported(request: impl FnOnce(&Env) -> Result<u64, Error>) {
         let runtime = tempfile::tempdir().unwrap();
         let env = Env::from([
             ("XDG_RUNTIME_DIR".into(), runtime.path().into()),
@@ -81,7 +121,7 @@ mod tests {
             wire::write_frame(&mut client, &json!({"welcome": wire::VERSION})).unwrap();
             wire::read_frame(&mut client).is_ok()
         });
-        let done = declare(&env, Path::new("/w"), "dev", "d", false, Some(Kind::Run));
+        let done = request(&env);
         assert!(matches!(done, Err(Error::Unsupported)), "{done:?}");
         assert!(!service.join().unwrap(), "it was declared anyway");
     }

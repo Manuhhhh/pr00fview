@@ -2786,6 +2786,55 @@ fn a_command_added_in_a_window_is_listed_approved() {
 }
 
 #[test]
+fn reusable_command_runs_literal_arguments_and_can_run_without_them() {
+    let mut sandbox = Sandbox::new();
+    let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
+    let me = inside(1);
+    let work = sandbox.work().canonicalize().unwrap();
+    let base = "echo fixed";
+    agents::declare_with_args(&me, &work, "test", base, false, None).unwrap();
+    seen.until(&host, "the base", |s| {
+        commands(s)
+            .first()
+            .is_some_and(|e| e.declaration.allow_args)
+    });
+    approve(&host, &commands(&seen)[0]);
+    refused(
+        agents::run_command(&me, &work, "test"),
+        agents::Refused::NotApproved,
+    );
+    host.send(Command::Commands(CommandAction::ApproveWithArgs {
+        folder: work.clone(),
+        label: "test".into(),
+        command: base.into(),
+        overrides: false,
+        kind: Kind::Test,
+    }));
+    seen.until(&host, "approval with arguments", |s| {
+        commands(s)[0].declaration.approved
+    });
+    let args = vec!["a b".into(), "".into(), "$(touch ran)".into()];
+    agents::run_command_with_args(&me, &work, "test", &args).unwrap();
+    seen.until(&host, "literal arguments", |s| {
+        commands(s)[0].declaration.last.is_some()
+    });
+    let entry = &agents::listed(&me).unwrap()[0];
+    assert_eq!(entry.declaration.args, args);
+    let log = entry.log.as_ref().unwrap();
+    assert_eq!(
+        fs::read_to_string(log).unwrap(),
+        "fixed a b  $(touch ran)\n"
+    );
+    assert!(!work.join("ran").exists());
+    agents::run_command(&me, &work, "test").unwrap();
+    seen.until(&host, "no arguments", |s| {
+        let entry = &commands(s)[0];
+        entry.run.is_none() && entry.declaration.args.is_empty() && entry.declaration.last.is_some()
+    });
+    assert_eq!(fs::read_to_string(log).unwrap(), "fixed\n");
+}
+
+#[test]
 fn a_declared_command_runs_only_as_the_user_approved_it() {
     let mut sandbox = Sandbox::new();
     let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
@@ -5365,16 +5414,23 @@ fn a_window_from_before_categories_can_approve_a_command_of_another_one() {
     };
     frame(&mut old, &approve("make other", false));
     frame(&mut old, &approve("make", true));
-    // Wait for a reply on the same connection, after both stale approvals.
-    frame(&mut old, r#"{"do":"processes","tabs":[]}"#);
-    loop {
-        let reply = read_reply(&mut old);
-        assert!(!reply.is_empty());
-        if reply.contains(r#""is":"processes""#) {
-            break;
+    let flush = |old: &mut _| {
+        frame(old, r#"{"do":"processes","tabs":[]}"#);
+        loop {
+            let reply = read_reply(old);
+            assert!(!reply.is_empty());
+            if reply.contains(r#""is":"processes""#) {
+                break;
+            }
         }
-    }
+    };
+    flush(&mut old);
     assert!(!agents::listed(&me).unwrap()[0].declaration.approved);
+    agents::declare_with_args(&me, &work, "compile", "make", false, Some(Kind::Build)).unwrap();
+    frame(&mut old, &approve("make", false));
+    flush(&mut old);
+    assert!(!agents::listed(&me).unwrap()[0].declaration.approved);
+    agents::declare(&me, &work, "compile", "make", false, Some(Kind::Build)).unwrap();
     frame(&mut old, &approve("make", false));
     until("the yes", || {
         agents::listed(&me).unwrap()[0].declaration.approved

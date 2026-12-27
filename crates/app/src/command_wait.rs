@@ -141,6 +141,8 @@ mod tests {
     fn entry(last: Option<Outcome>, running: Option<bool>, log: Option<&Path>) -> CommandEntry {
         CommandEntry {
             declaration: Declaration {
+                allow_args: false,
+                args: vec![],
                 id: 1,
                 folder: "/w".into(),
                 label: "test".into(),

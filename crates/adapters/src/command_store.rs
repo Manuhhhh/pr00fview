@@ -4,7 +4,7 @@ use crate::{
     per_folder::PerFolder,
     platform::{self, Folder},
     preferences,
-    terminal::{declaration_value, read_declaration, read_kind},
+    terminal::{declaration_value, line_value, read_declaration, read_kind, read_line},
 };
 use pr00fview_core::domain::commands::{Declaration, Grant, Limit, Place};
 use serde_json::{Value, json};
@@ -47,19 +47,21 @@ fn grant_value(grant: &Grant) -> Value {
     json!({
         "repository": grant.place.repository.to_string_lossy(),
         "within": grant.place.within.to_string_lossy(),
-        "label": grant.label, "command": grant.command, "overrides": grant.overrides,
+        "label": grant.label, "command": line_value(&grant.command, grant.allow_args), "overrides": grant.overrides,
         "kind": grant.kind.name(),
     })
 }
 
 fn read_grant(value: &Value) -> Option<Grant> {
+    let (command, allow_args) = read_line(&value["command"])?;
     Some(Grant {
         place: Place {
             repository: value["repository"].as_str()?.into(),
             within: value["within"].as_str()?.into(),
         },
         label: value["label"].as_str()?.into(),
-        command: value["command"].as_str()?.into(),
+        command,
+        allow_args,
         overrides: value["overrides"].as_bool()?,
         kind: read_kind(&value["kind"], value["label"].as_str()?),
     })
@@ -128,6 +130,27 @@ pub(crate) fn trim_log(path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use pr00fview_core::domain::commands::Kind;
+
+    #[test]
+    fn reusable_commands_store_the_last_arguments_but_grant_only_the_base() {
+        let stored = br#"{"version":1,"commands":[
+            {"id":1,"folder":"/w","label":"test","command":{"base":"make test"},
+             "overrides":false,"approved":true,"args":["a b",""],"last":["passed",5]}],
+            "grants":[{"repository":"/w","within":"","label":"test","command":{"base":"make test"},
+             "overrides":false}]}"#;
+        let (declarations, grants) = decode(stored).unwrap();
+        let d = &declarations[0];
+        assert!(d.allow_args && d.approved && d.last.is_some());
+        assert_eq!(d.args, ["a b", ""]);
+        let value = declaration_value(d);
+        assert!(!value["command"].is_string());
+        assert_eq!(read_declaration(&value).as_ref(), Some(d));
+        let grant = &grants.unwrap()[0];
+        assert!(grant.allow_args);
+        let value = grant_value(grant);
+        assert!(!value["command"].is_string() && value.get("args").is_none());
+        assert_eq!(read_grant(&value).as_ref(), Some(grant));
+    }
 
     #[test]
     fn what_was_stored_without_a_category_takes_that_of_its_label() {

@@ -93,7 +93,12 @@ impl Commands {
     /// The command `id` as it is queued or running, or else as it is declared.
     fn entry(&self, id: u64) -> Option<CommandEntry> {
         let replaced = self.queue.replaced(id);
-        let declaration = replaced.or_else(|| self.queue.declaration(id))?.clone();
+        let mut declaration = replaced.or_else(|| self.queue.declaration(id))?.clone();
+        // Keep the completed arguments paired with their outcome on disk, even
+        // if another command causes a save while this one waits or runs.
+        if let Some(run) = self.queue.run(id) {
+            declaration.args.clone_from(&run.args);
+        }
         let process = self.processes.get(&id);
         let run = self.queue.run(id).map(|run| Progress {
             running: run.running,
@@ -148,15 +153,9 @@ fn folders(queue: &Queue) -> Vec<(u64, PathBuf)> {
     all.map(|d| (d.id, d.folder.clone())).collect()
 }
 
-/// Starts `line` in `folder` through the user's shell, writing what it prints to `log`.
-fn spawn(
-    env: &endpoint::Env,
-    line: &str,
-    folder: &Path,
-    log: std::fs::File,
-) -> io::Result<platform::Leader> {
+fn shell_command(env: &endpoint::Env, line: &str) -> Command {
     #[cfg(unix)]
-    let mut command = {
+    {
         let shell = env
             .get(std::ffi::OsStr::new("SHELL"))
             .map(std::path::PathBuf::from)
@@ -165,9 +164,9 @@ fn spawn(
         let mut command = Command::new(shell);
         command.arg("-c").arg(line);
         command
-    };
+    }
     #[cfg(windows)]
-    let mut command = {
+    {
         use std::os::windows::process::CommandExt;
         // Absolute: the folder of a project is searched for a bare name.
         let shell = env
@@ -178,9 +177,33 @@ fn spawn(
         let mut command = Command::new(shell);
         command.raw_arg(format!("/d /s /c \"{line}\""));
         command
+    }
+}
+
+fn spawn(
+    env: &endpoint::Env,
+    declared: &Declaration,
+    args: &[String],
+    log: std::fs::File,
+) -> io::Result<platform::Leader> {
+    let mut command = if declared.allow_args {
+        let mut words = declared.command.split_whitespace();
+        let program = words.next().ok_or(io::ErrorKind::InvalidInput)?;
+        // Windows routes batch files through cmd.exe, which interprets arguments.
+        #[cfg(windows)]
+        if matches!(Path::new(program).extension().and_then(|s| s.to_str()),
+            Some(ext) if ext.eq_ignore_ascii_case("bat") || ext.eq_ignore_ascii_case("cmd"))
+        {
+            return Err(io::Error::other("arguments require a native executable"));
+        }
+        let mut command = Command::new(program);
+        command.args(words).args(args);
+        command
+    } else {
+        shell_command(env, &declared.command)
     };
     command
-        .current_dir(folder)
+        .current_dir(&declared.folder)
         .env_clear()
         .envs(endpoint::shell_env(env))
         .env_remove(agents::TERMINAL_VARIABLE)
@@ -230,6 +253,7 @@ impl Service {
                 command,
                 overrides,
                 kind,
+                allow_args,
             } => {
                 // One way to write each folder: an approval is of that folder, not of a
                 // link that may point elsewhere later.
@@ -238,7 +262,8 @@ impl Service {
                 };
                 let queue = &mut self.commands.queue;
                 queue.make_room(|folder| !folder.exists());
-                let declared = queue.declare_as(&folder, &label, &command, overrides, kind);
+                let declared =
+                    queue.declare_mode(&folder, &label, &command, overrides, kind, allow_args);
                 if declared.is_ok() {
                     if let Some(place) = repository_place::place(&folder) {
                         queue.cover(&folder, &label, &place);
@@ -247,14 +272,31 @@ impl Service {
                 }
                 done(declared.map_err(refused))
             }
-            Ask::Run { folder, label } => {
+            Ask::Run {
+                folder,
+                label,
+                args,
+                supports_args,
+            } => {
                 let by = Asker {
                     list: list.to_owned(),
                     tab: from,
                 };
                 let folder = platform::known_path(&folder);
                 self.cover(&folder, &label);
-                done(self.enqueue(&folder, &label, Some(by)).map_err(refused))
+                if !supports_args
+                    && self
+                        .commands
+                        .queue
+                        .named(&folder, &label)
+                        .is_some_and(|d| d.allow_args)
+                {
+                    return done(Err(Refused::InvalidCommand));
+                }
+                done(
+                    self.enqueue(&folder, &label, Some(by), None, args)
+                        .map_err(refused),
+                )
             }
             Ask::Stop(id) => {
                 let me = (list.to_owned(), from);
@@ -273,9 +315,25 @@ impl Service {
     }
 
     /// What the user did in a window.
-    pub(super) fn command_action(&mut self, action: CommandAction, legacy: bool) {
+    pub(super) fn command_action(
+        &mut self,
+        action: CommandAction,
+        legacy: bool,
+        supports_args: bool,
+    ) {
+        let allow_args = matches!(
+            action,
+            CommandAction::ApproveWithArgs { .. } | CommandAction::AddWithArgs { .. }
+        );
         match action {
-            CommandAction::Approve {
+            CommandAction::ApproveWithArgs {
+                folder,
+                label,
+                command,
+                overrides,
+                kind,
+            }
+            | CommandAction::Approve {
                 folder,
                 label,
                 command,
@@ -295,7 +353,7 @@ impl Service {
                     kind
                 };
                 if allowed(AiFeature::Commands)
-                    && queue.approve(&folder, &label, &command, overrides, kind)
+                    && queue.approve_mode(&folder, &label, &command, overrides, kind, allow_args)
                 {
                     self.grant(&folder, &label);
                     self.save_commands();
@@ -303,16 +361,45 @@ impl Service {
                     self.announce_commands();
                 }
             }
-            CommandAction::Add {
+            CommandAction::AddWithArgs {
                 folder,
                 label,
                 command,
                 kind,
-            } => self.add_command(&folder, &label, &command, kind),
+            }
+            | CommandAction::Add {
+                folder,
+                label,
+                command,
+                kind,
+            } => self.add_command(&folder, &label, &command, kind, allow_args),
+            CommandAction::RunWithArgs {
+                folder,
+                label,
+                command,
+                args,
+            } => {
+                if allowed(AiFeature::Commands)
+                    && self
+                        .enqueue(&folder, &label, None, Some(&command), args)
+                        .is_err()
+                {
+                    self.commands_failed(
+                        "Cannot run with these arguments. Check the command and its approval."
+                            .into(),
+                    );
+                }
+                self.announce_commands();
+            }
             CommandAction::Run { folder, label } => {
-                if allowed(AiFeature::Commands) {
+                let reusable = self
+                    .commands
+                    .queue
+                    .named(&folder, &label)
+                    .is_some_and(|d| d.allow_args);
+                if allowed(AiFeature::Commands) && (supports_args || !reusable) {
                     // Refused only when what was shown is over: the list says how it is.
-                    let _ = self.enqueue(&folder, &label, None);
+                    let _ = self.enqueue(&folder, &label, None, None, Vec::new());
                 }
                 self.announce_commands();
             }
@@ -332,7 +419,14 @@ impl Service {
     }
 
     /// What the user wrote in a window, approved for the repository like any other yes.
-    fn add_command(&mut self, folder: &Path, label: &str, command: &str, kind: Kind) {
+    fn add_command(
+        &mut self,
+        folder: &Path,
+        label: &str,
+        command: &str,
+        kind: Kind,
+        allow_args: bool,
+    ) {
         if !allowed(AiFeature::Commands) {
             return self.announce_commands();
         }
@@ -342,8 +436,9 @@ impl Service {
         };
         let queue = &mut self.commands.queue;
         queue.make_room(|folder| !folder.exists());
-        match queue.add(&folder, label, command, kind) {
+        match queue.declare_mode(&folder, label, command, false, kind, allow_args) {
             Ok(_) => {
+                queue.approve_mode(&folder, label, command, false, kind, allow_args);
                 self.grant(&folder, label);
                 self.save_commands();
             }
@@ -373,10 +468,7 @@ impl Service {
             return;
         };
         let queue = &mut self.commands.queue;
-        let found = queue
-            .declarations()
-            .iter()
-            .find(|d| d.folder == folder && d.label.eq_ignore_ascii_case(label));
+        let found = queue.named(folder, label);
         let Some(id) = found.map(|d| d.id) else {
             return;
         };
@@ -400,13 +492,14 @@ impl Service {
         if gone.approved {
             let (label, command) = (&gone.label, &gone.command);
             let place = repository_place::place(&gone.folder);
-            match &place {
-                Some(place) => queue.revoke(place, label, command, gone.overrides),
-                None => queue.revoke_everywhere(label, command, gone.overrides),
-            }
+            queue.revoke_declaration(place.as_ref(), &gone);
             for (other, folder) in folders(queue) {
                 let same = queue.declaration(other).is_some_and(|d| {
-                    d.label == *label && d.command == *command && d.overrides == gone.overrides
+                    d.label == *label
+                        && d.command == *command
+                        && d.overrides == gone.overrides
+                        && d.allow_args == gone.allow_args
+                        && d.kind == gone.kind
                 });
                 // A folder that is gone cannot tell its repository, and may be made again.
                 // Without the place of the removed one, any repository may be the one.
@@ -489,8 +582,18 @@ impl Service {
         self.set_edits(false);
     }
 
-    fn enqueue(&mut self, folder: &Path, label: &str, by: Option<Asker>) -> Result<u64, Rejected> {
-        let id = self.commands.queue.request(folder, label, by)?;
+    fn enqueue(
+        &mut self,
+        folder: &Path,
+        label: &str,
+        by: Option<Asker>,
+        expected_base: Option<&str>,
+        args: Vec<String>,
+    ) -> Result<u64, Rejected> {
+        let id = self
+            .commands
+            .queue
+            .request_args(folder, label, by, expected_base, args)?;
         self.start_commands();
         self.announce_commands();
         Ok(id)
@@ -550,8 +653,13 @@ impl Service {
         let mut log = command_store::new_log(&path)?;
         let started = spawn(
             &self.env,
-            &declared.command,
-            &declared.folder,
+            declared,
+            &self
+                .commands
+                .queue
+                .run(id)
+                .ok_or(io::ErrorKind::NotFound)?
+                .args,
             log.try_clone()?,
         );
         let leader = started.inspect_err(|e| {

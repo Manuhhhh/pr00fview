@@ -288,6 +288,8 @@ fn a_running_line_and_its_limit_stay_with_the_run_while_the_new_one_waits() {
 #[test]
 fn a_stored_list_keeps_one_declaration_per_number_and_label_and_no_more_than_allowed() {
     let stored = |id, label: &str, command: &str, approved| Declaration {
+        allow_args: false,
+        args: vec![],
         id,
         folder: W.into(),
         label: label.into(),
@@ -481,4 +483,66 @@ fn what_the_user_writes_needs_no_further_approval() {
 fn debug_is_a_category_of_its_own() {
     assert_eq!(Kind::of("Debug"), Kind::Debug);
     assert_eq!(Kind::Debug.name(), "debug");
+}
+
+#[test]
+fn reusable_commands_require_their_own_approval_and_keep_the_last_arguments() {
+    let mut queue = Queue::default();
+    let w = Path::new(W);
+    let id = approved(&mut queue, "test", "make test");
+    queue.grant(id, &place());
+    queue
+        .declare_mode(w, "test", "make test", false, Kind::Test, true)
+        .unwrap();
+    assert!(!queue.cover(w, "test", &place()));
+    assert!(!queue.approve(w, "test", "make test", false, Kind::Test));
+    assert_eq!(queue.request(w, "test", None), Err(Rejected::Unapproved));
+    assert!(queue.approve_mode(w, "test", "make test", false, Kind::Test, true));
+    queue.grant(id, &place());
+    assert!(queue.cover(Path::new(X), "test", &place()));
+    assert!(queue.declarations()[1].allow_args);
+    let args = vec!["a b".into(), "".into()];
+    queue
+        .request_args(w, "test", None, Some("make test"), args.clone())
+        .unwrap();
+    queue.start();
+    queue.finish(id, Outcome::Passed(secs(2)));
+    queue.request(w, "test", None).unwrap();
+    assert!(queue.run(id).unwrap().args.is_empty());
+    queue.cancel(id);
+    assert_eq!(queue.declaration(id).unwrap().args, args);
+    assert_eq!(
+        queue.request_args(w, "test", None, Some("changed"), args.clone()),
+        Err(Rejected::Invalid)
+    );
+    queue.declare(w, "test", "make test", false).unwrap();
+    assert!(!queue.cover(w, "test", &place()));
+    queue.set_yolo(true);
+    assert_eq!(
+        queue.request_args(w, "test", None, None, args),
+        Err(Rejected::Invalid)
+    );
+}
+
+#[test]
+fn reusable_bases_are_simple_and_arguments_are_literal_and_bounded() {
+    use pr00fview_core::domain::commands::{accepts_args, valid_args};
+    assert!(accepts_args("./flint test --locked -p verify-core"));
+    for bad in [
+        "",
+        "echo; true",
+        "x | y",
+        "a $HOME",
+        "x 'y'",
+        "x *.rs",
+        "A=b cmd",
+        "a\nb",
+    ] {
+        assert!(!accepts_args(bad), "{bad}");
+    }
+    assert!(valid_args(&["".into(), "  ".into(), "$(echo hi)".into()]));
+    assert!(valid_args(&["é".repeat(1024)]));
+    assert!(!valid_args(&["a".repeat(1024), "b".into()]));
+    assert!(!valid_args(&vec![String::new(); 129]));
+    assert!(!valid_args(&["\u{202e}".into()]));
 }
