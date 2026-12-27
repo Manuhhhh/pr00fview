@@ -2590,6 +2590,10 @@ fn a_task_lists_the_commands_below_the_agents_on_its_branch() {
         let told = running(v).unwrap();
         assert_eq!((told.commands(), told.list.len()), (1, 2));
 
+        // The window on screen is its worker's, which unfolded it.
+        assert_eq!(v.task_focus(&project, 1), (true, true));
+        v.toggle_task((project.clone(), 1), cx);
+
         // Times nobody sees do not redraw the window; what is on screen does.
         let mut later = found.clone();
         if let Processes::Running { list, .. } = &mut later {
@@ -4283,5 +4287,67 @@ fn the_models_are_narrowed_by_typing_and_the_box_keeps_its_text() {
             cx.update(|cx| cx.quit());
         })
         .detach();
+    });
+}
+
+#[test]
+fn one_task_is_unfolded_and_it_follows_the_window_on_screen() {
+    use pr00fview_core::domain::task_list::TaskList;
+    with_view(|v, cx| {
+        let (_, [(first, _), (web, _)]) = connected(v, cx);
+        let other = v.terminals.sessions.create(Path::new("/w/other"));
+        v.terminals.sessions.set_spawner(web, first);
+        v.terminals.sessions.set_spawner(other, first);
+        let project = PathBuf::from("/w/api");
+        let mut list = TaskList::default();
+        list.add("web", Some("1"), Some("feat/x"));
+        list.add("web too", Some("1"), Some("feat/x"));
+        list.add("other", Some("1"), Some("feat/y"));
+        list.add("nobody", Some("1"), None);
+        let places = [
+            at("/w/api", "/w/api", "main"),
+            at("/w/api", "/w/web", "feat/x"),
+            at("/w/api", "/w/other", "feat/y"),
+        ];
+        v.show_terminal(first, cx);
+        v.assume_tasks(&places, &project, list);
+        // Unfolded, and highlighted as the task of the window on screen.
+        let seen = |v: &ReviewView| {
+            (1..=4)
+                .map(|id| (id, v.task_focus(&project, id)))
+                .filter(|(_, (open, lit))| *open || *lit)
+                .collect::<Vec<_>>()
+        };
+        let lit = |id| vec![(id, (true, true))];
+        v.follow_window();
+        assert_eq!(seen(v), []);
+
+        // A press unfolds the task and shows its worker; only one is unfolded.
+        assert!(v.press_task(&project, 3, cx));
+        assert_eq!(v.terminals.selected, Some(other));
+        assert_eq!(seen(v), lit(3));
+        assert!(v.press_task(&project, 2, cx));
+        assert_eq!(v.terminals.selected, Some(web));
+        assert_eq!(seen(v), lit(2));
+        // Nothing moved, so the pressed one stays over the first of its window.
+        v.sync_terminals();
+        assert_eq!(seen(v), lit(2));
+
+        // A window of no task folds; returning unfolds and highlights its task.
+        v.show_terminal(first, cx);
+        assert_eq!(seen(v), []);
+        v.show_terminal(web, cx);
+        assert_eq!(seen(v), lit(1));
+
+        // Folded by hand, it stays folded while the window does not change.
+        v.toggle_task((project.clone(), 1), cx);
+        v.sync_terminals();
+        assert_eq!(seen(v), []);
+
+        // One without a worker unfolds alone and is not highlighted.
+        v.show_terminal(other, cx);
+        assert!(!v.press_task(&project, 4, cx));
+        assert_eq!(seen(v), [(4, (true, false))]);
+        assert_eq!(v.terminals.selected, Some(other));
     });
 }
