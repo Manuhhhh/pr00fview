@@ -3,7 +3,7 @@
 use super::*;
 use crate::terminal::agents::{self, Commands, Worker, WorkerState, WorkerStatus};
 use pr00fview_core::domain::agent::AiFeature;
-use pr00fview_core::domain::profile::{self, Setup, Tuning};
+use pr00fview_core::domain::profile::{self, Profile, Setup, Tuning};
 
 /// Whether the user left `feature` on. A choice that cannot be read allows nothing.
 pub(super) fn allowed(feature: AiFeature) -> bool {
@@ -140,6 +140,20 @@ pub(super) struct Message {
 
 /// The command that starts `agent` on the task of `file`, or `None` when the path could be read
 /// as something else by any of the shells a terminal may run.
+/// The profile of the session, none when it has none. One that cannot be read or is no
+/// longer in the file is an error, never silently another.
+fn profile_of(name: &Name) -> io::Result<Option<Profile>> {
+    let Some(stored) = remembered::session_profile(name)? else {
+        return crate::profiles::active();
+    };
+    if stored.is_empty() {
+        return Ok(None);
+    }
+    profile::chosen(&crate::profiles::load()?, &stored)
+        .map(|chosen| chosen.cloned())
+        .map_err(|_| io::ErrorKind::NotFound.into())
+}
+
 /// What the shell of a worker shows when it cannot run what its profile asks for.
 const NOT_STARTED: &str =
     "echo 'Pr00fview did not start this worker: its profile cannot be applied in a terminal'";
@@ -376,7 +390,8 @@ impl Service {
         // A profile is of integrated chats; a terminal gets a worker of its own agent.
         let role = match self.agents.get(&(list.to_owned(), from)) {
             Some(held) => {
-                let chosen = crate::profiles::active().map_err(|_| agents::Refused::Profile)?;
+                let chosen =
+                    profile_of(&(list.to_owned(), from)).map_err(|_| agents::Refused::Profile)?;
                 Some(profile::worker_of(chosen.as_ref(), held.agent()))
             }
             None => None,
@@ -473,6 +488,12 @@ impl Service {
             spawned.line = None;
             spawned.tab = Some(name.1);
         }
+    }
+
+    /// Whether what opens in `folder` is the worker some spawn waits for.
+    pub(super) fn awaits_worker(&self, list: &str, folder: &Path) -> bool {
+        let waits = |s: &Spawned| s.list == list && s.folder == folder && s.line.is_some();
+        self.spawned.iter().any(waits)
     }
 
     /// Whether the tab of `name` was opened for a worker.

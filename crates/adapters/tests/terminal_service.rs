@@ -3562,6 +3562,7 @@ impl Sandbox {
                 first: first.map(str::to_owned),
                 tuning: Default::default(),
                 resume: None,
+                profile: None,
             },
         );
     }
@@ -3668,6 +3669,7 @@ fn a_resumed_chat_tells_its_history_and_says_when_the_transcript_is_gone() {
                     session: id.into(),
                     worker: false,
                 }),
+                profile: None,
             },
         );
         let mut seen = Seen::default();
@@ -3713,6 +3715,7 @@ fn a_restored_worker_does_not_get_what_was_allowed_every_chat() {
             session: "abc".into(),
             worker,
         }),
+        profile: None,
     };
     let mode_of = |s: &Seen, tab| {
         let ready = s.conversation(tab).filter(|c| c.phase == Phase::Ready)?;
@@ -4266,6 +4269,7 @@ fn yolo_and_allowing_everything_are_one_setting() {
         first: None,
         tuning: Default::default(),
         resume: None,
+        profile: None,
     };
     agent(&host, claude(1));
     let mut seen = Seen::default();
@@ -4533,6 +4537,7 @@ fn integrated_profiles_are_never_sent_to_an_opencode_only_service() {
             first: Some("private".into()),
             tuning: Default::default(),
             resume: None,
+            profile: None,
         },
     );
 }
@@ -4548,6 +4553,7 @@ fn native_profiles_never_send_a_prompt_to_an_old_adapter_service() {
             first: Some("private".into()),
             tuning: Default::default(),
             resume: None,
+            profile: None,
         },
     );
 }
@@ -4566,6 +4572,7 @@ fn restore_chats_never_sends_a_saved_profile_to_a_claude_only_resume_service() {
                 session: "saved".into(),
                 worker: false,
             }),
+            profile: None,
         },
     );
 }
@@ -4584,6 +4591,7 @@ fn the_model_of_a_profile_is_never_sent_to_a_service_that_would_drop_it() {
                 effort: None,
             },
             resume: None,
+            profile: None,
         },
     );
 }
@@ -4613,8 +4621,8 @@ fn unsupported_agent(welcome: &'static [u8], action: AgentCommand) {
     // Refused for what the service would do with it, not for lack of integrated agents.
     let outdated = matches!(
         &action,
-        AgentCommand::StartProfile { resume, tuning, .. }
-            if resume.is_some() || !tuning.is_default()
+        AgentCommand::StartProfile { resume, tuning, profile, .. }
+            if resume.is_some() || !tuning.is_default() || profile.is_some()
     );
     agent(&host, action);
     let mut seen = Seen::default();
@@ -4628,6 +4636,22 @@ fn unsupported_agent(welcome: &'static [u8], action: AgentCommand) {
     }));
     drop(host);
     assert!(older.join().unwrap().iter().all(|m| !m.contains("agent")));
+}
+
+#[test]
+fn a_session_profile_is_never_sent_to_a_service_that_would_run_another() {
+    unsupported_agent(
+        br#"{"welcome":2,"acp":true,"acp_profiles":true,"native_agents":["codex"],"agent_tuning":true}"#,
+        AgentCommand::StartProfile {
+            tab: 1,
+            cwd: "/w".into(),
+            agent: Agent::Codex,
+            first: None,
+            tuning: Default::default(),
+            resume: None,
+            profile: Some("no profile has this name".into()),
+        },
+    );
 }
 
 /// A repository at `work` with a second worktree of it.
@@ -4872,6 +4896,7 @@ fn accepting_edits_and_allowing_all_are_remembered_after_a_restart() {
             first: None,
             tuning: Default::default(),
             resume: None,
+            profile: None,
         },
     );
     seen.reaches(&host, "everything allowed", |c| {
@@ -5105,6 +5130,7 @@ fn a_worker_of_an_integrated_chat_is_an_integrated_chat_that_yolo_covers() {
         first: None,
         tuning: Default::default(),
         resume: None,
+        profile: None,
     };
     host.send(Command::Show(Some(1)));
     agent(&host, chat(1, &work));
@@ -5313,6 +5339,7 @@ fn a_message_queued_while_a_command_runs_moves_it_aside_and_reaches_the_agent() 
             first: None,
             tuning: Default::default(),
             resume: None,
+            profile: None,
         },
     );
     let mut seen = Seen::default();
@@ -5504,6 +5531,7 @@ fn a_worker_chat_keeps_its_limit_when_the_service_restarts() {
         first: None,
         tuning: Default::default(),
         resume: None,
+        profile: None,
     };
     let list;
     {
@@ -5862,6 +5890,7 @@ fn a_resumed_claude_chat_can_go_back_to_what_it_said_before() {
                 session: "abc".into(),
                 worker: false,
             }),
+            profile: None,
         },
     );
     let mut seen = Seen::default();
@@ -5942,6 +5971,7 @@ fn a_claude_rewind_outlives_the_service_until_the_next_prompt() {
                     session: "abc".into(),
                     worker: false,
                 }),
+                profile: None,
             },
         );
     };
@@ -6048,6 +6078,7 @@ fn restore_chats_continues_the_announced_session_without_replaying_a_prompt() {
                     session,
                     worker: false,
                 }),
+                profile: None,
             },
         );
         let mut restored = Seen::default();
@@ -6103,4 +6134,242 @@ fn a_window_hears_which_of_its_tabs_declared_or_ran_each_command() {
     for tab in [1, 2] {
         host.send(Command::Close { tab });
     }
+}
+
+const PROFILES: &str = r#"{"profiles":[
+  {"name":"A","orchestrator":{"agent":"claude"},"workers":{"agent":"codex"}},
+  {"name":"B","orchestrator":{"agent":"claude"},"workers":{"agent":"pi"}}
+]}"#;
+
+impl Sandbox {
+    fn choose_default_profile(&self, name: &str) {
+        let config = self.root.path().join("h/.config/pr00fview");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(config.join("profiles.json"), PROFILES).unwrap();
+        fs::write(config.join("agent-profile"), name).unwrap();
+    }
+
+    fn state_folder(&self) -> PathBuf {
+        self.root.path().join("h/.local/state")
+    }
+}
+
+/// The profile the window was last told the session in `tab` has.
+fn told_profile(seen: &Seen, tab: u64) -> Option<&str> {
+    seen.updates.iter().rev().find_map(|u| match u {
+        Update::SessionProfile(t, name) if *t == tab => Some(name.as_str()),
+        _ => None,
+    })
+}
+
+fn orchestrator(cwd: &Path, tab: u64, profile: Option<&str>) -> AgentCommand {
+    AgentCommand::StartProfile {
+        tab,
+        cwd: cwd.into(),
+        agent: Agent::ClaudeCode,
+        first: None,
+        tuning: Default::default(),
+        resume: None,
+        profile: profile.map(str::to_owned),
+    }
+}
+
+/// The name of the list, as a terminal in `tab` is told it.
+fn list_name(sandbox: &Sandbox, host: &Host, seen: &mut Seen, tab: u64) -> String {
+    let work = sandbox.work();
+    open(host, seen, tab, &work);
+    run(
+        host,
+        "printf %s \"$PR00FVIEW_TERMINAL\" > me; echo said-$((1+1))",
+    );
+    seen.shows(host, "said-2");
+    let me = fs::read_to_string(work.join("me")).unwrap();
+    me.split_once(':').unwrap().1.to_owned()
+}
+
+/// The agent of the chat asked for when the orchestrator in `tab` spawns into `folder`.
+fn spawned_by(
+    sandbox: &Sandbox,
+    host: &Host,
+    seen: &mut Seen,
+    list: &str,
+    tab: u64,
+    folder: &str,
+) -> Result<Option<Agent>, agents::Error> {
+    let work = sandbox.work();
+    let folder = work.join(folder);
+    fs::create_dir(&folder).unwrap();
+    let mut env = sandbox.env.clone();
+    env.insert(TERMINAL_VARIABLE.into(), format!("{tab}:{list}").into());
+    agents::spawn(&env, &folder, &work.join("task.md"))?;
+    seen.until(host, "the request", |s| asked_to_list(s, &folder).is_some());
+    Ok(asked_to_list(seen, &folder).unwrap())
+}
+
+#[test]
+fn the_workers_of_each_session_have_its_own_profile() {
+    let sandbox = Sandbox::new().with_fake_acp();
+    sandbox.choose_default_profile("A");
+    let work = sandbox.work();
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    let list = list_name(&sandbox, &host, &mut seen, 9);
+    for (tab, profile) in [(1, None), (3, Some("B"))] {
+        host.send(Command::Show(Some(tab)));
+        agent(&host, orchestrator(&work, tab, profile));
+        seen.until(&host, "the orchestrator", |s| {
+            s.conversation(tab).is_some_and(|c| c.phase == Phase::Ready)
+        });
+    }
+    assert_eq!(told_profile(&seen, 1), Some("A"));
+    assert_eq!(told_profile(&seen, 3), Some("B"));
+
+    // The default is only for what is new.
+    sandbox.choose_default_profile("B");
+    let spawned = spawned_by(&sandbox, &host, &mut seen, &list, 1, "one");
+    assert_eq!(spawned.unwrap(), Some(Agent::Codex));
+    let spawned = spawned_by(&sandbox, &host, &mut seen, &list, 3, "two");
+    assert_eq!(spawned.unwrap(), Some(Agent::Pi));
+
+    let set = |tab, profile: &str| Command::SessionProfile {
+        tab,
+        profile: profile.into(),
+    };
+    host.send(set(1, "Gone"));
+    seen.until(&host, "the change", |s| told_profile(s, 1) == Some("Gone"));
+    assert!(matches!(
+        spawned_by(&sandbox, &host, &mut seen, &list, 1, "three"),
+        Err(agents::Error::Spawn(agents::Refused::Profile))
+    ));
+    // No profile: workers of the same agent.
+    host.send(set(1, ""));
+    seen.until(&host, "the change", |s| told_profile(s, 1) == Some(""));
+    let spawned = spawned_by(&sandbox, &host, &mut seen, &list, 1, "four");
+    assert_eq!(spawned.unwrap(), Some(Agent::ClaudeCode));
+
+    host.send(Command::Shutdown);
+    seen.until(&host, "the service gone", |s| {
+        s.updates.iter().any(|u| matches!(u, Update::ShutDown))
+    });
+    drop(host);
+    until("the service to leave", || sandbox.services().is_empty());
+
+    let (_, host) = sandbox.window("c");
+    host.send(Command::Connect);
+    let mut seen = Seen::default();
+    seen.until(&host, "what each session has", |s| {
+        told_profile(s, 1) == Some("") && told_profile(s, 3) == Some("B")
+    });
+    sandbox.choose_default_profile("A");
+    host.send(Command::Show(Some(3)));
+    agent(&host, orchestrator(&work, 3, None));
+    seen.until(&host, "the orchestrator again", |s| {
+        s.conversation(3).is_some_and(|c| c.phase == Phase::Ready)
+    });
+    let spawned = spawned_by(&sandbox, &host, &mut seen, &list, 3, "five");
+    assert_eq!(spawned.unwrap(), Some(Agent::Pi));
+}
+
+#[test]
+fn a_terminal_session_keeps_its_profile_until_it_is_closed() {
+    let sandbox = Sandbox::new();
+    sandbox.choose_default_profile("A");
+    let work = sandbox.work();
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    open(&host, &mut seen, 1, &work);
+    seen.until(&host, "its profile", |s| told_profile(s, 1) == Some("A"));
+    host.send(Command::SessionProfile {
+        tab: 2,
+        profile: "B".into(),
+    });
+    open(&host, &mut seen, 2, &work);
+    assert_eq!(told_profile(&seen, 2), Some("B"));
+    host.send(Command::Close { tab: 2 });
+    drop(host);
+
+    let (_, host) = sandbox.window("c");
+    host.send(Command::Connect);
+    let mut seen = Seen::default();
+    seen.until(&host, "the one left", |s| told_profile(s, 1) == Some("A"));
+    assert_eq!(told_profile(&seen, 2), None);
+}
+
+#[test]
+fn the_models_an_agent_announced_are_kept_for_the_next_window() {
+    let sandbox = Sandbox::new().with_fake_acp();
+    let (host, mut seen) = started(&sandbox);
+    seen.reaches(&host, "the catalog", |c| !c.models.is_empty());
+    // Opened without naming a profile, it has the default of then: none.
+    seen.until(&host, "its profile", |s| told_profile(s, 1) == Some(""));
+    let announced = seen.conversation(1).unwrap().models.clone();
+    let state = sandbox.state_folder();
+    let kept = || verify_core::terminal::agent_models_in(&state, Agent::OpenCode);
+    until("the catalog kept", || {
+        kept().is_ok_and(|models| !models.is_empty())
+    });
+    let kept = kept().unwrap();
+    let ids = |models: &[Model]| models.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&kept), ids(&announced));
+    assert_eq!(kept, announced);
+    let none = verify_core::terminal::agent_models_in(&state, Agent::Codex);
+    assert!(none.unwrap().is_empty());
+}
+
+#[test]
+fn a_window_from_before_leaves_its_sessions_following_the_default() {
+    let sandbox = Sandbox::new();
+    sandbox.choose_default_profile("A");
+    let work = sandbox.work();
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    let list = list_name(&sandbox, &host, &mut seen, 9);
+    let mut old = old_window(&sandbox, &list);
+    frame(
+        &mut old,
+        &serde_json::json!({"do": "launch", "tab": 1, "cwd": work}).to_string(),
+    );
+    open(&host, &mut seen, 2, &work);
+    until("the old window's shell", || {
+        host.send(Command::Connect);
+        seen.until(&host, "anything", |_| true);
+        seen.state(1) == Some(TabState::Live)
+    });
+    assert_eq!(told_profile(&seen, 1), None);
+    assert_eq!(told_profile(&seen, 2), Some("A"));
+}
+
+#[test]
+fn choosing_a_session_profile_on_an_old_service_says_it_is_not_applied() {
+    let sandbox = Sandbox::new();
+    let folder = sandbox.socket().parent().unwrap().to_path_buf();
+    fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
+    let listener = UnixListener::bind(sandbox.socket()).unwrap();
+    let older = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let read = |stream: &mut UnixStream| {
+            let mut head = [0; 4];
+            stream.read_exact(&mut head).ok()?;
+            let mut body = vec![0; u32::from_le_bytes(head) as usize];
+            stream.read_exact(&mut body).ok()?;
+            Some(String::from_utf8_lossy(&body).into_owned())
+        };
+        read(&mut stream).unwrap();
+        frame(&mut stream, r#"{"welcome":2}"#);
+        std::iter::from_fn(|| read(&mut stream)).collect::<Vec<_>>()
+    });
+    let (_, host) = sandbox.window("c");
+    host.send(Command::SessionProfile {
+        tab: 1,
+        profile: "no profile has this name".into(),
+    });
+    let mut seen = Seen::default();
+    seen.until(&host, "the refusal", |s| {
+        s.updates
+            .iter()
+            .any(|u| matches!(u, Update::Failed(Fault::Service(why)) if why.contains("older")))
+    });
+    drop(host);
+    let sent = older.join().unwrap();
+    assert!(sent.iter().all(|m| !m.contains("session-profile")));
 }

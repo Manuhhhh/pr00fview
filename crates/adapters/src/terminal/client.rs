@@ -10,7 +10,7 @@ use super::{
 };
 #[cfg(test)]
 use pr00fview_core::domain::profile::Setup;
-use pr00fview_core::domain::profile::{Profile, Tuning};
+use pr00fview_core::domain::profile::{Profile, SELECTED_PREFERENCE, Tuning};
 use pr00fview_core::domain::{agent::Agent, terminal::TabState};
 use pr00fview_core::ports::terminal::{
     AgentCommand, Command, CommandAction, Fault, Link, Unavailable, Undelivered, Update,
@@ -64,6 +64,8 @@ pub(super) struct Client {
     /// It starts a chat with the model and effort asked for.
     agent_tuning: bool,
     profile_resume: bool,
+    /// Each session keeps a profile of its own.
+    session_profiles: bool,
     agent_mode: bool,
     command_kinds: bool,
     command_args: bool,
@@ -141,6 +143,7 @@ impl Client {
             agent_resume: false,
             agent_tuning: false,
             profile_resume: false,
+            session_profiles: false,
             agent_mode: false,
             command_kinds: false,
             command_args: false,
@@ -256,6 +259,7 @@ impl Client {
         self.acp = welcome["acp"] == true;
         self.agent_restart = welcome["agent_restart"] == true;
         self.profile_resume = welcome["profile_resume"] == true;
+        self.session_profiles = welcome["session_profiles"] == true;
         self.agent_resume = welcome["agent_resume"] == true;
         self.agent_tuning = welcome["agent_tuning"] == true;
         self.agent_mode = welcome["agent_mode"] == true;
@@ -411,6 +415,22 @@ impl Client {
                     self.push(Update::State(tab, TabState::Interrupted));
                     return;
                 }
+                // Its workers would follow the default in place of the profile asked for.
+                if matches!(self.connection, Connection::Up { .. })
+                    && !self.session_profiles
+                    && matches!(
+                        &command,
+                        Command::Agent(AgentCommand::StartProfile { profile: Some(asked), .. })
+                            if !is_default_profile(asked)
+                    )
+                {
+                    self.push(Update::Failed(Fault::Service(
+                        "The terminal service is older than this window; restart it to use this."
+                            .into(),
+                    )));
+                    self.push(Update::State(tab, TabState::Interrupted));
+                    return;
+                }
                 // It would start another conversation in place of the saved one.
                 if matches!(self.connection, Connection::Up { .. })
                     && matches!(
@@ -431,6 +451,21 @@ impl Client {
                     self.launching.insert(tab);
                 } else {
                     self.push(Update::State(tab, TabState::Interrupted));
+                }
+            }
+            Command::SessionProfile { profile, .. } => {
+                if matches!(self.connection, Connection::Idle | Connection::Unavailable) {
+                    self.connect();
+                }
+                if matches!(self.connection, Connection::Up { .. }) && !self.session_profiles {
+                    // Following the default is what it does anyway.
+                    if !is_default_profile(profile) {
+                        self.push(Update::Failed(Fault::Service(
+                            "The terminal service is older than this window; restart it to use this."
+                                .into(),
+                        )));
+                    }
+                    return;
                 }
             }
             // A service from before would not know what is asked.
@@ -501,6 +536,16 @@ impl Client {
         }
     }
 }
+/// Whether `asked` is what a service without profiles of sessions runs anyway.
+fn is_default_profile(asked: &str) -> bool {
+    let stored = match crate::preferences::preference(SELECTED_PREFERENCE) {
+        Ok(stored) => stored,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(_) => return false,
+    };
+    stored.trim() == asked.trim()
+}
+
 /// Whether a service that knows no profiles would leave out something chosen: the model
 /// and effort of this chat, or the workers of the selected profile.
 fn dropped_by_old(tuning: &Tuning, chosen: &io::Result<Option<Profile>>) -> bool {

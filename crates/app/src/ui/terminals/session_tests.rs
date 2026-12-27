@@ -568,6 +568,7 @@ fn resumed(tab: u64, session: &str, worker: bool) -> Command {
             session: session.into(),
             worker,
         }),
+        profile: None,
     })
 }
 
@@ -4692,6 +4693,7 @@ fn a_worker_of_an_integrated_chat_opens_as_a_chat_of_that_agent() {
                     first: None,
                     tuning: Default::default(),
                     resume: None,
+                    profile: None,
                 }))
         );
     });
@@ -5484,6 +5486,7 @@ fn restore_chats_uses_the_saved_profile_even_for_legacy_opencode_tabs() {
                             session: "abc".into(),
                             worker: false
                         }),
+                        profile: None,
                     }))
             );
         });

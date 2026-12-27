@@ -23,6 +23,7 @@ pub(super) fn encode_action(action: &AgentCommand) -> Option<Value> {
             first,
             tuning,
             resume,
+            profile,
         } => {
             let mut value = json!({"do":"agent", "act":"start-profile", "tab":tab,
                                    "cwd":cwd.to_str()?, "profile":agent.command()});
@@ -38,6 +39,9 @@ pub(super) fn encode_action(action: &AgentCommand) -> Option<Value> {
             if let Some(resume) = resume {
                 value["resume"] = resume.session.as_str().into();
                 value["worker"] = resume.worker.into();
+            }
+            if let Some(profile) = profile {
+                value["session_profile"] = profile.as_str().into();
             }
             value
         }
@@ -101,6 +105,7 @@ pub(super) fn decode_action(value: &Value) -> Option<AgentCommand> {
                 session: session.into(),
                 worker: value["worker"] == true,
             }),
+            profile: value["session_profile"].as_str().map(String::from),
         },
         "prompt" => AgentCommand::Prompt {
             tab,
@@ -419,6 +424,7 @@ mod tests {
                     session: "one".into(),
                     worker: true,
                 }),
+                profile: Some("Mixed".into()),
             },
             AgentCommand::Reply {
                 tab: 1,

@@ -163,6 +163,9 @@ pub enum AgentCommand {
         tuning: Tuning,
         /// Continue a saved conversation: the tab comes back after its service is gone.
         resume: Option<Resume>,
+        /// The profile the session has from now on, empty for none. `None` keeps the one
+        /// it has, or takes the default of the moment.
+        profile: Option<String>,
     },
     Prompt {
         tab: u64,
@@ -282,6 +285,12 @@ pub enum Command {
     /// service from before it was added, which says nothing. Only a window is answered.
     Processes(Vec<u64>),
     Agent(AgentCommand),
+    /// The profile of the session in `tab` from now on, by name; empty for none. Its
+    /// workers use it.
+    SessionProfile {
+        tab: u64,
+        profile: String,
+    },
     /// Leave the user's notes in the prompt of the agent in `tab`, on screen or not. Answered
     /// with the same `id`, but by a service from before it was added, which says nothing.
     Notes {
@@ -402,6 +411,9 @@ pub enum Update {
     AcceptEdits(bool),
     /// Terminal tabs with parallel planning on. Older services never send this.
     Planning(Vec<u64>),
+    /// The profile the session in this tab has, empty for none. A session never told of
+    /// follows the default. A service from before it was added never says.
+    SessionProfile(u64, String),
     /// What runs below the agent of each tab asked about that still has a terminal.
     Processes(Vec<(u64, Processes)>),
     /// What became of the notes sent with this `id`.

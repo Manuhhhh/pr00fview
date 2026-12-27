@@ -579,7 +579,16 @@ the first time:
 `agent` is the command of the agent; `model` and `effort` are optional and take the names that agent
 offers. Without them, what you chose last is used. The workers of a profile are those spawned by an
 integrated chat of its orchestrator's agent; any other agent gets workers of its own kind, as does a
-terminal. If the selected profile cannot be read, those spawns are refused. Without a profile, **New orchestrator** opens the default agent, or Claude Code. The file is
+terminal.
+
+The selected profile is the default for what is new. Each session, a terminal tab or an integrated
+chat, keeps the one it was opened with, also after a restart, until the tab is closed: changing the
+default does not change it. Its spawns are refused when its profile cannot be read or is no longer in
+the file. A window or a terminal service from before this keeps following the default; a newer window
+asks an older service for no other profile.
+
+The terminal service also keeps the last models and effort levels each integrated agent announced, in
+`$XDG_STATE_HOME/pr00fview/agent-models/` or `~/.local/state/pr00fview/agent-models/`. Without a profile, **New orchestrator** opens the default agent, or Claude Code. The file is
 read only from your configuration folder, never from a repository.
 
 ### Integrated agents

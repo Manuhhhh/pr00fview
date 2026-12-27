@@ -522,6 +522,7 @@ impl ReviewView {
                             session: session.into(),
                             worker: self.terminals.sessions.is_worker(tab),
                         }),
+                    profile: None,
                 }),
                 None => Command::Launch { tab, cwd },
             });

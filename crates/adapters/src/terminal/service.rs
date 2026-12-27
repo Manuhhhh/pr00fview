@@ -91,6 +91,8 @@ struct Client {
     /// Capabilities of this particular window, absent in older greetings.
     confirm_worker: bool,
     command_kinds: bool,
+    /// Its sessions keep a profile of their own.
+    session_profiles: bool,
     command_args: bool,
     published: Instant,
 }
@@ -399,6 +401,7 @@ impl Service {
                 window: false,
                 confirm_worker: false,
                 command_kinds: false,
+                session_profiles: false,
                 command_args: false,
                 published: Instant::now() - FRAME,
             },
@@ -439,6 +442,46 @@ impl Service {
         }
     }
 
+    /// The profile the window chose for a session. False when it could not be kept.
+    fn choose_profile(&mut self, id: u64, name: &Name, profile: &str) -> bool {
+        let profile = profile.trim();
+        if let Err(error) = remembered::choose_session_profile(name, profile) {
+            let why = format!("Cannot save the session's profile: {error}");
+            self.send(id, &Update::Failed(Fault::Service(why)));
+            return false;
+        }
+        let told = Update::SessionProfile(name.1, profile.to_owned());
+        self.announce(&name.0, &told);
+        true
+    }
+
+    /// A session being opened keeps its profile, or takes the default of now. A window
+    /// from before profiles of sessions goes on following the default.
+    fn keep_profile(&mut self, id: u64, name: &Name) {
+        if !self.clients.get(&id).is_some_and(|c| c.session_profiles) {
+            return;
+        }
+        match remembered::session_profile(name) {
+            Ok(Some(kept)) => self.send(id, &Update::SessionProfile(name.1, kept)),
+            Ok(None) => {
+                if let Ok(default) = remembered::default_profile() {
+                    self.choose_profile(id, name, &default);
+                }
+            }
+            // Its spawns are refused until it can be read again.
+            Err(_) => {}
+        }
+    }
+
+    fn send_profiles(&mut self, id: u64, list: &str) {
+        if !self.clients.get(&id).is_some_and(|c| c.session_profiles) {
+            return;
+        }
+        for (tab, profile) in remembered::session_profiles(list) {
+            self.send(id, &Update::SessionProfile(tab, profile));
+        }
+    }
+
     fn redraw(&mut self, name: &Name) {
         for client in self.clients.values_mut() {
             if client.list == name.0 && client.shown == Some(name.1) {
@@ -460,6 +503,7 @@ impl Service {
                     client.confirm_worker = message["confirm_worker"] == true;
                     client.command_args = message["command_args"] == true;
                     client.command_kinds = message["command_kinds"] == true;
+                    client.session_profiles = message["session_profiles"] == true;
                     self.post(id, wire::welcome());
                 }
                 _ => {
@@ -532,6 +576,10 @@ impl Service {
             }
             Command::Agent(action) if window => self.agent_action(id, &list, action),
             Command::Agent(_) => {}
+            Command::SessionProfile { tab, profile } if window => {
+                self.choose_profile(id, &(list, tab), &profile);
+            }
+            Command::SessionProfile { .. } => {}
             Command::Connect => {
                 client.window = true;
                 let records = self
@@ -559,6 +607,7 @@ impl Service {
                 }
                 self.send_commands(id);
                 self.send_agents(id, &list);
+                self.send_profiles(id, &list);
                 // Nothing was looked at while no window was there.
                 let names: Vec<Name> = self
                     .terminals
@@ -577,7 +626,13 @@ impl Service {
                 }
                 self.send(id, &self.planning_tabs(&list));
             }
-            Command::Launch { tab, cwd } => self.launch(id, (list, tab), &cwd),
+            Command::Launch { tab, cwd } => {
+                let name = (list, tab);
+                if !self.awaits_worker(&name.0, &cwd) {
+                    self.keep_profile(id, &name);
+                }
+                self.launch(id, name, &cwd)
+            }
             Command::Close { tab } => {
                 let name = (list, tab);
                 if self.agents.get(&name).is_some_and(|held| held.live()) {
@@ -586,6 +641,7 @@ impl Service {
                 self.close_agent(&name);
                 self.close(&name);
                 remembered::forget_worker(&name);
+                remembered::forget_session_profile(&name);
             }
             Command::Show(tab) => {
                 client.shown = tab;

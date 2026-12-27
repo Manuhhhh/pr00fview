@@ -3,6 +3,7 @@
 //! list outside any repository and talks to the service from one worker thread.
 
 pub mod agents;
+mod catalog;
 mod client;
 mod emulator;
 pub(crate) mod endpoint;
@@ -12,6 +13,8 @@ mod service;
 mod status;
 mod store;
 mod wire;
+
+pub use catalog::{agent_models, agent_models_in};
 
 pub use endpoint::Env;
 pub use service::serve;
