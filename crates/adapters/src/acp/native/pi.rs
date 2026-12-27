@@ -93,6 +93,11 @@ fn refused(model: bool, effort: bool, why: String) -> Action {
     Action::Tell(Happened::Refused { model, effort, why })
 }
 
+fn ready(out: &mut Vec<Action>) {
+    out.push(Action::Tell(Happened::Steering));
+    out.push(Action::Tell(Happened::Ready));
+}
+
 #[derive(Default)]
 pub(super) struct Pi {
     initializing: bool,
@@ -106,6 +111,10 @@ pub(super) struct Pi {
     waiting: Option<String>,
     turn: u64,
     prompt_id: String,
+    next_steer: u64,
+    // Pi may acknowledge a steer after settlement. Only its response can
+    // tell the service whether to recover the message for the next turn.
+    pending_steer: Option<String>,
     running: bool,
     aborting: bool,
     message: u64,
@@ -124,7 +133,7 @@ impl Pi {
         // Older bridges acknowledge get_state with no session data and only
         // accept prompts from here on.
         if data.as_object().is_none_or(|state| state.is_empty()) {
-            out.push(Action::Tell(Happened::Ready));
+            ready(out);
             return;
         }
         self.effort = data["thinkingLevel"].as_str().map(str::to_owned);
@@ -159,7 +168,7 @@ impl Pi {
             }
             "ready" if !discovery.ready => {
                 discovery.ready = true;
-                out.push(Action::Tell(Happened::Ready));
+                ready(out);
             }
             _ => {}
         }
@@ -167,7 +176,7 @@ impl Pi {
             commands: Some(commands),
             models: Some(models),
             current,
-            ready,
+            ready: already_ready,
         } = discovery
         else {
             self.discovery = Some(discovery);
@@ -195,8 +204,8 @@ impl Pi {
             models: self.models.iter().map(|m| m.choice.clone()).collect(),
         }));
         self.report_effort(out);
-        if !ready {
-            out.push(Action::Tell(Happened::Ready));
+        if !already_ready {
+            ready(out);
         }
     }
 
@@ -375,6 +384,15 @@ impl Pi {
                     self.finish(None, out);
                 }
             }
+            Some("steer")
+                if self
+                    .pending_steer
+                    .as_ref()
+                    .is_some_and(|id| frame["id"] == *id) =>
+            {
+                self.pending_steer = None;
+                out.push(Action::Tell(Happened::Steered(success)));
+            }
             Some("abort") if self.aborting && frame["id"] == format!("abort-{}", self.turn) => {
                 // Unlike a prompt response, an abort response waits for idle.
                 if !success {
@@ -539,6 +557,15 @@ impl Protocol for Pi {
                 out.push(Action::Send(json!({"id":"init","type":"get_state"})));
             }
             Input::Prompt(text) => self.waiting = Some(text),
+            Input::Steer(text)
+                if self.running && !self.aborting && self.pending_steer.is_none() =>
+            {
+                self.next_steer += 1;
+                let id = format!("steer-{}", self.next_steer);
+                out.push(Action::Send(json!({"id":id,"type":"steer","message":text})));
+                self.pending_steer = Some(id);
+            }
+            Input::Steer(_) => out.push(Action::Tell(Happened::Steered(false))),
             Input::Tune(model, effort) => {
                 if model.is_some() {
                     self.tune.model = model;
@@ -567,7 +594,7 @@ impl Protocol for Pi {
                 self.finish(Some("Cancelled".into()), &mut out)
             }
             Input::Cancel => {}
-            Input::Steer(_) | Input::Mode(_) | Input::Reply(..) | Input::Background => {}
+            Input::Mode(_) | Input::Reply(..) | Input::Background => {}
             Input::Frame(frame) => self.event(&frame, &mut out)?,
         }
         self.advance(&mut out);
@@ -617,6 +644,7 @@ mod tests {
         assert!(matches!(ready.as_slice(), [
             Action::Tell(Happened::Catalog{commands,models}),
             Action::Tell(Happened::Effort(Some(level))),
+            Action::Tell(Happened::Steering),
             Action::Tell(Happened::Ready)
         ] if commands.len() == 1 && commands[0].name == "skill:review" && commands[0].about == "Review"
             && models.len() == 3 && models[0].id == "b/org/one" && models[1].id == "a/org/one"
@@ -627,6 +655,99 @@ mod tests {
     #[test]
     fn discovers_commands_and_provider_qualified_models_before_ready() {
         discover(&mut Pi::default());
+    }
+
+    fn steer(pi: &mut Pi, message: &str) -> String {
+        let sent = pi.handle(Input::Steer(message.into())).unwrap();
+        let [Action::Send(request)] = sent.as_slice() else {
+            panic!("expected one steer, got {sent:?}");
+        };
+        let id = request["id"].as_str().unwrap();
+        assert!(!id.is_empty());
+        assert_eq!(request, &json!({"type":"steer","id":id,"message":message}));
+        id.into()
+    }
+
+    fn expect_steered(actions: &[Action], accepted: bool) {
+        assert!(matches!(actions, [Action::Tell(Happened::Steered(ok))] if *ok == accepted));
+    }
+
+    #[test]
+    fn only_the_matching_steer_response_acknowledges_each_message_once() {
+        let mut pi = Pi::default();
+        pi.handle(Input::Prompt("first".into())).unwrap();
+        let first = steer(&mut pi, "more\ncontext");
+        assert!(response(&mut pi, "other", "steer", Value::Null).is_empty());
+        assert!(response(&mut pi, &first, "set_model", Value::Null).is_empty());
+        let queued = json!({"disposition":"queued"});
+        expect_steered(&response(&mut pi, &first, "steer", queued), true);
+
+        let second = steer(&mut pi, "again");
+        assert_ne!(second, first);
+        assert!(response(&mut pi, &first, "steer", Value::Null).is_empty());
+        let rejected = frame(
+            &mut pi,
+            json!({"type":"response","id":second,"command":"steer","success":false,"error":"busy"}),
+        );
+        expect_steered(&rejected, false);
+        assert!(response(&mut pi, &second, "steer", Value::Null).is_empty());
+        let third = steer(&mut pi, "last");
+        let handled = json!({"disposition":"handled"});
+        expect_steered(&response(&mut pi, &third, "steer", handled), true);
+        assert!(matches!(
+            frame(&mut pi, json!({"type":"agent_settled"})).as_slice(),
+            [Action::Tell(Happened::Stopped { why: None })]
+        ));
+    }
+
+    #[test]
+    fn a_late_steer_response_does_not_complete_a_model_change_or_replay_the_message() {
+        let mut pi = Pi::default();
+        discover(&mut pi);
+        pi.handle(Input::Prompt("first".into())).unwrap();
+        let id = steer(&mut pi, "more");
+        pi.handle(Input::Tune(Some("c/two".into()), None)).unwrap();
+        let end = frame(&mut pi, json!({"type":"agent_settled"}));
+        assert!(
+            matches!(end.as_slice(), [Action::Tell(Happened::Stopped { why: None }),
+            Action::Send(f)] if f["type"] == "set_model" && f["id"] == "tune-1")
+        );
+        expect_steered(&response(&mut pi, &id, "steer", Value::Null), true);
+        assert!(pi.handle(Input::Prompt("next".into())).unwrap().is_empty());
+        expect_steered(&pi.handle(Input::Steer("early".into())).unwrap(), false);
+        let next = response(&mut pi, "tune-1", "set_model", Value::Null);
+        assert!(
+            matches!(next.as_slice(), [Action::Tell(Happened::Effort(None)),
+            Action::Send(state), Action::Send(f)] if state["type"] == "get_state"
+            && f["type"] == "prompt" && f["message"] == "next")
+        );
+        let next_id = steer(&mut pi, "new");
+        assert_ne!(id, next_id);
+        assert!(response(&mut pi, &id, "steer", Value::Null).is_empty());
+        expect_steered(&response(&mut pi, &next_id, "steer", Value::Null), true);
+    }
+
+    #[test]
+    fn steering_does_not_start_a_turn_or_interrupt_an_abort() {
+        let mut pi = Pi::default();
+        expect_steered(&pi.handle(Input::Steer("idle".into())).unwrap(), false);
+        pi.handle(Input::Prompt("first".into())).unwrap();
+        let id = steer(&mut pi, "more");
+        let cancel = pi.handle(Input::Cancel).unwrap();
+        assert!(matches!(cancel.as_slice(), [Action::Send(f)] if f["type"] == "abort"));
+        expect_steered(&pi.handle(Input::Steer("late".into())).unwrap(), false);
+        let malformed = frame(
+            &mut pi,
+            json!({"type":"response","id":id,"command":"steer","success":"true"}),
+        );
+        expect_steered(&malformed, false);
+        assert!(response(&mut pi, &id, "steer", Value::Null).is_empty());
+        let idle = response(&mut pi, "abort-1", "abort", Value::Null);
+        assert!(
+            matches!(idle.as_slice(), [Action::Tell(Happened::Stopped {why:Some(why)})]
+            if why == "Cancelled")
+        );
+        expect_steered(&pi.handle(Input::Steer("after".into())).unwrap(), false);
     }
 
     #[test]
@@ -787,7 +908,13 @@ mod tests {
             json!({"model":{"provider":"p","id":"m"}}),
         );
         let ready = response(&mut pi, "ready", "get_state", json!({}));
-        assert!(matches!(ready.as_slice(), [Action::Tell(Happened::Ready)]));
+        assert!(matches!(
+            ready.as_slice(),
+            [
+                Action::Tell(Happened::Steering),
+                Action::Tell(Happened::Ready)
+            ]
+        ));
         assert!(
             frame(
                 &mut pi,
@@ -840,7 +967,13 @@ mod tests {
             &mut pi,
             json!({"type":"response","id":"init","command":"get_state","success":true}),
         );
-        assert!(matches!(ready.as_slice(), [Action::Tell(Happened::Ready)]));
+        assert!(matches!(
+            ready.as_slice(),
+            [
+                Action::Tell(Happened::Steering),
+                Action::Tell(Happened::Ready)
+            ]
+        ));
         for turn in ["1", "2"] {
             let sent = pi.handle(Input::Prompt("hello".into())).unwrap();
             assert!(
