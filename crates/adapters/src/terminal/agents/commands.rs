@@ -13,6 +13,9 @@ fn command(env: &Env, needs: Option<&str>, mut question: Value) -> Result<Value,
         question
     };
     let (_, answer) = ask_needing(env, needs, question, "command")?;
+    if let Some(hint) = answer["reuse"].as_str() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, hint.to_owned()).into());
+    }
     done(&answer)?;
     Ok(answer)
 }

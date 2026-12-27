@@ -213,9 +213,24 @@ fn spawn(
     platform::spawn_group(&mut command)
 }
 
+fn reuse_hint(queue: &Queue, id: u64) -> String {
+    let label = &queue.declaration(id).expect("existing Flint base").label;
+    let label = if label
+        .chars()
+        .all(|c| c.is_alphanumeric() || "-_.".contains(c))
+    {
+        label.clone()
+    } else {
+        format!("'{}'", label.replace('\'', "'\\''"))
+    };
+    format!(
+        "Flint command already declared. Use pr00fview --agents command run {label} --wait -- <args>"
+    )
+}
+
 fn refused(why: Rejected) -> Refused {
     match why {
-        Rejected::Invalid => Refused::InvalidCommand,
+        Rejected::Invalid | Rejected::Reuse(_) => Refused::InvalidCommand,
         Rejected::Full => Refused::TooManyCommands,
         Rejected::Unknown => Refused::UnknownCommand,
         Rejected::Unapproved => Refused::NotApproved,
@@ -264,6 +279,11 @@ impl Service {
                 queue.make_room(|folder| !folder.exists());
                 let declared =
                     queue.declare_mode(&folder, &label, &command, overrides, kind, allow_args);
+                if let Err(Rejected::Reuse(id)) = declared {
+                    let mut answer = done(Err(Refused::InvalidCommand));
+                    answer["reuse"] = json!(reuse_hint(queue, id));
+                    return answer;
+                }
                 if declared.is_ok() {
                     if let Some(place) = repository_place::place(&folder) {
                         queue.cover(&folder, &label, &place);
@@ -441,6 +461,10 @@ impl Service {
                 queue.approve_mode(&folder, label, command, false, kind, allow_args);
                 self.grant(&folder, label);
                 self.save_commands();
+            }
+            Err(Rejected::Reuse(id)) => {
+                let hint = reuse_hint(queue, id);
+                self.commands_failed(hint);
             }
             Err(Rejected::Full) => self.commands_failed("no more commands can be added".into()),
             Err(_) => self.commands_failed(

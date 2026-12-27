@@ -2790,6 +2790,21 @@ fn a_command_added_in_a_window_is_listed_approved() {
 }
 
 #[test]
+fn redundant_flint_command_points_to_the_existing_label() {
+    let mut sandbox = Sandbox::new();
+    let (_host, _seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
+    let me = inside(1);
+    let work = sandbox.work().canonicalize().unwrap();
+    agents::declare_with_args(&me, &work, "suite", "/tools/flint test", false, None).unwrap();
+    let err =
+        agents::declare(&me, &work, "one", "/tools/flint test --locked", false, None).unwrap_err();
+    assert!(format!("{err:?}").contains("command run suite --wait --"));
+    let entries = agents::listed(&me).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(!entries[0].declaration.approved);
+}
+
+#[test]
 fn reusable_command_runs_literal_arguments_and_can_run_without_them() {
     let mut sandbox = Sandbox::new();
     let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
