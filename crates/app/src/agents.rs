@@ -20,7 +20,7 @@ use pr00fview_core::{
     },
 };
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fmt::Write,
     io,
     path::{Path, PathBuf},
@@ -656,31 +656,45 @@ pub fn worktree_list() -> i32 {
     0
 }
 
-/// Once no task is left: the linked worktrees that can be removed or hold uncommitted work.
+/// Once no task is left: the linked worktrees that can be removed or hold unfinished work.
 /// The task is done already, so what cannot be read only warns.
 fn warn_leftover_worktrees() {
     use verify_core::navigation::Project;
-    // Outside Git there are none, and nothing to say.
-    let listing = command_folder().and_then(|at| Project.list(&at));
-    if listing.is_err_and(|e| e.kind() == io::ErrorKind::Unsupported) {
-        return;
-    }
-    let Ok((root, listed, terminals)) = surroundings() else {
-        return;
+    let listing = command_folder().and_then(|root| Ok((Project.list(&root)?, root)));
+    let (listed, root) = match listing {
+        Ok(found) => found,
+        // Outside Git there are none, and nothing to say.
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => return,
+        Err(e) => return eprintln!("pr00fview: the worktrees cannot be read: {e}"),
     };
     let main = listed.iter().find(|w| w.main);
     let main = main.map_or_else(|| root.clone(), |w| w.folder.clone());
+    let linked: Vec<_> = listed.into_iter().filter(|w| !w.main).collect();
+    if linked.is_empty() {
+        return;
+    }
+    // Without them nothing is called unused.
+    let terminals = match agents::folders(&std::env::vars_os().collect()) {
+        Ok(folders) => Some(folders.into_iter().map(resolved).collect::<Vec<_>>()),
+        Err(Error::Outside) => None,
+        Err(e) => {
+            fail(&e);
+            None
+        }
+    };
     let mut out = String::new();
-    for worktree in listed.into_iter().filter(|w| !w.main) {
+    for worktree in linked {
         let folder = resolved(worktree.folder);
-        let verdict = match unused(&Project, &root, &folder, || Ok(terminals.clone())) {
-            Ok(_) => "unused, can be removed".into(),
+        let asked = || Ok(terminals.clone().unwrap_or_default());
+        let verdict = match unused(&Project, &root, &folder, asked) {
+            Ok(_) if terminals.is_some() => "unused, can be removed".into(),
+            Ok(_) => "merged, with nothing uncommitted; open terminals are unknown".into(),
             Err(why @ Kept::Uncommitted(_)) => reason(&why),
             // Another reason may come first, such as being on no branch or being the one
             // this is asked from: ask what it holds from the main worktree.
-            Err(_) => match Project.loss(&main, &folder) {
-                Ok(loss) if !loss.changed.is_empty() => reason(&Kept::Uncommitted(loss.changed)),
-                _ => continue,
+            Err(_) => match held(&main, &folder) {
+                Some(why) => why,
+                None => continue,
             },
         };
         let branch = worktree.branch.as_deref().unwrap_or("no branch");
@@ -688,6 +702,26 @@ fn warn_leftover_worktrees() {
     }
     if !out.is_empty() {
         print!("No task is left. Worktrees left over (nothing was removed):\n{out}");
+    }
+}
+
+/// The work that would be left behind in `folder`, asked from the main worktree.
+fn held(main: &Path, folder: &Path) -> Option<String> {
+    let git = verify_core::navigation::Project;
+    match git.loss(main, folder) {
+        Ok(loss) if !loss.changed.is_empty() => Some(reason(&Kept::Uncommitted(loss.changed))),
+        Err(why @ RemoveError::Unfinished) => Some(reason(&Kept::Refused(why))),
+        // Git is not asked what a locked one would lose: read its changes.
+        Err(RemoveError::Locked) => {
+            let entries = git.status(folder).ok()?.entries;
+            let changed: BTreeSet<PathBuf> = entries.into_iter().map(|e| e.path).collect();
+            let changed: Vec<PathBuf> = changed.into_iter().collect();
+            (!changed.is_empty()).then(|| {
+                let files = named(&changed);
+                format!("it is locked and has uncommitted or untracked files: {files}")
+            })
+        }
+        _ => None,
     }
 }
 
