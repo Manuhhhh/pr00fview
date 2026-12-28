@@ -1924,7 +1924,7 @@ impl Editor {
     }
 
     /// Where the text was painted and what of it is selected.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn text_at(&self) -> (Bounds<Pixels>, std::ops::Range<usize>) {
         (self.laid.bounds.expect("painted"), self.buffer.selection())
     }

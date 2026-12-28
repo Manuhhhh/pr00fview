@@ -92,7 +92,7 @@ fn a_project_in_a_drive_or_inside_linux_is_checked() {
         assert_eq!(run.diagnostics.stdout, evidence);
         assert_eq!(run.diagnostics.stderr, "note\n");
         assert!(matches!(run.cache_outcome(), CacheOutcome::Disabled(_)));
-        assert_eq!(run.verdicts_at(&root)[0].status, Status::Proved);
+        assert_eq!(run.verdicts_at(&root)[0].status(), Status::Proved);
         assert!(verify::missing(&root).is_none());
     }
     // The toolchain may be a link of Linux, which Windows cannot follow.
