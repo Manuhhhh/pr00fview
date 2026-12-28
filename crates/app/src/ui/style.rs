@@ -135,6 +135,7 @@ pub struct Hint(pub &'static str);
 impl Render for Hint {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
+            .max_w(zpx(320.))
             .px(zpx(8.))
             .py(zpx(4.))
             .bg(rgb(ink::selected()))
@@ -148,8 +149,8 @@ impl Render for Hint {
 /// The «i» beside Parallel planning, which says on hover what the switch does.
 pub fn planning_info(id: &'static str) -> Stateful<Div> {
     let hint = tr(
-        "Inyecta instrucciones al orquestador para que paralelice tareas con las funciones de Pr00fview.",
-        "Injects instructions into the orchestrator so it parallelizes tasks with Pr00fview's features.",
+        "Inyecta instrucciones al orquestador para que paralelice tareas con las funciones de Pr00fview. Activalo con dos o más tareas independientes, que no toquen los mismos archivos y con las decisiones ya tomadas.",
+        "Injects instructions into the orchestrator so it parallelizes tasks with Pr00fview's features. Turn it on for two or more independent tasks that do not touch the same files and have their decisions already made.",
     );
     div()
         .id(id)
