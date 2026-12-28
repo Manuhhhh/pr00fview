@@ -6,6 +6,7 @@ use super::{
     style::*, tr, unread_text,
 };
 use crate::ui::theme::ink;
+use pr00fview_core::application::review::UnreadLean;
 use crate::ui::theme::{self, Face};
 use gpui::{
     Context, Div, FontWeight, SharedString, StyledText, div, list, prelude::*, px, relative, rgb,
@@ -356,10 +357,7 @@ impl ReviewView {
                 Some(self.theorem_tools(cx)),
             ))
             .child(self.filter_selector(cx))
-            .when(
-                !self.review.unread.is_empty() && !self.using_catalog(),
-                |el| el.child(self.unread_block()),
-            )
+            .when(!self.unread().is_empty(), |el| el.child(self.unread_block()))
             .when_some(
                 self.statements
                     .unconfirmed_note()
@@ -431,9 +429,19 @@ impl ReviewView {
             .child(body)
     }
 
+    /// The gaps of whichever list is on show.
+    fn unread(&self) -> &[UnreadLean] {
+        if self.using_catalog() {
+            &self.nav.catalog.unread
+        } else {
+            &self.review.unread
+        }
+    }
+
     /// What the Lean files hold that the list leaves out. All of it can be scrolled to.
     fn unread_block(&self) -> impl IntoElement {
-        let stopped = self.review.unread.iter().any(|gap| gap.stops);
+        let unread = self.unread();
+        let stopped = unread.iter().any(|gap| gap.stops);
         div()
             .id("lean-unread")
             .flex_none()
@@ -460,12 +468,11 @@ impl ReviewView {
                     }),
             )
             .children(
-                self.review
-                    .unread
+                unread
                     .iter()
                     // Where reading stopped goes first.
                     .filter(|gap| gap.stops)
-                    .chain(self.review.unread.iter().filter(|gap| !gap.stops))
+                    .chain(unread.iter().filter(|gap| !gap.stops))
                     .map(|gap| div().child(unread_text(gap, self.root.as_deref()))),
             )
     }

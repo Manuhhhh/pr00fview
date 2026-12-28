@@ -381,7 +381,7 @@ fn main() {
         worktrees: Arc::new(verify_core::navigation::Project),
         pulls: Arc::new(verify_core::github::GitHub::default()),
         explorer: Arc::new(verify_core::explorer::LocalExplorer),
-        declarations: verify_core::lean::parse_theorems,
+        declarations: verify_core::lean::scan,
         functions: verify_core::rust::parse_functions,
         explain: |text| verify_core::reading::parse_reading(text).map(reading::describe),
         markdown: verify_core::markdown::parse,

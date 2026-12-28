@@ -135,7 +135,7 @@ pub struct Services {
     /// Reads the installed extensions again while the window is open. `None` never does.
     pub extensions: Option<ExtensionSource>,
     pub functions: fn(&str) -> Vec<pr00fview_core::domain::symbols::RustFn>,
-    pub declarations: fn(&str) -> Vec<pr00fview_core::domain::symbols::Theorem>,
+    pub declarations: fn(&str) -> pr00fview_core::domain::symbols::LeanScan,
     pub explain: fn(&str) -> Option<Summary>,
     /// Parses Markdown. A file is never parsed on the GPUI thread; the message of a
     /// conversation that changed is, as it arrives.
@@ -588,7 +588,6 @@ impl StatementsView {
     }
 }
 
-/// Most disappeared names listed (and given a button); the rest are only counted.
 /// The scanner's reason in the language of the window; an unknown one is shown as it is.
 fn reason_text(reason: &str) -> &str {
     let es = match reason {
@@ -624,6 +623,7 @@ fn unread_text(gap: &UnreadLean, root: Option<&Path>) -> String {
     }
 }
 
+/// Most disappeared names listed (and given a button); the rest are only counted.
 const REMOVED_SHOWN: usize = 5;
 
 /// The names that get a button.

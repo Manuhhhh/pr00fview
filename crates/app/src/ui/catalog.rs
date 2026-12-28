@@ -3,13 +3,15 @@ use super::*;
 use crate::ui::theme::ink;
 use crate::ui::theme::{self, Face};
 use gpui::list;
-use pr00fview_core::domain::symbols::Theorem;
+use pr00fview_core::{application::review::UnreadLean, domain::symbols::Theorem};
 
 pub(super) struct Catalog {
     pub all: bool,
     pub preview: summary::Selection,
     epoch: u64,
     items: Vec<Entry>,
+    /// What the listed files hold that the list leaves out.
+    pub unread: Vec<UnreadLean>,
     pub visible: Vec<usize>,
     pub selected: usize,
     pub list: ListState,
@@ -30,6 +32,7 @@ impl Default for Catalog {
             preview: summary::Selection::default(),
             epoch: 0,
             items: vec![],
+            unread: vec![],
             visible: vec![],
             selected: 0,
             list: ListState::new(0, ListAlignment::Top, zpx(250.)),
@@ -90,6 +93,7 @@ impl ReviewView {
             let catalog = &mut self.nav.catalog;
             catalog.epoch += 1;
             catalog.items.clear();
+            catalog.unread.clear();
             catalog.visible.clear();
             catalog.list.reset(0);
             catalog.selected = 0;
@@ -140,6 +144,7 @@ impl ReviewView {
         cat.epoch += 1;
         let epoch = cat.epoch;
         cat.items.clear();
+        cat.unread.clear();
         cat.visible.clear();
         cat.list.reset(0);
         cat.selected = 0;
@@ -151,13 +156,21 @@ impl ReviewView {
         let services = self.services.clone();
         let job = cx.background_executor().spawn(async move {
             let mut items = vec![];
+            let mut unread = vec![];
             let mut skipped = 0;
             for path in &files {
                 let Ok(text) = services.navigation.read(&root, path) else {
                     skipped += 1;
                     continue;
                 };
-                for theorem in (services.declarations)(&text) {
+                let scan = (services.declarations)(&text);
+                unread.extend(scan.unsupported.into_iter().map(|gap| UnreadLean {
+                    path: path.clone(),
+                    line: gap.line,
+                    reason: gap.reason,
+                    stops: gap.stops,
+                }));
+                for theorem in scan.theorems {
                     let spans = (services.highlight)("lean", &theorem.statement);
                     let styles = text_highlights(&theorem.statement, &spans);
                     let reading = (services.explain)(&theorem.statement);
@@ -169,15 +182,16 @@ impl ReviewView {
                     });
                 }
             }
-            (items, skipped)
+            (items, unread, skipped)
         });
         cx.spawn(async move |this, cx| {
-            let (items, skipped) = job.await;
+            let (items, unread, skipped) = job.await;
             this.update(cx, |v, cx| {
                 if ws != v.workspace || v.nav.catalog.epoch != epoch {
                     return;
                 }
                 v.nav.catalog.items = items;
+                v.nav.catalog.unread = unread;
                 v.nav.catalog.message = if skipped > 0 {
                     localize!(
                         "Archivos que no se pudieron leer: {skipped}",
