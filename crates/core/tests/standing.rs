@@ -182,6 +182,45 @@ fn two_verdicts_for_one_theorem_are_contradictory_and_fail() {
 }
 
 #[test]
+fn a_name_declared_twice_is_never_proved() {
+    let mut other = thm("t", false);
+    other.statement = ": False".into();
+    let r = review(&[&[thm("t", false)], &[other]]);
+    let states = review_states(&r, &[verdict("t", Status::Proved, "")]);
+    for function in &states.contracts {
+        assert_eq!(function[0].standing, Standing::Unverified);
+        assert_eq!(function[0].detail, "several theorems share this name");
+    }
+}
+
+#[test]
+fn one_theorem_linked_to_two_functions_is_not_a_duplicate() {
+    let r = review(&[&[thm("t", false)], &[thm("t", false)]]);
+    let states = review_states(&r, &[verdict("t", Status::Proved, "")]);
+    assert_eq!(states.contracts[1][0].standing, Standing::Proved);
+}
+
+#[test]
+fn a_private_theorem_is_never_matched_with_a_verdict() {
+    let r = review(&[&[thm("private t", false), thm("private u", true)]]);
+    let verdicts = [
+        verdict("private t", Status::Proved, ""),
+        verdict(
+            "private u",
+            Status::Failed,
+            "invalid theorem name; not checked",
+        ),
+    ];
+    let states = review_states(&r, &verdicts);
+    assert_eq!(states.contracts[0][0].standing, Standing::Unverified);
+    assert_eq!(
+        states.contracts[0][0].detail,
+        "private theorem; not checked"
+    );
+    assert_eq!(states.contracts[0][1].standing, Standing::HasSorry);
+}
+
+#[test]
 fn coverage_counts_functions_by_state() {
     let r = review(&[
         &[thm("p", false)],

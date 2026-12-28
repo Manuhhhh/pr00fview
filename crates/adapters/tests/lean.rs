@@ -39,7 +39,7 @@ fn reads_modifiers_and_attributes() {
                @[simp]\ntheorem d : True := trivial\n\
                set_option maxHeartbeats 400000 in theorem e : True := trivial\n\
                open Nat in\ntheorem f : True := trivial\n";
-    assert_eq!(names(src), ["a", "b", "c", "d", "e", "f"]);
+    assert_eq!(names(src), ["private a", "b", "c", "d", "e", "f"]);
     assert_eq!(parse_theorems(src)[3].line, 5);
 }
 
@@ -102,4 +102,68 @@ fn reports_what_it_cannot_list_instead_of_dropping_it() {
     );
     assert_eq!(found.theorems.len(), 1);
     assert_eq!(found.theorems[0].name, "b");
+}
+
+#[test]
+fn marks_private_names_so_they_cannot_match_a_public_one() {
+    let src = "namespace A\nprivate theorem t : True := trivial\n@[simp] private\n\
+               theorem u : True := trivial\ntheorem v : True := trivial\nend A\n";
+    assert_eq!(names(src), ["private A.t", "private A.u", "A.v"]);
+}
+
+#[test]
+fn reads_scope_commands_after_attributes_and_modifiers() {
+    for opener in [
+        "public section",
+        "@[expose] public section",
+        "public meta section",
+        "private noncomputable section S",
+    ] {
+        let src = format!(
+            "namespace A\n{opener}\ntheorem x : True := trivial\nend\n\
+             theorem y : True := trivial\nend A\n"
+        );
+        assert_eq!(names(&src), ["A.x", "A.y"], "{opener}");
+    }
+    let found = parse_theorems("theorem a : True := trivial\n@[expose] public section\n");
+    assert_eq!(found[0].statement, ": True");
+}
+
+#[test]
+fn raw_strings_hide_nothing_around_them() {
+    let src = "def a := r\"\\\"\ntheorem one : True := by sorry\n\
+               def b := r#\"a \" /- \"#\nnamespace N\ntheorem two : True := by sorry\n";
+    let ths = parse_theorems(src);
+    assert_eq!(names(src), ["one", "N.two"]);
+    assert!(ths.iter().all(|t| t.has_sorry));
+}
+
+#[test]
+fn interpolated_code_is_lexed_as_code() {
+    for opener in ["s!", "m!", "throwError "] {
+        let src =
+            format!("def a := {opener}\"x {{f \"/-\"}} y\"\ntheorem t : True := by sorry\n-- -/\n");
+        assert_eq!(names(&src), ["t"], "{opener}");
+    }
+    let ths = parse_theorems("theorem a : True := by\n  exact f s!\"{g '}' (sorry)}\"\n");
+    assert!(ths[0].has_sorry);
+}
+
+#[test]
+fn nothing_is_trusted_from_what_never_closes() {
+    for open in ["/-", "\"", "r#\"x\"", "s!\"{x"] {
+        let src = format!(
+            "theorem a : True := trivial\ntheorem b : True := by\n  exact {open}\n  sorry\n\
+             namespace N\ntheorem c : True := trivial\n"
+        );
+        let found = scan(&src);
+        assert_eq!(names(&src), ["a"], "{open}");
+        assert_eq!(found.unsupported[0].line, 3, "{open}");
+    }
+}
+
+#[test]
+fn a_sorry_in_a_pattern_arm_counts_without_an_assignment() {
+    let ths = parse_theorems("theorem a : ∀ n : Nat, True\n| 0 => trivial\n| _ => sorry\n");
+    assert!(ths[0].has_sorry);
 }

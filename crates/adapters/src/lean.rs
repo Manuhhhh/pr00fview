@@ -47,6 +47,9 @@ pub fn parse_theorems(src: &str) -> Vec<Theorem> {
 }
 
 /// Reads the `theorem` and `lemma` declarations of `src`, named by their open namespaces.
+/// A `private` one is named `private <name>`, so it never matches a public theorem.
+///
+/// Nothing is read from a comment, string or interpolation that never closes.
 ///
 /// This reads text, not Lean syntax trees: macros and custom commands are not expanded.
 pub fn scan(src: &str) -> Scan {
@@ -63,11 +66,16 @@ pub fn scan(src: &str) -> Scan {
         .collect();
     // Open `namespace`, `section` and `mutual` scopes; only namespaces qualify names.
     let mut scopes: Vec<Option<&str>> = Vec::new();
+    // A `private` written on the lines before the declaration it modifies.
+    let mut private_above = false;
     let mut i = 0;
     while i < lines.len() {
         let (at, line) = lines[i];
         let number = i + 1;
         i += 1;
+        let (rest, private) = modifiers(line);
+        let private = private || private_above;
+        private_above = private && rest.is_empty();
         let Some((keyword, after)) = declaration(line) else {
             if !scope_command(line, &mut scopes)
                 && line
@@ -87,11 +95,7 @@ pub fn scan(src: &str) -> Scan {
         while let Some(&(next_at, next)) = lines.get(i) {
             let text = next.trim();
             if !text.is_empty() {
-                let command = declaration(next).is_some()
-                    || matches!(
-                        text.split_whitespace().next(),
-                        Some("namespace" | "section" | "end" | "mutual")
-                    );
+                let command = declaration(next).is_some() || scope_words(next).is_some();
                 // Pattern-matching arms may sit at the declaration's own indentation.
                 if command || (indentation(next) <= indent && !text.starts_with('|')) {
                     break;
@@ -99,6 +103,10 @@ pub fn scan(src: &str) -> Scan {
                 end = next_at + next.len();
             }
             i += 1;
+        }
+        // The block runs into what never closes: neither its end nor its proof is known.
+        if code[at..end].contains(CUT) {
+            continue;
         }
         if keyword == "example" {
             out.unsupported.push(Unsupported {
@@ -116,78 +124,167 @@ pub fn scan(src: &str) -> Scan {
             continue;
         };
         let body = from + after_name;
-        let (statement_end, proof) = match code[body..end].find(":=") {
-            Some(p) => (body + p, &code[body + p + 2..end]),
-            None => (end, ""),
-        };
+        let statement_end = code[body..end].find(":=").map_or(end, |p| body + p);
+        let mut name = qualified(&scopes, name);
+        if private {
+            name.insert_str(0, "private ");
+        }
         out.theorems.push(Theorem {
-            name: qualified(&scopes, name),
+            name,
             line: number,
             statement: src[body..statement_end].trim().to_string(),
-            has_sorry: contains_word(proof, "sorry"),
+            // Pattern arms have no `:=`, so the whole declaration is searched.
+            has_sorry: contains_word(&code[body..end], "sorry"),
         });
     }
     out.unsupported.sort_by_key(|u| u.line);
     out
 }
 
+/// Marks where [`mask`] stopped reading.
+const CUT: char = '\0';
+
 /// `src` with comments, strings and character literals turned into spaces. Byte offsets and
-/// line breaks are kept. What never closes is kept as written and reported.
+/// line breaks are kept. The code inside `{…}` of an interpolated string stays. At what never
+/// closes, the text ends with [`CUT`] and the reason is reported.
 fn mask(src: &str, unsupported: &mut Vec<Unsupported>) -> String {
     let mut out = String::with_capacity(src.len());
-    let mut i = 0;
+    if let Err((at, reason)) = lex_code(src, 0, false, &mut out) {
+        out.truncate(at);
+        out.push(CUT);
+        unsupported.push(Unsupported {
+            line: src[..at].matches('\n').count() + 1,
+            reason,
+        });
+    }
+    out
+}
+
+/// Where lexing had to stop, and why.
+type Unclosed = (usize, &'static str);
+
+/// Lexes code from `i` into `out`: to the end of `src`, or in an interpolation past the `}`
+/// that closes it. Returns where it stopped.
+fn lex_code(
+    src: &str,
+    mut i: usize,
+    interpolation: bool,
+    out: &mut String,
+) -> Result<usize, Unclosed> {
+    let start = i;
+    let mut depth = 0usize;
     while let Some(c) = src[i..].chars().next() {
         let rest = &src[i..];
-        let after_ident = src[..i]
-            .chars()
-            .next_back()
-            .is_some_and(|p| p.is_alphanumeric() || matches!(p, '_' | '\''));
-        let (len, blank, open) = if rest.starts_with("--") {
-            (rest.find('\n').unwrap_or(rest.len()), true, None)
+        let after_ident = src[..i].chars().next_back().is_some_and(is_ident_char);
+        let (len, blank) = if rest.starts_with("--") {
+            (rest.find('\n').unwrap_or(rest.len()), true)
         } else if rest.starts_with("/-") {
-            match block_comment_len(rest) {
-                Some(len) => (len, true, None),
-                None => (2, false, Some("unterminated block comment")),
-            }
+            let len = block_comment_len(rest).ok_or((i, "unterminated block comment"))?;
+            (len, true)
+        } else if c == 'r' && !after_ident && raw_quotes(rest).is_some() {
+            let hashes = raw_quotes(rest).unwrap_or(0);
+            let open = hashes + 2;
+            let close = format!("\"{}", "#".repeat(hashes));
+            let len = rest[open..]
+                .find(&close)
+                .ok_or((i, "unterminated raw string"))?;
+            (open + len + close.len(), true)
         } else if c == '"' {
-            match closing(rest, '"') {
-                Some(len) => (len, true, None),
-                None => (1, false, Some("unterminated string")),
-            }
+            i = lex_string(src, i, is_interpolated(&src[..i]), out)?;
+            continue;
         } else if c == '\'' && !after_ident {
             let mut chars = rest.chars().skip(1);
             match (chars.next(), chars.next()) {
-                (Some('\\'), _) => {
-                    closing(rest, '\'').map_or((1, false, None), |n| (n, true, None))
-                }
-                (Some(x), Some('\'')) => (x.len_utf8() + 2, true, None),
-                _ => (1, false, None),
+                (Some('\\'), _) => closing(rest, '\'').map_or((1, false), |n| (n, true)),
+                (Some(x), Some('\'')) => (x.len_utf8() + 2, true),
+                _ => (1, false),
             }
         } else if c == '«' {
             // An escaped identifier: whatever it holds is part of a name.
             let len = rest.find('»').map_or(c.len_utf8(), |p| p + '»'.len_utf8());
-            (len, false, None)
+            (len, false)
         } else {
-            (c.len_utf8(), false, None)
+            if interpolation {
+                match c {
+                    '{' => depth += 1,
+                    '}' if depth == 0 => {
+                        out.push(c);
+                        return Ok(i + 1);
+                    }
+                    '}' => depth -= 1,
+                    _ => {}
+                }
+            }
+            (c.len_utf8(), false)
         };
-        if let Some(reason) = open {
-            unsupported.push(Unsupported {
-                line: src[..i].matches('\n').count() + 1,
-                reason,
-            });
-        }
         if blank {
-            out.extend(
-                rest[..len]
-                    .bytes()
-                    .map(|b| if b == b'\n' { '\n' } else { ' ' }),
-            );
+            blank_into(out, &rest[..len]);
         } else {
             out.push_str(&rest[..len]);
         }
         i += len;
     }
-    out
+    if interpolation {
+        Err((start, "unterminated interpolation"))
+    } else {
+        Ok(i)
+    }
+}
+
+/// Blanks the string opening at `start`, lexing its `{…}` as code when it interpolates.
+fn lex_string(
+    src: &str,
+    start: usize,
+    interpolated: bool,
+    out: &mut String,
+) -> Result<usize, Unclosed> {
+    let unterminated = (start, "unterminated string");
+    let mut i = start + 1;
+    let mut escaped = false;
+    out.push(' ');
+    while let Some(c) = src[i..].chars().next() {
+        if !escaped && interpolated && c == '{' {
+            out.push(c);
+            i = lex_code(src, i + 1, true, out).map_err(|_| unterminated)?;
+            continue;
+        }
+        blank_into(out, &src[i..i + c.len_utf8()]);
+        i += c.len_utf8();
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '"' => return Ok(i),
+            _ => {}
+        }
+    }
+    Err(unterminated)
+}
+
+fn blank_into(out: &mut String, text: &str) {
+    out.extend(text.bytes().map(|b| if b == b'\n' { '\n' } else { ' ' }));
+}
+
+fn is_ident_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '\'')
+}
+
+/// The number of `#` of the raw string `r#…"` at the start of `text`, if it is one.
+fn raw_quotes(text: &str) -> Option<usize> {
+    let after = text.strip_prefix('r')?;
+    let quote = after.trim_start_matches('#');
+    quote.starts_with('"').then(|| after.len() - quote.len())
+}
+
+/// Whether the string written after `before` reads `{…}` as code: `s!"…"` and the like, or
+/// the message of one of the core logging commands.
+fn is_interpolated(before: &str) -> bool {
+    if let Some(prefix) = before.strip_suffix('!') {
+        return prefix.chars().next_back().is_some_and(is_ident_char);
+    }
+    matches!(
+        before.split_whitespace().next_back(),
+        Some("throwError" | "logInfo" | "logWarning" | "logError" | "dbg_trace")
+    )
 }
 
 /// Bytes of the (nestable) block comment at the start of `text`, if it closes.
@@ -229,10 +326,10 @@ fn indentation(line: &str) -> usize {
     line.len() - line.trim_start().len()
 }
 
-/// The `theorem`, `lemma` or `example` opening `line`, past attributes, modifiers and
-/// `… in` prefixes, with the offset just after the keyword.
-fn declaration(line: &str) -> Option<(&str, usize)> {
+/// `line` past its attributes, modifiers and `… in` prefixes, and whether one is `private`.
+fn modifiers(line: &str) -> (&str, bool) {
     let mut rest = line.trim_start();
+    let mut private = false;
     loop {
         if let Some(attributes) = rest.strip_prefix('@') {
             let mut depth = 0usize;
@@ -243,47 +340,59 @@ fn declaration(line: &str) -> Option<(&str, usize)> {
                     _ => {}
                 }
                 depth == 0
-            })?;
-            rest = attributes[close.0 + close.1.len_utf8()..].trim_start();
+            });
+            let Some((at, c)) = close else {
+                return (rest, private);
+            };
+            rest = attributes[at + c.len_utf8()..].trim_start();
             continue;
         }
         let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
         let (word, tail) = rest.split_at(end);
         rest = match word {
-            "theorem" | "lemma" | "example" => {
-                return Some((word, line.len() - tail.len()));
+            "private" => {
+                private = true;
+                tail.trim_start()
             }
-            "private" | "protected" | "public" | "noncomputable" | "nonrec" | "unsafe"
-            | "partial" | "scoped" | "local" => tail.trim_start(),
+            "protected" | "public" | "meta" | "noncomputable" | "nonrec" | "unsafe" | "partial"
+            | "scoped" | "local" => tail.trim_start(),
             "set_option" | "open" | "omit" | "include" | "variable" => {
-                tail.split_once(" in ")?.1.trim_start()
+                match tail.split_once(" in ") {
+                    Some((_, after)) => after.trim_start(),
+                    None => return (rest, private),
+                }
             }
-            _ => return None,
+            _ => return (rest, private),
         };
     }
 }
 
+/// The `theorem`, `lemma` or `example` opening `line`, with the offset just after the keyword.
+fn declaration(line: &str) -> Option<(&str, usize)> {
+    let (rest, _) = modifiers(line);
+    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    let (word, tail) = rest.split_at(end);
+    matches!(word, "theorem" | "lemma" | "example").then(|| (word, line.len() - tail.len()))
+}
+
+/// The `namespace`, `section`, `mutual` or `end` opening `line`, and the name it takes.
+fn scope_words(line: &str) -> Option<(&str, Option<&str>)> {
+    let mut words = modifiers(line).0.split_whitespace();
+    let command = words.next()?;
+    matches!(command, "namespace" | "section" | "mutual" | "end").then(|| (command, words.next()))
+}
+
 /// Applies a `namespace`, `section`, `mutual` or `end` line to the open `scopes`.
 fn scope_command<'a>(line: &'a str, scopes: &mut Vec<Option<&'a str>>) -> bool {
-    let mut words = line
-        .split_whitespace()
-        .skip_while(|word| matches!(*word, "noncomputable" | "public"));
-    let command = words.next();
-    let name = words.next();
+    let Some((command, name)) = scope_words(line) else {
+        return false;
+    };
+    let parts = name.map_or(1, |n| n.split('.').count());
     match command {
-        Some("namespace") => {
-            scopes.extend(name.into_iter().flat_map(|n| n.split('.')).map(Some));
-        }
-        Some("section") => {
-            let parts = name.map_or(1, |n| n.split('.').count());
-            scopes.resize(scopes.len() + parts, None);
-        }
-        Some("mutual") => scopes.push(None),
-        Some("end") => {
-            let parts = name.map_or(1, |n| n.split('.').count());
-            scopes.truncate(scopes.len().saturating_sub(parts));
-        }
-        _ => return false,
+        "namespace" => scopes.extend(name.into_iter().flat_map(|n| n.split('.')).map(Some)),
+        "section" => scopes.resize(scopes.len() + parts, None),
+        "mutual" => scopes.push(None),
+        _ => scopes.truncate(scopes.len().saturating_sub(parts)),
     }
     true
 }
