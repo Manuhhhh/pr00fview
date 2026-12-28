@@ -167,3 +167,34 @@ fn a_sorry_in_a_pattern_arm_counts_without_an_assignment() {
     let ths = parse_theorems("theorem a : ∀ n : Nat, True\n| 0 => trivial\n| _ => sorry\n");
     assert!(ths[0].has_sorry);
 }
+
+#[test]
+fn a_scope_command_later_in_a_line_ends_what_is_trusted() {
+    for line in [
+        "theorem a : True := trivial end N",
+        "namespace M namespace Mine",
+        "end N namespace M",
+        "universe u end N",
+    ] {
+        let src = format!(
+            "namespace N\ntheorem first : True := trivial\n{line}\n\
+             theorem later : False := bad\n"
+        );
+        assert_eq!(names(&src), ["N.first"], "{line}");
+        assert_eq!(scan(&src).unsupported[0].line, 3, "{line}");
+    }
+}
+
+#[test]
+fn unrecognized_interpolation_that_would_hide_code_ends_what_is_trusted() {
+    for inner in ["\"/-\"", "\"--\"", "\"x\" ++ sorry"] {
+        let src = format!(
+            "theorem first : True := trivial\ndef f := do trace[x] \"{{g {inner}}}\"\n\
+             /-- doc -/\ntheorem later : False := bad\n"
+        );
+        assert_eq!(names(&src), ["first"], "{inner}");
+        assert_eq!(scan(&src).unsupported[0].line, 2, "{inner}");
+    }
+    let plain = "def b := \"{\" ++ x ++ \"}\"\ntheorem t : True := trivial\n";
+    assert_eq!(names(plain), ["t"]);
+}

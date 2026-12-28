@@ -54,7 +54,8 @@ pub fn parse_theorems(src: &str) -> Vec<Theorem> {
 /// This reads text, not Lean syntax trees: macros and custom commands are not expanded.
 pub fn scan(src: &str) -> Scan {
     let mut out = Scan::default();
-    let code = mask(src, &mut out.unsupported);
+    let mut code = mask(src, &mut out.unsupported);
+    cut_at_stray_scope(&mut code, &mut out.unsupported);
     let mut start = 0;
     let lines: Vec<(usize, &str)> = code
         .split_inclusive('\n')
@@ -139,6 +140,30 @@ pub fn scan(src: &str) -> Scan {
     }
     out.unsupported.sort_by_key(|u| u.line);
     out
+}
+
+/// A scope command anywhere but alone on its line would be missed, and every later name would
+/// be wrong, so nothing from that line on is trusted.
+fn cut_at_stray_scope(code: &mut String, unsupported: &mut Vec<Unsupported>) {
+    let is_scope = |word: &str| matches!(word, "namespace" | "section" | "mutual" | "end");
+    let mut at = 0;
+    for (index, line) in code.split_inclusive('\n').enumerate() {
+        let mut words = modifiers(line).0.split_whitespace();
+        let stray = match words.next() {
+            Some(first) if is_scope(first) => words.nth(1).is_some(),
+            _ => words.any(is_scope),
+        };
+        if stray {
+            code.truncate(at);
+            code.push(CUT);
+            unsupported.push(Unsupported {
+                line: index + 1,
+                reason: "scope command that is not alone on its line",
+            });
+            return;
+        }
+        at += line.len();
+    }
 }
 
 /// Marks where [`mask`] stopped reading.
@@ -241,6 +266,7 @@ fn lex_string(
     let unterminated = (start, "unterminated string");
     let mut i = start + 1;
     let mut escaped = false;
+    let mut open_braces = 0usize;
     out.push(' ');
     while let Some(c) = src[i..].chars().next() {
         if !escaped && interpolated && c == '{' {
@@ -253,11 +279,23 @@ fn lex_string(
         match c {
             _ if escaped => escaped = false,
             '\\' => escaped = true,
+            '{' => open_braces += 1,
+            '}' => open_braces = open_braces.saturating_sub(1),
+            '"' if !interpolated && open_braces > 0 && would_hide_code(&src[i..]) => {
+                return Err((start, "string that may be interpolated"));
+            }
             '"' => return Ok(i),
             _ => {}
         }
     }
     Err(unterminated)
+}
+
+/// Whether `after`, what follows a string with an open `{`, reads as the inside of an
+/// unrecognized interpolation that could hide code: another quote with a comment or a `sorry`.
+fn would_hide_code(after: &str) -> bool {
+    let line = after.lines().next().unwrap_or_default();
+    line.contains('"') && ["/-", "--", "sorry"].iter().any(|t| line.contains(t))
 }
 
 fn blank_into(out: &mut String, text: &str) {
