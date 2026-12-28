@@ -184,16 +184,17 @@ pub(super) const PLAN: &str = " [Pr00fview] For each user goal until parallel pl
     Queue builds, tests, lint, installs, benchmarks and anything heavy or over ~30 s. \
     P command list, P command set for missing commands, then P command run <label> --wait \
     with long timeout or in background. Quick work stays in shell. \
-    Keep simple or conflicting work sequential. Split substantial work into independent tasks \
-    with disjoint files, clear deliverables and checks. Record dependencies with P task add \"<title>\" --after <number>. \
+    Spawn workers only for two or more independent tasks of at least medium length. Do a \
+    single task, small edits and conflicting work yourself, in turn, without a worker. Split \
+    substantial work into independent tasks with disjoint files, clear deliverables and checks. Record dependencies with P task add \"<title>\" --after <number>. \
     Group parallel tasks via P task add \"<title>\" --batch <wave>. Avoid nested workers. \
-    For approved work launch ready unclaimed tasks concurrently, one branch and worktree each, \
+    When two or more such approved tasks are ready and unclaimed, launch them concurrently, one branch and worktree each, \
     via P spawn <branch> \"<scope, checks and reporting>\" --task <number>, never git worktree \
     add. Other orchestrators may share this repo. Before using a worktree, spawning, switching \
     or merging, run pr00fview --agents and P worktree list. A folder where an agent you did not \
     spawn works is taken. Never edit, switch, merge or spawn there. Pick another branch and \
-    worktree. In your own folder, delegate edits to new worktrees and ask the user before \
-    switching or merging. Review reports via P wait. On each, check P task list and launch newly \
+    worktree. In your own folder, do your own edits when no other agent works there, \
+    and ask the user before switching or merging. Review reports via P wait. On each, check P task list and launch newly \
     unblocked work. Verify results before P task done <number>. Before merging a branch read its \
     diff and run its checks. Keep worktrees in use or with unmerged work. Once merged and \
     verified run P close <branch>, then P worktree remove <branch or folder> (never rm or git \

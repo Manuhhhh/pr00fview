@@ -1767,9 +1767,11 @@ fn parallel_planning_turned_on_at_work_reaches_the_draft_once_idle() {
     assert!(draft.contains("run pr00fview --agents and pr00fview --agents worktree list"));
     assert!(draft.contains("A folder where an agent you did not spawn works is taken"));
     assert!(draft.contains(
-        "In your own folder, delegate edits to new worktrees and ask the user before \
-         switching or merging"
+        "Spawn workers only for two or more independent tasks of at least medium length"
     ));
+    assert!(draft.contains("Do a single task, small edits and conflicting work yourself"));
+    assert!(draft.contains("ask the user before switching or merging"));
+    assert!(!draft.contains("delegate edits to new worktrees"));
     assert!(draft.contains("read its diff"));
     assert!(draft.contains("pr00fview --agents close <branch>"));
     assert!(draft.contains("git branch -d <branch>, never -D"));
