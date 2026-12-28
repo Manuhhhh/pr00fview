@@ -16,6 +16,9 @@ pub struct StatementCheck {
     /// Current theorem names, parallel to `report.theorems`.
     pub names: Vec<String>,
     pub report: StatementReport,
+    /// Accepted names not found while a file was read only in part: they may be past the
+    /// stop, so they are not reported as removed.
+    pub unconfirmed: Vec<String>,
     /// The `(name, normalized statement)` pairs of the current theorems.
     pub snapshot: Vec<(String, String)>,
     /// The baseline that was compared; `None` when nothing was accepted yet. Accepting one
@@ -36,19 +39,29 @@ pub fn check_statements(
     key: &Path,
 ) -> Result<StatementCheck, String> {
     let mut found = Vec::new();
+    let mut stopped = false;
     for path in &target.lean {
         let bytes = files
             .read(path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let text = String::from_utf8(bytes)
             .map_err(|_| format!("{}: stream did not contain valid UTF-8", path.display()))?;
-        found.extend(theorems.theorems(&text));
+        let scan = theorems.scan(&text);
+        stopped |= scan.unsupported.iter().any(|u| u.stops);
+        found.extend(scan.theorems);
     }
     let baseline = store.load(key)?;
     let can_undo = store.has_previous(key)?;
+    let mut report = compare_statements(baseline.as_deref(), &found);
+    let unconfirmed = if stopped {
+        std::mem::take(&mut report.removed)
+    } else {
+        Vec::new()
+    };
     Ok(StatementCheck {
         names: found.iter().map(|t| t.name.clone()).collect(),
-        report: compare_statements(baseline.as_deref(), &found),
+        report,
+        unconfirmed,
         snapshot: snapshot(&found),
         baseline,
         can_undo,
@@ -56,13 +69,22 @@ pub fn check_statements(
 }
 
 /// Stores exactly the snapshot `check` compared; never reads the files again, so what is
-/// accepted is what the user saw.
+/// accepted is what the user saw. Unconfirmed entries were not seen, so they are kept.
 pub fn accept_statements(
     store: &dyn StatementBaseline,
     key: &Path,
     check: &StatementCheck,
 ) -> Result<(), String> {
-    store.save(key, &check.snapshot)
+    let mut entries = check.snapshot.clone();
+    entries.extend(
+        check
+            .baseline
+            .iter()
+            .flatten()
+            .filter(|(name, _)| check.unconfirmed.contains(name))
+            .cloned(),
+    );
+    store.save(key, &entries)
 }
 
 /// Accepts only `name`: the stored baseline with that one entry replaced, added or dropped,
@@ -76,6 +98,11 @@ pub fn accept_statement(
     name: &str,
 ) -> Result<(), String> {
     ensure_unchanged(store, key, check)?;
+    if check.unconfirmed.iter().any(|n| n == name) {
+        return Err(format!(
+            "{name} puede estar después de donde paró la lectura; no se puede quitar"
+        ));
+    }
     let entries = accept_theorem(check.baseline.as_deref(), &check.snapshot, name)?;
     store.save(key, &entries)
 }

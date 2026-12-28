@@ -104,7 +104,7 @@ use gpui::{
 };
 use pr00fview_core::{
     application::{
-        review::Review,
+        review::{Review, UnreadLean},
         save::SaveError,
         standing::{ReviewStates, RunSummary, SUFFICIENCY_NOTE, review_states, run_line},
         statements::StatementCheck,
@@ -135,7 +135,7 @@ pub struct Services {
     /// Reads the installed extensions again while the window is open. `None` never does.
     pub extensions: Option<ExtensionSource>,
     pub functions: fn(&str) -> Vec<pr00fview_core::domain::symbols::RustFn>,
-    pub declarations: fn(&str) -> Vec<pr00fview_core::domain::symbols::Theorem>,
+    pub declarations: fn(&str) -> pr00fview_core::domain::symbols::LeanScan,
     pub explain: fn(&str) -> Option<Summary>,
     /// Parses Markdown. A file is never parsed on the GPUI thread; the message of a
     /// conversation that changed is, as it arrives.
@@ -434,6 +434,7 @@ struct StatementSummary {
     new: usize,
     ambiguous: usize,
     removed: Vec<String>,
+    unconfirmed: Vec<String>,
 }
 
 /// State by theorem name. A name that appears more than once cannot be compared, so it is
@@ -454,6 +455,7 @@ impl StatementSummary {
         let mut summary = Self {
             theorems: check.report.theorems.len(),
             removed: check.report.removed.clone(),
+            unconfirmed: check.unconfirmed.clone(),
             ..Self::default()
         };
         for state in &check.report.theorems {
@@ -499,7 +501,7 @@ impl StatementsView {
             return None;
         };
         let s = &ready.summary;
-        if s.theorems == 0 && s.removed.is_empty() {
+        if s.theorems == 0 && s.removed.is_empty() && s.unconfirmed.is_empty() {
             return None;
         }
         if s.no_baseline == s.theorems && s.theorems > 0 {
@@ -516,6 +518,11 @@ impl StatementsView {
                 s.removed.len(),
                 tr("desaparecido", "removed"),
                 tr("desaparecidos", "removed"),
+            ),
+            (
+                s.unconfirmed.len(),
+                tr("sin confirmar", "unconfirmed"),
+                tr("sin confirmar", "unconfirmed"),
             ),
             (
                 s.ambiguous,
@@ -542,6 +549,21 @@ impl StatementsView {
         removed_text(&ready.summary.removed)
     }
 
+    /// Accepted names that may be past where reading stopped, above the Lean list.
+    fn unconfirmed_note(&self) -> Option<String> {
+        let Self::Ready(ready) = self else {
+            return None;
+        };
+        let names = &ready.summary.unconfirmed;
+        (!names.is_empty()).then(|| {
+            let names = names.join(", ");
+            localize!(
+                "Sin confirmar, la lectura se detuvo: {names}",
+                "Unconfirmed, reading stopped: {names}"
+            )
+        })
+    }
+
     /// The disappeared names that offer «Aceptar»; empty unless the check is ready.
     fn removed_offered(&self) -> Vec<String> {
         match self {
@@ -563,6 +585,41 @@ impl StatementsView {
             Self::Failed(reason) => Some(localize!("Enunciados: {reason}", "Statements: {reason}")),
             Self::Pending | Self::Ready(_) => None,
         }
+    }
+}
+
+/// The scanner's reason in the language of the window; an unknown one is shown as it is.
+fn reason_text(reason: &str) -> &str {
+    let es = match reason {
+        "unterminated block comment" => "comentario de bloque sin cerrar",
+        "unterminated raw string" => "cadena cruda sin cerrar",
+        "unterminated interpolation" => "interpolación sin cerrar",
+        "unterminated string" => "cadena sin cerrar",
+        "string that may be interpolated" => "cadena que puede estar interpolada",
+        "unrecognized theorem declaration" => "declaración de teorema no reconocida",
+        "`example` has no name to check" => "`example` no tiene nombre que comprobar",
+        "theorem without a name" => "teorema sin nombre",
+        "scope command that is not alone on its line" => {
+            "comando de ámbito que no está solo en su línea"
+        }
+        _ => reason,
+    };
+    tr(es, reason)
+}
+
+/// `file:line · reason`, the file relative to the workspace when it is inside it.
+fn unread_text(gap: &UnreadLean, root: Option<&Path>) -> String {
+    let path = root
+        .and_then(|root| gap.path.strip_prefix(root).ok())
+        .unwrap_or(&gap.path);
+    let (path, line, reason) = (path.display(), gap.line, reason_text(gap.reason));
+    if gap.stops {
+        localize!(
+            "{path}:{line} · {reason}; no se leyó nada más del archivo",
+            "{path}:{line} · {reason}; nothing else in the file was read"
+        )
+    } else {
+        format!("{path}:{line} · {reason}")
     }
 }
 
@@ -1333,6 +1390,7 @@ fn empty_review() -> Review {
         source_spans: Vec::new(),
         statement_spans: Vec::new(),
         shared_names: Vec::new(),
+        unread: Vec::new(),
     }
 }
 
@@ -3876,6 +3934,7 @@ mod tests {
                 theorems: theorems.to_vec(),
                 removed: removed.iter().map(|n| n.to_string()).collect(),
             },
+            unconfirmed: Vec::new(),
             snapshot: Vec::new(),
             baseline: None,
             can_undo: false,
@@ -4079,6 +4138,52 @@ mod tests {
                 "{view:?}"
             );
         }
+    }
+
+    #[test]
+    fn unconfirmed_names_are_named_as_unread_and_offer_nothing() {
+        let mut check = check_of(&["a"], &[StatementState::Unchanged], &[]);
+        check.unconfirmed = vec!["b".into()];
+        let view = StatementsView::from_result(Ok(check));
+        assert_eq!(view.heading_note().as_deref(), Some("1 sin confirmar"));
+        assert_eq!(view.removed_note(), None);
+        assert_eq!(
+            view.unconfirmed_note().as_deref(),
+            Some("Sin confirmar, la lectura se detuvo: b")
+        );
+        assert!(view.removed_offered().is_empty());
+    }
+
+    #[test]
+    fn every_reason_of_the_lean_scanner_is_translated() {
+        // The UI may not call the scanner: a new reason there is added here by hand.
+        for reason in [
+            "unterminated block comment",
+            "unterminated raw string",
+            "unterminated interpolation",
+            "unterminated string",
+            "string that may be interpolated",
+            "unrecognized theorem declaration",
+            "`example` has no name to check",
+            "theorem without a name",
+            "scope command that is not alone on its line",
+        ] {
+            assert_ne!(reason_text(reason), reason);
+        }
+    }
+
+    #[test]
+    fn an_unread_line_names_file_line_and_reason() {
+        let gap = UnreadLean {
+            path: "/w/proofs/A.lean".into(),
+            line: 7,
+            reason: "unterminated string",
+            stops: true,
+        };
+        assert_eq!(
+            unread_text(&gap, Some(Path::new("/w"))),
+            "proofs/A.lean:7 · cadena sin cerrar; no se leyó nada más del archivo"
+        );
     }
 
     #[test]

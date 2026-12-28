@@ -1,5 +1,9 @@
 //! Use case: load a Rust file and a Lean spec, and link each function to the theorems that name it.
-use std::{collections::HashSet, io, path::Path};
+use std::{
+    collections::HashSet,
+    io,
+    path::{Path, PathBuf},
+};
 
 use super::workspace::Target;
 
@@ -7,7 +11,7 @@ use crate::{
     domain::{
         highlight::{LineSpans, fit, language_name},
         link::{Linked, link},
-        symbols::Theorem,
+        symbols::{Theorem, Unsupported},
     },
     ports::{
         analysis::{FunctionScanner, TheoremScanner},
@@ -27,6 +31,19 @@ pub struct Review {
     pub statement_spans: Vec<Vec<Vec<LineSpans>>>,
     /// Names the Lean files declare more than once, linked or not.
     pub shared_names: Vec<String>,
+    /// What the Lean files hold that is not listed above.
+    pub unread: Vec<UnreadLean>,
+}
+
+/// Something in a Lean file that the scanner could not list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadLean {
+    pub path: PathBuf,
+    /// 1-based line.
+    pub line: usize,
+    pub reason: &'static str,
+    /// Nothing after this line of the file is listed.
+    pub stops: bool,
 }
 
 /// What the margin shows for a source line.
@@ -59,8 +76,22 @@ pub fn load_review(
 ) -> io::Result<Review> {
     let source = read_text(files, &target.rust)?;
     let mut found = Vec::new();
+    let mut unread = Vec::new();
     for path in &target.lean {
-        found.extend(theorems.theorems(&read_text(files, path)?));
+        let scan = theorems.scan(&read_text(files, path)?);
+        found.extend(scan.theorems);
+        unread.extend(scan.unsupported.into_iter().map(
+            |Unsupported {
+                 line,
+                 reason,
+                 stops,
+             }| UnreadLean {
+                path: path.clone(),
+                line,
+                reason,
+                stops,
+            },
+        ));
     }
     let shared_names = declared_again(&found);
     let linked = link(&target.module, &functions.functions(&source), &found);
@@ -83,6 +114,7 @@ pub fn load_review(
         source_spans,
         statement_spans,
         shared_names,
+        unread,
     })
 }
 

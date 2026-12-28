@@ -53,7 +53,8 @@ pub fn review_states(review: &Review, verdicts: &[Verdict]) -> ReviewStates {
                         Lookup::One(found) => contract_state(theorem, Some(*found)),
                         Lookup::None => contract_state(theorem, None),
                     };
-                    if state.standing == Standing::Proved && review.shared_names.contains(&theorem.name)
+                    if state.standing == Standing::Proved
+                        && review.shared_names.contains(&theorem.name)
                     {
                         unmatched(theorem, "several theorems share this name")
                     } else {

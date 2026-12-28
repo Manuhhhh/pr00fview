@@ -20,6 +20,23 @@ pub struct Theorem {
     pub has_sorry: bool,
 }
 
+/// What a Lean source declares, including what the scanner could not read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LeanScan {
+    pub theorems: Vec<Theorem>,
+    pub unsupported: Vec<Unsupported>,
+}
+
+/// A declaration or construct that is not listed as a theorem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsupported {
+    /// 1-based line.
+    pub line: usize,
+    pub reason: &'static str,
+    /// Reading stopped here: nothing after it is listed.
+    pub stops: bool,
+}
+
 /// True when `word` occurs in `hay` with no identifier character on either side.
 pub fn contains_word(hay: &str, word: &str) -> bool {
     hay.match_indices(word).any(|(p, _)| {

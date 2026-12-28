@@ -143,6 +143,7 @@ pub(super) fn statement_check(name: &str, state: StatementState) -> StatementChe
             theorems: vec![state],
             removed: Vec::new(),
         },
+        unconfirmed: Vec::new(),
         snapshot: vec![(name.into(), "stmt".into())],
         baseline: None,
         can_undo: false,
@@ -176,6 +177,7 @@ fn review_with(theorem: &str) -> Review {
         source_spans: vec![Default::default()],
         statement_spans: vec![vec![vec![]]],
         shared_names: Vec::new(),
+        unread: Vec::new(),
     }
 }
 
@@ -583,7 +585,7 @@ pub(super) fn services_with(
         save_prefs: Arc::new(|_, _, _, _| Ok(())),
         tool_status: Arc::new(|_, _| None),
         read_text: Arc::new(|_, _| Err(io::ErrorKind::NotFound.into())),
-        declarations: |_| vec![],
+        declarations: |_| Default::default(),
         functions: |_| vec![],
         explain: |_| None,
         markdown: |_| vec![],
@@ -870,7 +872,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             save_prefs: Arc::new(|_, _, _, _| Ok(())),
             tool_status: Arc::new(|_, _| None),
             read_text: Arc::new(|_, _| Err(io::ErrorKind::NotFound.into())),
-            declarations: |_| vec![],
+            declarations: |_| Default::default(),
             functions: |_| vec![],
             explain: |_| None,
             markdown: |_| vec![],
@@ -1393,6 +1395,7 @@ fn review_for_filter() -> Review {
         source_spans: vec![Default::default(); 4],
         statement_spans: contracts.iter().map(|c| vec![vec![]; c.len()]).collect(),
         shared_names: Vec::new(),
+        unread: Vec::new(),
         linked: contracts
             .into_iter()
             .enumerate()
@@ -3539,13 +3542,16 @@ mod native_lean {
         // Any provider makes the app read the stored preferences.
         services.providers = Arc::new(vec![many("vitest", Category::Tests, 0, 0)]);
         services.load_prefs = Arc::new(move |_| (prefs.clone(), vec![]));
-        services.declarations = |_| {
-            vec![Theorem {
-                name: "t".into(),
-                line: 1,
-                statement: ": True".into(),
-                has_sorry: false,
-            }]
+        services.declarations = |_| pr00fview_core::domain::symbols::LeanScan {
+            theorems: {
+                vec![Theorem {
+                    name: "t".into(),
+                    line: 1,
+                    statement: ": True".into(),
+                    has_sorry: false,
+                }]
+            },
+            unsupported: vec![],
         };
         services
     }
@@ -3612,6 +3618,28 @@ mod native_lean {
             observe(services(Mode::Auto, &[]), false, state),
             (PanelLayout::List(Category::Theorems), true, 1)
         );
+    }
+
+    #[test]
+    fn the_catalog_says_where_reading_stopped() {
+        let mut fake = services(Mode::Auto, &[]);
+        fake.declarations = |_| pr00fview_core::domain::symbols::LeanScan {
+            theorems: vec![],
+            unsupported: vec![pr00fview_core::domain::symbols::Unsupported {
+                line: 3,
+                reason: "unterminated string",
+                stops: true,
+            }],
+        };
+        let gaps = observe(fake, false, |v| {
+            v.nav
+                .catalog
+                .unread
+                .iter()
+                .map(|gap| (gap.path.clone(), gap.line, gap.stops))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(gaps, [(PathBuf::from("A.lean"), 3, true)]);
     }
 
     #[test]
@@ -4627,16 +4655,19 @@ fn an_outside_change_reloads_the_theorem_list_of_an_open_lean_file() {
         );
         services.navigation = files.clone();
         // One theorem per line of the file.
-        services.declarations = |text| {
-            text.lines()
-                .enumerate()
-                .map(|(i, name)| pr00fview_core::domain::symbols::Theorem {
-                    name: name.into(),
-                    line: i + 1,
-                    statement: String::new(),
-                    has_sorry: false,
-                })
-                .collect()
+        services.declarations = |text| pr00fview_core::domain::symbols::LeanScan {
+            theorems: {
+                text.lines()
+                    .enumerate()
+                    .map(|(i, name)| pr00fview_core::domain::symbols::Theorem {
+                        name: name.into(),
+                        line: i + 1,
+                        statement: String::new(),
+                        has_sorry: false,
+                    })
+                    .collect()
+            },
+            unsupported: vec![],
         };
         let view = cx.new(|cx| test_view(services, &root, vec![], cx));
         view.update(cx, |v, cx| {

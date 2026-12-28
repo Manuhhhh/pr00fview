@@ -3,13 +3,14 @@ use super::settings::zpx;
 use super::{
     EMPTY_FILTERED, Field, ReviewView, StatementFilter, StatementsView, View, editor::Mark,
     filter_label, localize, may_accept_one, may_revoke, offers_accept, offers_revoke, scrollbar,
-    style::*, tr,
+    style::*, tr, unread_text,
 };
 use crate::ui::theme::ink;
 use crate::ui::theme::{self, Face};
 use gpui::{
     Context, Div, FontWeight, SharedString, StyledText, div, list, prelude::*, px, relative, rgb,
 };
+use pr00fview_core::application::review::UnreadLean;
 use pr00fview_core::domain::{
     standing::{ContractState, FunctionState},
     symbols::Theorem,
@@ -356,6 +357,28 @@ impl ReviewView {
                 Some(self.theorem_tools(cx)),
             ))
             .child(self.filter_selector(cx))
+            .when(!self.unread().is_empty(), |el| {
+                el.child(self.unread_block())
+            })
+            .when_some(
+                self.statements
+                    .unconfirmed_note()
+                    .filter(|_| !self.using_catalog()),
+                |el, note| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .px(zpx(20.))
+                            .py(zpx(8.))
+                            .border_b_1()
+                            .border_color(rgb(ink::line()))
+                            .text_size(zpx(12.))
+                            .text_color(rgb(ink::muted()))
+                            .font_family(self.mono)
+                            .child(note),
+                    )
+                },
+            )
             .when_some(
                 self.statements
                     .removed_note()
@@ -406,6 +429,54 @@ impl ReviewView {
                 },
             )
             .child(body)
+    }
+
+    /// The gaps of whichever list is on show.
+    fn unread(&self) -> &[UnreadLean] {
+        if self.using_catalog() {
+            &self.nav.catalog.unread
+        } else {
+            &self.review.unread
+        }
+    }
+
+    /// What the Lean files hold that the list leaves out. All of it can be scrolled to.
+    fn unread_block(&self) -> impl IntoElement {
+        let unread = self.unread();
+        let stopped = unread.iter().any(|gap| gap.stops);
+        div()
+            .id("lean-unread")
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(zpx(4.))
+            .max_h(zpx(120.))
+            .overflow_y_scroll()
+            .px(zpx(20.))
+            .py(zpx(8.))
+            .border_b_1()
+            .border_color(rgb(ink::line()))
+            .text_size(zpx(12.))
+            .text_color(rgb(ink::muted()))
+            .font_family(self.mono)
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(ink::white()))
+                    .child(if stopped {
+                        tr("Lista incompleta", "Incomplete list")
+                    } else {
+                        tr("Sin listar", "Not listed")
+                    }),
+            )
+            .children(
+                unread
+                    .iter()
+                    // Where reading stopped goes first.
+                    .filter(|gap| gap.stops)
+                    .chain(unread.iter().filter(|gap| !gap.stops))
+                    .map(|gap| div().child(unread_text(gap, self.root.as_deref()))),
+            )
     }
 
     /// «Todos | Pendientes» under the Lean heading. Enabled only with a ready check; otherwise

@@ -263,3 +263,28 @@ fn a_name_declared_again_by_an_unlinked_theorem_is_never_proved() {
     let states = review_states(&review, &[grade("t", Vec::new())]);
     assert_eq!(states.contracts[1][0].standing, Standing::Unverified);
 }
+
+#[test]
+fn review_reports_what_each_lean_file_could_not_be_read() {
+    let files = files().with("more.lean", "SKIP\nSTOP\n");
+    let review = load_review(
+        &files,
+        &LineFns,
+        &LineThms,
+        &NoColor,
+        &target(&["spec.lean", "more.lean"], "demo"),
+    )
+    .unwrap();
+    let unread: Vec<_> = review
+        .unread
+        .iter()
+        .map(|u| (u.path.to_str().unwrap(), u.line, u.reason, u.stops))
+        .collect();
+    assert_eq!(
+        unread,
+        [
+            ("more.lean", 1, "skipped here", false),
+            ("more.lean", 2, "stopped here", true),
+        ]
+    );
+}

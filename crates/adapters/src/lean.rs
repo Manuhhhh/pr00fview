@@ -4,15 +4,15 @@ use pr00fview_core::{
     ports::{analysis::TheoremScanner, check::EvidenceReader},
 };
 
-pub use pr00fview_core::domain::symbols::Theorem;
+pub use pr00fview_core::domain::symbols::{LeanScan as Scan, Theorem, Unsupported};
 
 /// Lean analysis for the theorem-scanner port.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LeanScanner;
 
 impl TheoremScanner for LeanScanner {
-    fn theorems(&self, lean_source: &str) -> Vec<Theorem> {
-        parse_theorems(lean_source)
+    fn scan(&self, lean_source: &str) -> Scan {
+        scan(lean_source)
     }
 }
 
@@ -24,21 +24,6 @@ impl EvidenceReader for LeanEvidence {
     fn evidence(&self, output: &str, theorem: &str) -> Result<Option<Vec<String>>, String> {
         evidence_of(output, theorem).map_err(String::from)
     }
-}
-
-/// What a Lean source declares, including what the scanner could not read.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Scan {
-    pub theorems: Vec<Theorem>,
-    pub unsupported: Vec<Unsupported>,
-}
-
-/// A declaration or construct that is not listed as a theorem.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unsupported {
-    /// 1-based line.
-    pub line: usize,
-    pub reason: &'static str,
 }
 
 /// The theorems of [`scan`]; what it could not read is left out.
@@ -86,6 +71,7 @@ pub fn scan(src: &str) -> Scan {
                 out.unsupported.push(Unsupported {
                     line: number,
                     reason: "unrecognized theorem declaration",
+                    stops: false,
                 });
             }
             continue;
@@ -113,6 +99,7 @@ pub fn scan(src: &str) -> Scan {
             out.unsupported.push(Unsupported {
                 line: number,
                 reason: "`example` has no name to check",
+                stops: false,
             });
             continue;
         }
@@ -121,6 +108,7 @@ pub fn scan(src: &str) -> Scan {
             out.unsupported.push(Unsupported {
                 line: number,
                 reason: "theorem without a name",
+                stops: false,
             });
             continue;
         };
@@ -162,6 +150,7 @@ fn cut_at_stray_scope(code: &mut String, unsupported: &mut Vec<Unsupported>) {
             unsupported.push(Unsupported {
                 line: index + 1,
                 reason: "scope command that is not alone on its line",
+                stops: true,
             });
             return;
         }
@@ -183,6 +172,7 @@ fn mask(src: &str, unsupported: &mut Vec<Unsupported>) -> String {
         unsupported.push(Unsupported {
             line: src[..at].matches('\n').count() + 1,
             reason,
+            stops: true,
         });
     }
     out

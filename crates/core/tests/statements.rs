@@ -503,3 +503,39 @@ fn a_failing_reload_or_clear_is_reported() {
         "disk full"
     );
 }
+
+#[test]
+fn a_theorem_past_a_stop_is_unconfirmed_rather_than_removed() {
+    let store = MemStore::default();
+    accept_statements(
+        &store,
+        Path::new("src/grid.rs"),
+        &check(&files(A, B), &store).unwrap(),
+    )
+    .unwrap();
+    let stopped = files(A, &format!("STOP\n{B}"));
+    let c = check(&stopped, &store).unwrap();
+    assert!(c.report.removed.is_empty(), "{:?}", c.report.removed);
+    assert_eq!(c.unconfirmed, ["unrelated"]);
+
+    // Its acceptance cannot be dropped by hand, nor by accepting everything that was read.
+    let key = Path::new("src/grid.rs");
+    assert!(accept_statement(&store, key, &c, "unrelated").is_err());
+    accept_statements(&store, key, &c).unwrap();
+    let after = check(&files(A, B), &store).unwrap();
+    assert_eq!(after.report.theorems, vec![StatementState::Unchanged; 2]);
+}
+
+#[test]
+fn a_skipped_declaration_does_not_hide_a_removal() {
+    let store = MemStore::default();
+    accept_statements(
+        &store,
+        Path::new("src/grid.rs"),
+        &check(&files(A, B), &store).unwrap(),
+    )
+    .unwrap();
+    let c = check(&files(A, "SKIP\n"), &store).unwrap();
+    assert_eq!(c.report.removed, ["unrelated"]);
+    assert!(c.unconfirmed.is_empty());
+}
