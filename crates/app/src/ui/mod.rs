@@ -344,6 +344,8 @@ struct Evidence {
     verdicts: Vec<Verdict>,
     run: Option<RunSummary>,
     needs_run: bool,
+    /// The inputs on disk are being compared again: nothing is current until it ends.
+    checking: bool,
 }
 
 impl Evidence {
@@ -361,6 +363,7 @@ impl Evidence {
         self.verdicts = done.verdicts;
         self.run = Some(done.summary);
         self.needs_run = false;
+        self.checking = false;
     }
 
     /// Mask the standing without changing the stored verdict, axioms or diagnostics.
@@ -378,6 +381,11 @@ impl Evidence {
             tr(
                 "El guardado requiere volver a verificar",
                 "Verify again after saving",
+            )
+        } else if self.checking {
+            tr(
+                "Comprobando si cambiaron las entradas",
+                "Checking whether inputs changed",
             )
         } else {
             return Cow::Borrowed(&self.verdicts);
@@ -783,6 +791,10 @@ struct ReviewView {
     workspace: u64,
     /// Bumped when a run finishes: an older refresh cannot replace its verdicts.
     verdict_epoch: u64,
+    /// A `refresh` is under way, and another was asked meanwhile. At most one runs: each
+    /// walks the toolchain, and one overtaken by a later request is dropped.
+    rejudging: bool,
+    rejudge_again: bool,
     /// Reviews already loaded, by target index, for the file name colors.
     analysed: HashMap<usize, Review>,
     mono: &'static str,
@@ -1641,17 +1653,9 @@ impl ReviewView {
         self.execution_opening(cx);
         let epoch = self.epoch;
         let load = self.document_loader(index, &path, true);
-        let refresh = self.services.refresh.clone();
-        let root = self.root.clone();
-        let verdict_epoch = self.verdict_epoch;
-        let loaded = cx.background_executor().spawn(async move {
-            let review = load();
-            // Every open re-judges the last run against the inputs on disk now.
-            let verdicts = root.as_deref().and_then(|root| refresh(root));
-            (review, verdicts)
-        });
+        let loaded = cx.background_executor().spawn(async move { load() });
         cx.spawn(async move |this, cx| {
-            let (loaded, fresh) = loaded.await;
+            let loaded = loaded.await;
             this.update(cx, |this, cx| {
                 if this.epoch != epoch {
                     return;
@@ -1671,12 +1675,9 @@ impl ReviewView {
                             None
                         };
                         this.readings = readings;
-                        if this.verdict_epoch == verdict_epoch
-                            && let Some(verdicts) = fresh
-                        {
-                            this.evidence.refresh(verdicts);
-                        }
                         this.show_review(index, review);
+                        // Every open re-judges the last run against the inputs on disk now.
+                        this.rejudge(cx);
                         this.current = index;
                         this.request_statements(cx);
                         this.selected = 0;
@@ -1735,6 +1736,46 @@ impl ReviewView {
                         ));
                     }
                 }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Compares the last run with the inputs on disk off the UI thread. Its verdicts are
+    /// masked until the answer for the latest request arrives.
+    fn rejudge(&mut self, cx: &mut Context<Self>) {
+        self.evidence.checking = true;
+        if self.rejudging {
+            self.rejudge_again = true;
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            self.evidence.checking = false;
+            return;
+        };
+        self.rejudging = true;
+        let refresh = self.services.refresh.clone();
+        let verdict_epoch = self.verdict_epoch;
+        let task = cx
+            .background_executor()
+            .spawn(async move { refresh(&root) });
+        cx.spawn(async move |this, cx| {
+            let verdicts = task.await;
+            this.update(cx, |this, cx| {
+                this.rejudging = false;
+                if std::mem::take(&mut this.rejudge_again) {
+                    this.rejudge(cx);
+                    return;
+                }
+                // A save, a run or another workspace since then has the last word.
+                if this.verdict_epoch == verdict_epoch
+                    && let Some(verdicts) = verdicts
+                {
+                    this.evidence.refresh(verdicts);
+                }
+                this.evidence.checking = false;
                 cx.notify();
             })
             .ok();
@@ -3380,6 +3421,8 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService, instance:
                         missing: None,
                         workspace: 0,
                         verdict_epoch: 0,
+                        rejudging: false,
+                        rejudge_again: false,
                         analysed: HashMap::new(),
                         mono,
                         selected: 0,

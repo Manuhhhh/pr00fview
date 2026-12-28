@@ -1640,7 +1640,7 @@ The comparison lives in `pr00fview-core` (`domain::statement`, `application::sta
 | Proved | `check.sh` succeeded and `#print axioms` lists only `propext`, `Classical.choice`, `Quot.sound` (or none). |
 | HasSorry | `sorryAx` appears among the transitive axioms. |
 | Failed | `check.sh` failed or was killed, no evidence was printed, evidence is ambiguous (several lines for one theorem) or not Lean's exact whole-line format, a foreign axiom appeared, or the name is not a simple Lean identifier. Diagnostics are kept. |
-| Stale | A snapshotted input is missing or differs from the checkout at query time (`Run::verdicts_at`). |
+| Stale | A snapshotted input is missing or differs from the checkout, or the toolchain in `.aeneas` differs from the one the run started with, at query time (`Run::verdicts_at`). |
 
 ### How a run is isolated
 
@@ -1665,7 +1665,8 @@ The comparison lives in `pr00fview-core` (`domain::statement`, `application::sta
 ### Limits
 
 - Checks the declared contract against the pinned toolchain. It does not check that the contract is sufficient or that the T1 link is semantically correct.
-- Uncached runs do not detect changes to the toolchain in `.aeneas`; re-run after them. Cached runs detect the changes listed above.
+- Cached and uncached runs detect the toolchain changes listed under **Toolchain fingerprint**, at the next query. If the fingerprint cannot be taken either before the run or at the query, later changes go unnoticed; re-run after them.
+- Opening a file or finding it changed on disk shows the review at once and compares the inputs and toolchain in the background. Until that ends, no verdict is shown as current.
 - Lake and other tools may write caches into the trusted `.aeneas` directory (`XDG_CACHE_HOME`, `CARGO_HOME`, `.lake`).
 - No timeout is applied by default; `check_with` and `check_blocking_with` take one that kills the check and every process it started, and reports it in `diagnostics.error`. With or without one, a script that ends but leaves a program holding its output open for 5 more seconds fails the run, because the output may be incomplete. Dropping the `check` future does not stop a running check. A snapshot failure returns no verdicts and sets `diagnostics.error`.
 - On Windows it runs through WSL and is not cached; see below.
