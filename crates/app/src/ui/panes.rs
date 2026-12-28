@@ -6,11 +6,11 @@ use super::{
     style::*, tr, unread_text,
 };
 use crate::ui::theme::ink;
-use pr00fview_core::application::review::UnreadLean;
 use crate::ui::theme::{self, Face};
 use gpui::{
     Context, Div, FontWeight, SharedString, StyledText, div, list, prelude::*, px, relative, rgb,
 };
+use pr00fview_core::application::review::UnreadLean;
 use pr00fview_core::domain::{
     standing::{ContractState, FunctionState},
     symbols::Theorem,
@@ -357,7 +357,9 @@ impl ReviewView {
                 Some(self.theorem_tools(cx)),
             ))
             .child(self.filter_selector(cx))
-            .when(!self.unread().is_empty(), |el| el.child(self.unread_block()))
+            .when(!self.unread().is_empty(), |el| {
+                el.child(self.unread_block())
+            })
             .when_some(
                 self.statements
                     .unconfirmed_note()

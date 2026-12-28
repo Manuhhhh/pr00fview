@@ -3542,18 +3542,16 @@ mod native_lean {
         // Any provider makes the app read the stored preferences.
         services.providers = Arc::new(vec![many("vitest", Category::Tests, 0, 0)]);
         services.load_prefs = Arc::new(move |_| (prefs.clone(), vec![]));
-        services.declarations = |_| {
-            pr00fview_core::domain::symbols::LeanScan {
-                theorems: {
-            vec![Theorem {
-                name: "t".into(),
-                line: 1,
-                statement: ": True".into(),
-                has_sorry: false,
-            }]
-        },
-                unsupported: vec![],
-            }
+        services.declarations = |_| pr00fview_core::domain::symbols::LeanScan {
+            theorems: {
+                vec![Theorem {
+                    name: "t".into(),
+                    line: 1,
+                    statement: ": True".into(),
+                    has_sorry: false,
+                }]
+            },
+            unsupported: vec![],
         };
         services
     }
@@ -4657,21 +4655,19 @@ fn an_outside_change_reloads_the_theorem_list_of_an_open_lean_file() {
         );
         services.navigation = files.clone();
         // One theorem per line of the file.
-        services.declarations = |text| {
-            pr00fview_core::domain::symbols::LeanScan {
-                theorems: {
-            text.lines()
-                .enumerate()
-                .map(|(i, name)| pr00fview_core::domain::symbols::Theorem {
-                    name: name.into(),
-                    line: i + 1,
-                    statement: String::new(),
-                    has_sorry: false,
-                })
-                .collect()
-        },
-                unsupported: vec![],
-            }
+        services.declarations = |text| pr00fview_core::domain::symbols::LeanScan {
+            theorems: {
+                text.lines()
+                    .enumerate()
+                    .map(|(i, name)| pr00fview_core::domain::symbols::Theorem {
+                        name: name.into(),
+                        line: i + 1,
+                        statement: String::new(),
+                        has_sorry: false,
+                    })
+                    .collect()
+            },
+            unsupported: vec![],
         };
         let view = cx.new(|cx| test_view(services, &root, vec![], cx));
         view.update(cx, |v, cx| {
