@@ -19,7 +19,7 @@ use pr00fview_core::{
         standing::missing_input,
         verify::{CheckPorts, ContractSpec, check_contracts},
     },
-    domain::freshness::{Freshness, Snapshot},
+    domain::freshness::{Freshness, Snapshot, toolchain_against},
     ports::{analysis::TheoremScanner, files::FileReader},
 };
 
@@ -66,6 +66,8 @@ pub struct Run {
     pub verdicts: Vec<Verdict>,
     pub diagnostics: Diagnostics,
     freshness: Freshness,
+    /// Fingerprint of the toolchain taken before the check; `None` when it could not be taken.
+    toolchain: Option<[u8; 32]>,
     cache: CacheOutcome,
 }
 
@@ -89,11 +91,24 @@ impl Run {
     }
 
     /// Verdicts as observed now. Every verdict becomes `Stale` when any snapshotted
-    /// input is missing or differs from `project`.
+    /// input is missing or differs from `project`, or when the toolchain changed.
+    ///
+    /// Blocking: it walks the whole toolchain, so call it off the UI thread.
     pub fn verdicts_at(&self, project: &Path) -> Vec<Verdict> {
         let files = ProjectFiles::new(project);
-        self.freshness
-            .verdicts_against(&self.verdicts, |rel| files.read(Path::new(rel)).ok())
+        let judged = self
+            .freshness
+            .verdicts_against(&self.verdicts, |rel| files.read(Path::new(rel)).ok());
+        // Changed inputs already made them stale; the toolchain need not be walked.
+        if judged != self.verdicts {
+            return judged;
+        }
+        let observed = cache::toolchain_fingerprint(project).ok();
+        toolchain_against(
+            judged,
+            self.toolchain.as_ref().map(<[u8; 32]>::as_slice),
+            observed.as_ref().map(<[u8; 32]>::as_slice),
+        )
     }
 }
 
@@ -126,6 +141,7 @@ pub fn check_blocking_with(project: &Path, timeout: Option<Duration>) -> Run {
         project,
         timeout,
         CacheOutcome::Disabled("cache not requested".into()),
+        cache::toolchain_fingerprint(project).ok(),
     )
 }
 
@@ -134,6 +150,7 @@ fn run_check(
     project: &Path,
     timeout: Option<Duration>,
     cache: CacheOutcome,
+    toolchain: Option<[u8; 32]>,
 ) -> Run {
     let scanner = LeanScanner;
     let backend = AeneasRunner::new(project).with_timeout(timeout);
@@ -155,6 +172,7 @@ fn run_check(
         verdicts,
         diagnostics,
         freshness,
+        toolchain,
         cache,
     }
 }
@@ -182,7 +200,7 @@ pub async fn check_cached(project: PathBuf, timeout: Option<Duration>) -> Run {
 /// process failures, signals and snapshot failures are never stored, nor are `Stale`
 /// verdicts. A hit returns the stored verdicts and diagnostics, and its freshness is
 /// judged against the inputs read for this call, so [`Run::verdicts_at`] still reports
-/// `Stale` once an input changes. An entry that is truncated, corrupt, of another version,
+/// `Stale` once an input or the toolchain changes. An entry that is truncated, corrupt, of another version,
 /// stored under another key, whose verdicts contradict the grading rule, or whose theorem names differ from the spec is a miss and
 /// is overwritten. A cache that cannot be read or written never fails the run.
 ///
@@ -204,6 +222,7 @@ pub fn check_blocking_cached(project: &Path, timeout: Option<Duration>) -> Run {
             project,
             timeout,
             CacheOutcome::Disabled(reason),
+            cache::toolchain_fingerprint(project).ok(),
         ),
     }
 }
@@ -226,7 +245,10 @@ fn check_cached_with(
 ) -> Run {
     let fingerprint = match cache::toolchain_fingerprint(project) {
         Ok(f) => f,
-        Err(reason) => return run_check(files, project, timeout, CacheOutcome::Disabled(reason)),
+        Err(reason) => {
+            let disabled = CacheOutcome::Disabled(reason);
+            return run_check(files, project, timeout, disabled, None);
+        }
     };
     // Every read below goes through `memo`, so the key, the hit and the check itself all
     // see the same bytes even if the files change on disk meanwhile.
@@ -237,7 +259,8 @@ fn check_cached_with(
         .collect();
     let Ok(snapshot) = snapshot else {
         let reason = "inputs unreadable; nothing to key".to_string();
-        return run_check(&memo, project, timeout, CacheOutcome::Disabled(reason));
+        let disabled = CacheOutcome::Disabled(reason);
+        return run_check(&memo, project, timeout, disabled, Some(fingerprint));
     };
     let key = cache::cache_key(&fingerprint, &snapshot);
     let dir = cache::dir(cache_home, project);
@@ -256,10 +279,17 @@ fn check_cached_with(
             verdicts: stored.verdicts,
             diagnostics: stored.diagnostics,
             freshness: Freshness::new(snapshot),
+            toolchain: Some(fingerprint),
             cache: CacheOutcome::Hit,
         };
     }
-    let mut run = run_check(&memo, project, timeout, CacheOutcome::Miss);
+    let mut run = run_check(
+        &memo,
+        project,
+        timeout,
+        CacheOutcome::Miss,
+        Some(fingerprint),
+    );
     if let Some(bytes) = cache::encode(&key, &run.verdicts, &run.diagnostics)
         && let Err(reason) = cache::store(&dir, &key, &bytes)
     {

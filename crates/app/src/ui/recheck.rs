@@ -125,25 +125,16 @@ impl ReviewView {
         let persisted = draft.editor.read(cx).persisted().to_owned();
         let index = self.current;
         let load = self.document_loader(index, &path, false);
-        let refresh = self.services.refresh.clone();
-        let root = self.root.clone();
-        let (epoch, verdict_epoch) = (self.epoch, self.verdict_epoch);
+        let epoch = self.epoch;
         self.invalidate_execution();
-        let task = cx.background_executor().spawn(async move {
-            let loaded = load();
-            (loaded, root.as_deref().and_then(|root| refresh(root)))
-        });
+        self.rejudge(cx);
+        let task = cx.background_executor().spawn(async move { load() });
         cx.spawn(async move |this, cx| {
-            let (loaded, verdicts) = task.await;
+            let loaded = task.await;
             this.update(cx, |this, cx| {
                 // Another file was opened or the draft was edited meanwhile.
                 if this.epoch != epoch {
                     return;
-                }
-                if this.verdict_epoch == verdict_epoch
-                    && let Some(verdicts) = verdicts
-                {
-                    this.evidence.refresh(verdicts);
                 }
                 let dirty = this.draft_modified(cx);
                 match loaded {

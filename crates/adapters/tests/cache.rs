@@ -448,3 +448,32 @@ fn async_cached_check_matches_the_blocking_one_in_the_users_cache() {
     assert_eq!(fx.runs(), 1);
     assert!(!fx.root().join(".pr00fview").exists());
 }
+
+#[test]
+fn a_changed_toolchain_makes_every_run_stale() {
+    const TOOL: &str = ".aeneas/bin/aeneas";
+    let fx = Fixture::passing();
+    let ran = fx.cached();
+    let hit = fx.cached();
+    let uncached = verify::check_blocking(fx.root());
+    assert_eq!(*hit.cache_outcome(), CacheOutcome::Hit);
+    for run in [&ran, &hit, &uncached] {
+        assert_eq!(run.verdicts_at(fx.root()), run.verdicts);
+    }
+
+    fx.append(TOOL, "upgraded");
+    for run in [&ran, &hit, &uncached] {
+        let now = run.verdicts_at(fx.root());
+        assert_eq!(now[0].status(), Status::Stale);
+        assert!(now[0].detail().contains("toolchain"), "{:?}", now[0]);
+        assert_eq!(run.verdicts[0].status(), Status::Proved);
+    }
+}
+
+#[test]
+fn a_toolchain_that_can_no_longer_be_observed_makes_a_run_stale() {
+    let fx = Fixture::passing();
+    let run = fx.cached();
+    fs::remove_dir_all(fx.root().join(".aeneas")).unwrap();
+    assert_eq!(run.verdicts_at(fx.root())[0].status(), Status::Stale);
+}

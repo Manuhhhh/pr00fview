@@ -42,6 +42,23 @@ pub fn first_change(
         .map(|(rel, _)| rel.as_str())
 }
 
+/// `verdicts` judged against the toolchain that produced them, known by its fingerprint.
+/// `None` is a toolchain that could not be observed. Each verdict becomes `Stale` when the two
+/// differ, so one that can no longer be observed, or only now can, counts as changed.
+pub fn toolchain_against(
+    verdicts: Vec<Verdict>,
+    recorded: Option<&[u8]>,
+    observed: Option<&[u8]>,
+) -> Vec<Verdict> {
+    if recorded == observed {
+        return verdicts;
+    }
+    verdicts
+        .iter()
+        .map(|v| v.stale("toolchain changed since the run"))
+        .collect()
+}
+
 /// Every verdict, marked stale and naming the input that changed.
 pub fn mark_stale(verdicts: &[Verdict], changed: &str) -> Vec<Verdict> {
     verdicts
