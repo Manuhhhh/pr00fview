@@ -5,6 +5,7 @@ use crate::domain::{
     standing::{
         ContractState, Coverage, FunctionState, Standing, Tally, contract_state, first_line,
     },
+    symbols::Theorem,
     verdict::Verdict,
 };
 
@@ -28,6 +29,9 @@ impl ReviewStates {
 
 /// Matches verdicts to theorems by exact name. Two verdicts for one name contradict each
 /// other, so that theorem fails instead of picking one.
+///
+/// A verdict names no file, so a name declared more than once is never
+/// `Proved`, and a `private` one, which the check cannot reach by name, takes no verdict.
 pub fn review_states(review: &Review, verdicts: &[Verdict]) -> ReviewStates {
     let index = VerdictIndex::new(verdicts);
     let contracts: Vec<Vec<ContractState>> = review
@@ -37,13 +41,24 @@ pub fn review_states(review: &Review, verdicts: &[Verdict]) -> ReviewStates {
             linked
                 .contracts
                 .iter()
-                .map(|theorem| match index.lookup(&theorem.name) {
-                    Lookup::Several => ContractState {
-                        standing: Standing::Failed,
-                        detail: "several verdicts for this theorem".into(),
-                    },
-                    Lookup::One(found) => contract_state(theorem, Some(*found)),
-                    Lookup::None => contract_state(theorem, None),
+                .map(|theorem| {
+                    if theorem.name.starts_with("private ") {
+                        return unmatched(theorem, "private theorem; not checked");
+                    }
+                    let state = match index.lookup(&theorem.name) {
+                        Lookup::Several => ContractState {
+                            standing: Standing::Failed,
+                            detail: "several verdicts for this theorem".into(),
+                        },
+                        Lookup::One(found) => contract_state(theorem, Some(*found)),
+                        Lookup::None => contract_state(theorem, None),
+                    };
+                    if state.standing == Standing::Proved && review.shared_names.contains(&theorem.name)
+                    {
+                        unmatched(theorem, "several theorems share this name")
+                    } else {
+                        state
+                    }
                 })
                 .collect()
         })
@@ -55,6 +70,14 @@ pub fn review_states(review: &Review, verdicts: &[Verdict]) -> ReviewStates {
     ReviewStates {
         contracts,
         functions,
+    }
+}
+
+/// The state of a theorem no verdict can be attributed to.
+fn unmatched(theorem: &Theorem, why: &str) -> ContractState {
+    ContractState {
+        detail: why.into(),
+        ..contract_state(theorem, None)
     }
 }
 

@@ -52,4 +52,6 @@ Scope and non-goals:
 - Names match exactly; a rename is a removal plus a new theorem. Names that repeat are `Ambiguous`.
 - A missing baseline is `Sin base`, never unchanged. A corrupt, unreadable or other-version baseline is an error with its reason.
 - The baseline is trusted like the checkout and the result cache: whoever can write `.pr00fview/` can hide a change.
-- Not done: a heuristic for probable weakening, the Lean implication check, a baseline from git history or tied to a reviewer's approval, and scanning `example`, `private` or indented declarations.
+- Not done: a heuristic for probable weakening, the Lean implication check, a baseline from git history or tied to a reviewer's approval, and listing `example`, which has no name (the scanner reports it, and nothing shows that report yet).
+- A verdict names a theorem, not a file. `private` theorems take no verdict, and a name declared more than once in the target's Lean files is never `Proved`.
+- Baselines accepted before names carried their namespaces show namespaced theorems as removed plus new.

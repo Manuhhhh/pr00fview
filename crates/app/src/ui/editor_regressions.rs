@@ -175,6 +175,7 @@ fn review_with(theorem: &str) -> Review {
         }],
         source_spans: vec![Default::default()],
         statement_spans: vec![vec![vec![]]],
+        shared_names: Vec::new(),
     }
 }
 
@@ -1391,6 +1392,7 @@ fn review_for_filter() -> Review {
         source: "fn f0() {}\nfn f1() {}\nfn f2() {}\nfn f3() {}".into(),
         source_spans: vec![Default::default(); 4],
         statement_spans: contracts.iter().map(|c| vec![vec![]; c.len()]).collect(),
+        shared_names: Vec::new(),
         linked: contracts
             .into_iter()
             .enumerate()

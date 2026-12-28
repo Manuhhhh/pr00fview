@@ -3,9 +3,13 @@ mod support;
 
 use std::{io, path::PathBuf};
 
-use pr00fview_core::application::{
-    review::{LineMark, load_review},
-    workspace::Target,
+use pr00fview_core::{
+    application::{
+        review::{LineMark, load_review},
+        standing::review_states,
+        workspace::Target,
+    },
+    domain::{standing::Standing, verdict::grade},
 };
 use support::{FakeHighlighter, LineFns, LineThms, MemFiles, NoColor};
 
@@ -240,4 +244,22 @@ fn a_file_name_that_is_not_utf8_keeps_its_suffix_as_the_language() {
     let path = PathBuf::from(OsStr::from_bytes(b"a\xff.rs"));
     assert_eq!(language_name(&path), "rs");
     assert_eq!(language_name("dir/Makefile".as_ref()), "Makefile");
+}
+
+#[test]
+fn a_name_declared_again_by_an_unlinked_theorem_is_never_proved() {
+    let files = MemFiles::default()
+        .with("lib.rs", RUST)
+        .with("spec.lean", "theorem t : True := by\n  trivial\n")
+        .with("more.lean", "theorem t : demo.helper := bad\n");
+    let review = load_review(
+        &files,
+        &LineFns,
+        &LineThms,
+        &NoColor,
+        &target(&["spec.lean", "more.lean"], "demo"),
+    )
+    .unwrap();
+    let states = review_states(&review, &[grade("t", Vec::new())]);
+    assert_eq!(states.contracts[1][0].standing, Standing::Unverified);
 }

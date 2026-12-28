@@ -1,5 +1,5 @@
 //! Use case: load a Rust file and a Lean spec, and link each function to the theorems that name it.
-use std::{io, path::Path};
+use std::{collections::HashSet, io, path::Path};
 
 use super::workspace::Target;
 
@@ -7,6 +7,7 @@ use crate::{
     domain::{
         highlight::{LineSpans, fit, language_name},
         link::{Linked, link},
+        symbols::Theorem,
     },
     ports::{
         analysis::{FunctionScanner, TheoremScanner},
@@ -24,6 +25,8 @@ pub struct Review {
     pub source_spans: Vec<LineSpans>,
     /// `[function][contract]`: one entry per line of that contract's statement.
     pub statement_spans: Vec<Vec<Vec<LineSpans>>>,
+    /// Names the Lean files declare more than once, linked or not.
+    pub shared_names: Vec<String>,
 }
 
 /// What the margin shows for a source line.
@@ -59,6 +62,7 @@ pub fn load_review(
     for path in &target.lean {
         found.extend(theorems.theorems(&read_text(files, path)?));
     }
+    let shared_names = declared_again(&found);
     let linked = link(&target.module, &functions.functions(&source), &found);
     let source_spans = fit(
         &source,
@@ -78,7 +82,17 @@ pub fn load_review(
         linked,
         source_spans,
         statement_spans,
+        shared_names,
     })
+}
+
+fn declared_again(theorems: &[Theorem]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    theorems
+        .iter()
+        .filter(|theorem| !seen.insert(theorem.name.as_str()))
+        .map(|theorem| theorem.name.clone())
+        .collect()
 }
 
 fn read_text(files: &dyn FileReader, path: &Path) -> io::Result<String> {
