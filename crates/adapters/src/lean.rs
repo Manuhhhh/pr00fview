@@ -150,7 +150,10 @@ fn cut_at_stray_scope(code: &mut String, unsupported: &mut Vec<Unsupported>) {
     for (index, line) in code.split_inclusive('\n').enumerate() {
         let mut words = modifiers(line).0.split_whitespace();
         let stray = match words.next() {
-            Some(first) if is_scope(first) => words.nth(1).is_some(),
+            // A scope word is reserved: as a "name" it is a second command.
+            Some(first) if is_scope(first) => {
+                words.next().is_some_and(is_scope) || words.next().is_some()
+            }
             _ => words.any(is_scope),
         };
         if stray {

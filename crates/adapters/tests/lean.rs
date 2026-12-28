@@ -175,6 +175,8 @@ fn a_scope_command_later_in_a_line_ends_what_is_trusted() {
         "namespace M namespace Mine",
         "end N namespace M",
         "universe u end N",
+        "section end",
+        "mutual end",
     ] {
         let src = format!(
             "namespace N\ntheorem first : True := trivial\n{line}\n\
