@@ -255,3 +255,25 @@ fn what_is_written_in_the_profile_search_runs_no_review_key() {
         assert!(v.confirm_clear);
     });
 }
+
+#[test]
+fn space_in_the_profile_search_stays_in_the_search() {
+    with_window(|v, w, cx| {
+        v.open_profile_menu(Default::default(), vec![], w, cx);
+        press("space", v, w, cx);
+        assert!(v.nav.space.is_none(), "Space waits for no second key");
+        press("e", v, w, cx);
+        assert!(v.nav.quick.is_none(), "Go to file stays closed");
+        assert!(v.terminals.profile_menu.is_some());
+    });
+}
+
+#[test]
+fn a_chord_with_modifiers_still_runs_from_the_profile_search() {
+    with_window(|v, w, cx| {
+        assert!(!v.terminals.shown && !v.terminals.docked);
+        v.open_profile_menu(Default::default(), vec![], w, cx);
+        press("ctrl-shift-t", v, w, cx);
+        assert!(v.terminals.shown || v.terminals.docked);
+    });
+}

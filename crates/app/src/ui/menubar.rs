@@ -498,9 +498,6 @@ impl ReviewView {
             }
             return true;
         }
-        if self.terminals.profile_menu.is_some() {
-            return self.profile_menu_key(key, window, cx);
-        }
         if self.new_menu_open() {
             self.new_menu_key(&event.keystroke, window, cx);
             return true;

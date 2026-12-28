@@ -1107,6 +1107,17 @@ impl ReviewView {
             }
             return;
         }
+        // The profile search takes what is typed, Space included; chords go on.
+        if self.terminals.profile_menu.is_some() {
+            if self.profile_menu_key(key, window, cx) {
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
+            if !event.keystroke.modifiers.modified() {
+                return;
+            }
+        }
         // The field of a rename takes what is typed: Enter and Escape decide.
         if self.renaming() {
             match key {
