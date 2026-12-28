@@ -974,6 +974,38 @@ mod tests {
         assert_eq!(*files.starts.lock().unwrap(), [1_000, 3_000, 0]);
     }
 
+    #[test]
+    fn a_seek_released_outside_the_window_still_seeks() {
+        let ran = Rc::new(RefCell::new(false));
+        let checked = ran.clone();
+        with_window(move |v, w, cx| {
+            let path = Path::new("clip.mp4");
+            let video = FakeMedia::default().probe(path).unwrap();
+            let mut player = Player::new(video, Err("no still".into()));
+            player.scrub = Some(2_000);
+            v.media.open = Some(Shown {
+                path: path.into(),
+                file: path.into(),
+                content: Content::Video(Box::new(player)),
+            });
+            let view = cx.entity();
+            w.defer(cx, move |w, cx| {
+                w.draw(cx).clear(cx);
+                let up = gpui::MouseUpEvent {
+                    position: gpui::point(px(-10.), px(-10.)),
+                    ..Default::default()
+                };
+                w.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+                view.update(cx, |v, _| {
+                    let player = v.player().unwrap();
+                    assert_eq!((player.scrub, player.millis), (None, 2_000));
+                });
+                *checked.borrow_mut() = true;
+            });
+        });
+        assert!(*ran.borrow(), "the release was not checked");
+    }
+
     fn step(
         mut run: impl FnMut(&mut ReviewView, &mut Context<ReviewView>) -> bool + 'static,
     ) -> FileStep {

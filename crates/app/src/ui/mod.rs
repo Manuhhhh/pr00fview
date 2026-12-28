@@ -2524,6 +2524,23 @@ impl ReviewView {
         .detach();
     }
 
+    /// The pointer let go: `at` is `None` when it did so outside the window.
+    fn release_pointer(&mut self, at: Option<gpui::Point<gpui::Pixels>>, cx: &mut Context<Self>) {
+        match at {
+            Some(at) => self.release_drag(at, cx),
+            None => self.cancel_drag(cx),
+        }
+        self.release_seek(cx);
+        self.settle_switch(cx);
+        self.release_slider(cx);
+        self.release_frame(cx);
+        self.terminals.dock_grab = None;
+        self.release_below();
+        if self.layout.drag.take().is_some() | self.terminals.grabbed.take().is_some() {
+            cx.notify()
+        }
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // Of the review's keys, only those of a dialog act there.
         if self.renaming()
@@ -3068,31 +3085,12 @@ impl Render for ReviewView {
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|v, e: &gpui::MouseUpEvent, _, cx| {
-                    v.release_drag(e.position, cx);
-                    v.release_seek(cx);
-                    v.settle_switch(cx);
-                    v.release_slider(cx);
-                    v.release_frame(cx);
-                    v.terminals.dock_grab = None;
-                    v.release_below();
-                    if v.layout.drag.take().is_some() | v.terminals.grabbed.take().is_some() {
-                        cx.notify()
-                    }
+                    v.release_pointer(Some(e.position), cx)
                 }),
             )
             .on_mouse_up_out(
                 gpui::MouseButton::Left,
-                cx.listener(|v, _, _, cx| {
-                    v.cancel_drag(cx);
-                    v.settle_switch(cx);
-                    v.release_slider(cx);
-                    v.release_frame(cx);
-                    v.terminals.dock_grab = None;
-                    v.release_below();
-                    if v.layout.drag.take().is_some() | v.terminals.grabbed.take().is_some() {
-                        cx.notify()
-                    }
-                }),
+                cx.listener(|v, _, _, cx| v.release_pointer(None, cx)),
             )
             .map(|el| {
                 if self.only_ai() {
