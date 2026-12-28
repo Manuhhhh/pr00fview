@@ -12,7 +12,7 @@ use pr00fview_core::{
     domain::{
         freshness::Snapshot,
         highlight::{LineSpans, Span},
-        symbols::{RustFn, Theorem},
+        symbols::{LeanScan, RustFn, Theorem, Unsupported},
         verdict::Diagnostics,
     },
     ports::{
@@ -68,30 +68,58 @@ impl FunctionScanner for LineFns {
 pub struct LineThms;
 
 impl TheoremScanner for LineThms {
-    fn theorems(&self, lean_source: &str) -> Vec<Theorem> {
-        let lines: Vec<&str> = lean_source.lines().collect();
-        lines
-            .iter()
-            .enumerate()
-            .filter_map(|(i, line)| {
-                let rest = line.strip_prefix("theorem ")?;
-                let name = rest.split_whitespace().next()?.to_string();
-                let (statement, head_proof) = rest.split_once(":=").unwrap_or((rest, ""));
-                let block: Vec<&str> = lines[i + 1..]
-                    .iter()
-                    .copied()
-                    .take_while(|l| l.starts_with(' '))
-                    .collect();
-                let proof = format!("{head_proof}\n{}", block.join("\n"));
-                Some(Theorem {
-                    statement: statement.replacen(name.as_str(), "", 1).trim().to_string(),
-                    name,
-                    line: i + 1,
-                    has_sorry: proof.contains("sorry"),
-                })
-            })
-            .collect()
+    /// A `SKIP` line is one declaration it cannot list; at a `STOP` line it stops reading.
+    fn scan(&self, lean_source: &str) -> LeanScan {
+        let mut unsupported = Vec::new();
+        let mut end = lean_source.len();
+        let mut at = 0;
+        for (i, line) in lean_source.split_inclusive('\n').enumerate() {
+            let gap = |reason, stops| Unsupported {
+                line: i + 1,
+                reason,
+                stops,
+            };
+            match line.trim_end() {
+                "SKIP" => unsupported.push(gap("skipped here", false)),
+                "STOP" => {
+                    unsupported.push(gap("stopped here", true));
+                    end = at;
+                    break;
+                }
+                _ => {}
+            }
+            at += line.len();
+        }
+        LeanScan {
+            theorems: line_theorems(&lean_source[..end]),
+            unsupported,
+        }
     }
+}
+
+fn line_theorems(lean_source: &str) -> Vec<Theorem> {
+    let lines: Vec<&str> = lean_source.lines().collect();
+    lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, line)| {
+            let rest = line.strip_prefix("theorem ")?;
+            let name = rest.split_whitespace().next()?.to_string();
+            let (statement, head_proof) = rest.split_once(":=").unwrap_or((rest, ""));
+            let block: Vec<&str> = lines[i + 1..]
+                .iter()
+                .copied()
+                .take_while(|l| l.starts_with(' '))
+                .collect();
+            let proof = format!("{head_proof}\n{}", block.join("\n"));
+            Some(Theorem {
+                statement: statement.replacen(name.as_str(), "", 1).trim().to_string(),
+                name,
+                line: i + 1,
+                has_sorry: proof.contains("sorry"),
+            })
+        })
+        .collect()
 }
 
 /// Output lines look like `<theorem> axioms: a, b`; `none` lists no axioms.

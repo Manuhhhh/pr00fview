@@ -143,6 +143,7 @@ pub(super) fn statement_check(name: &str, state: StatementState) -> StatementChe
             theorems: vec![state],
             removed: Vec::new(),
         },
+        unconfirmed: Vec::new(),
         snapshot: vec![(name.into(), "stmt".into())],
         baseline: None,
         can_undo: false,
@@ -176,6 +177,7 @@ fn review_with(theorem: &str) -> Review {
         source_spans: vec![Default::default()],
         statement_spans: vec![vec![vec![]]],
         shared_names: Vec::new(),
+        unread: Vec::new(),
     }
 }
 
@@ -1393,6 +1395,7 @@ fn review_for_filter() -> Review {
         source_spans: vec![Default::default(); 4],
         statement_spans: contracts.iter().map(|c| vec![vec![]; c.len()]).collect(),
         shared_names: Vec::new(),
+        unread: Vec::new(),
         linked: contracts
             .into_iter()
             .enumerate()

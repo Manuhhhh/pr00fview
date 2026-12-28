@@ -139,7 +139,9 @@ impl ReviewView {
                 let dirty = this.draft_modified(cx);
                 match loaded {
                     Ok((review, readings)) if review.source == persisted => {
-                        if statements(&review) != statements(&this.review) {
+                        if statements(&review) != statements(&this.review)
+                            || review.unread != this.review.unread
+                        {
                             this.readings = readings;
                             this.show_review(index, review);
                             if !dirty && index.is_some() {
