@@ -184,21 +184,26 @@ fn main() {
     if let cli::Mode::Install(folder) = &mode {
         process::exit(install_extension(folder));
     }
-    let asks_agents = matches!(
-        mode,
+    // No wildcard: a new mode must say whether AI off refuses it.
+    let asks_agents = match mode {
         cli::Mode::Agents
-            | cli::Mode::Tell(..)
-            | cli::Mode::Spawn(..)
-            | cli::Mode::Report(_)
-            | cli::Mode::Wait
-            | cli::Mode::Status(_)
-            | cli::Mode::Close(_)
-            | cli::Mode::TaskAdd { .. }
-            | cli::Mode::TaskDone(_)
-            | cli::Mode::Command(_)
-            | cli::Mode::Worktrees
-            | cli::Mode::RemoveWorktree(_)
-    );
+        | cli::Mode::Tell(..)
+        | cli::Mode::Spawn(..)
+        | cli::Mode::Report(_)
+        | cli::Mode::Wait
+        | cli::Mode::Status(_)
+        | cli::Mode::Close(_)
+        | cli::Mode::TaskAdd { .. }
+        | cli::Mode::TaskList(_)
+        | cli::Mode::TaskDone(_)
+        | cli::Mode::Command(_)
+        | cli::Mode::Worktrees
+        | cli::Mode::RemoveWorktree(_) => true,
+        cli::Mode::Workspace(_)
+        | cli::Mode::Files(_)
+        | cli::Mode::Open(_)
+        | cli::Mode::Install(_) => false,
+    };
     if asks_agents && let Some(code) = agents::refused_without_ai() {
         process::exit(code);
     }

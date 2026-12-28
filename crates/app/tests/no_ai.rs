@@ -7,13 +7,23 @@ fn every_agents_command_is_refused_while_ai_is_off() {
     let home = std::env::temp_dir().join(format!("pr00fview-no-ai-{}", std::process::id()));
     std::fs::create_dir_all(home.join("pr00fview")).unwrap();
     std::fs::write(home.join("pr00fview/ai"), "agents=off\n").unwrap();
-    let commands: [&[&str]; 10] = [
+    let commands: [&[&str]; 20] = [
         &[],
+        &["send", "1", "hello"],
+        &["spawn", "branch", "a task"],
         &["wait"],
         &["report", "done"],
+        &["status"],
+        &["close"],
         &["task", "add", "x"],
+        &["task", "list"],
+        &["task", "list", "--all"],
+        &["task", "list", "--pending"],
+        &["task", "list", "--batch", "x"],
+        &["task", "done", "1"],
         &["command", "set", "test", "make test"],
         &["command", "run", "test"],
+        &["command", "once", "make test"],
         &["command", "stop", "1"],
         &["command", "list"],
         &["worktree", "list"],
