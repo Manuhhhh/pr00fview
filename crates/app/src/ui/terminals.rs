@@ -215,6 +215,12 @@ pub(super) struct Terminals {
     pub(super) profile_menu: Option<super::profiles::Menu>,
     /// The model and effort of the chat about to be launched.
     pub(super) preset: Tuning,
+    /// The profile the next chat is started with.
+    pub(super) preset_profile: Option<String>,
+    /// The profile each tab has, as the service said; a tab not told follows the default.
+    pub(super) session_profiles: HashMap<u64, String>,
+    /// The Manage profiles view, while open.
+    pub(super) manage: Option<super::profiles_view::Sheet>,
     /// The footer action whose list of ways is open.
     pub(super) actions_menu: Option<pr00fview_core::domain::commands::Kind>,
     /// Where the button of the open list is: a press there closes it by itself.
@@ -318,6 +324,9 @@ impl Terminals {
             actions_menu: None,
             profile_menu: None,
             preset: Tuning::default(),
+            preset_profile: None,
+            session_profiles: HashMap::new(),
+            manage: None,
             actions_button: ScrollHandle::new(),
             commands: Vec::new(),
             commands_open: false,
@@ -498,12 +507,14 @@ impl ReviewView {
         }
         self.terminals.sessions.set_state(tab, TabState::Starting);
         let tuning = std::mem::take(&mut self.terminals.preset);
+        let profile = self.terminals.preset_profile.take();
         self.terminals
             .command(match self.terminals.sessions.integrated_agent(tab) {
                 // Older services understand this form for OpenCode only.
                 Some(Agent::OpenCode)
                     if first.is_none()
                         && tuning.is_default()
+                        && profile.is_none()
                         && self.terminals.sessions.resumable(tab).is_none() =>
                 {
                     Command::Agent(AgentCommand::Start { tab, cwd })
@@ -522,6 +533,7 @@ impl ReviewView {
                             session: session.into(),
                             worker: self.terminals.sessions.is_worker(tab),
                         }),
+                    profile,
                 }),
                 None => Command::Launch { tab, cwd },
             });

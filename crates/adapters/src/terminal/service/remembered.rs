@@ -7,7 +7,7 @@ use crate::{
     preferences::{preference, save_preference, write_private},
     sha256::sha256_hex,
 };
-use pr00fview_core::domain::{agent::Agent, session::Options};
+use pr00fview_core::domain::{agent::Agent, profile::SELECTED_PREFERENCE, session::Options};
 use std::{fs, io, path::PathBuf};
 
 const EDITS: &str = "chat-edits";
@@ -137,6 +137,56 @@ pub(super) fn was_worker(name: &Name) -> bool {
     worker_file(name)
         .and_then(|path| path.try_exists())
         .unwrap_or(true)
+}
+
+/// The folder with the profile of each session of a list, one file for each tab.
+fn profiles_folder(list: &str) -> io::Result<PathBuf> {
+    let state = platform::folder(Folder::State)
+        .ok_or_else(|| io::Error::other("No user state directory"))?;
+    Ok(state
+        .join(crate::profiles::SESSION_PROFILES)
+        .join(sha256_hex(list.as_bytes())))
+}
+
+/// The profile of the session, empty for none. `None` when it follows the default.
+pub(super) fn session_profile((list, tab): &Name) -> io::Result<Option<String>> {
+    match fs::read_to_string(profiles_folder(list)?.join(tab.to_string())) {
+        Ok(stored) => Ok(Some(stored.trim().to_owned())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+pub(super) fn choose_session_profile((list, tab): &Name, profile: &str) -> io::Result<()> {
+    write_private(
+        &profiles_folder(list)?.join(tab.to_string()),
+        profile.trim().as_bytes(),
+    )
+}
+
+/// The default for what is new, empty when none is chosen.
+pub(super) fn default_profile() -> io::Result<String> {
+    match preference(SELECTED_PREFERENCE) {
+        Ok(stored) => Ok(stored.trim().to_owned()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The sessions of `list` that have a profile of their own.
+pub(super) fn session_profiles(list: &str) -> Vec<(u64, String)> {
+    let Ok(entries) = profiles_folder(list).and_then(fs::read_dir) else {
+        return Vec::new();
+    };
+    let tabs = entries.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok());
+    tabs.filter_map(|tab| Some((tab, session_profile(&(list.to_owned(), tab)).ok()??)))
+        .collect()
+}
+
+pub(super) fn forget_session_profile((list, tab): &Name) {
+    if let Ok(folder) = profiles_folder(list) {
+        let _ = fs::remove_file(folder.join(tab.to_string()));
+    }
 }
 
 /// Only closing the tab ends the restriction. A shutdown or a restart keeps it.

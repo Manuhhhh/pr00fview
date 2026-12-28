@@ -173,6 +173,9 @@ impl ReviewView {
             }
             Update::Notes(id, told) => self.notes_answered(id, told, cx),
             Update::Commands(entries, _) => self.hear_commands(entries, cx),
+            Update::SessionProfile(tab, profile) => {
+                self.terminals.session_profiles.insert(tab, profile);
+            }
             Update::Planning(tabs) => {
                 self.terminals.overview.planning = Some(tabs.into_iter().collect())
             }

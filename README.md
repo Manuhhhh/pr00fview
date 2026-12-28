@@ -558,11 +558,24 @@ The list (names, folders, tabs, identifiers and last known states) is stored in 
 ### Agent profiles
 
 A profile says which agent, model and effort an orchestrator runs, and which its workers run, so that
-you can switch between, say, a cheap setup and a mixed one. The footer names the one in use (**Profile: …**,
-or **No profile**): press it to choose another, to open a **New orchestrator** (**Ctrl+Shift+O**), an
-integrated chat with the orchestrator of that profile, or to **Edit profiles…**. That opens
-`$XDG_CONFIG_HOME/pr00fview/profiles.json` or `~/.config/pr00fview/profiles.json`, written with examples
-the first time:
+you can switch between, say, a cheap setup and a mixed one. The button at the left of the footer names
+the one in use (**Profile: …**, or **No profile**): press it to choose another, to open a **New
+orchestrator** (**Ctrl+Shift+O**), an integrated chat with the orchestrator of that profile, or to
+**Manage profiles…**. Write in the box above the list to search by name, model or effort; **Enter**
+chooses the first one found. A choice applies to the session on screen; with none on screen it sets the default.
+
+**Manage profiles** lists the profiles of this computer, the one in use first, with a search over name,
+model and effort and a filter by the agent of the orchestrator. The one chosen shows the agent, model
+and effort of its orchestrator and of its workers, and each change is saved at once. **Use in this
+session** applies it to the session on screen; **Set as default** (or **Remove as default**) chooses
+what new sessions take; **⋯** renames, duplicates or deletes it (after asking). Each agent has its own
+icon and color. Renaming a profile moves every session that had the old name to the new one.
+
+Models and effort levels are those each agent announced last; when none is known, write the name and
+press **Enter** or **Save**. **Last chosen** leaves it unset. The profiles are kept in
+`$XDG_CONFIG_HOME/pr00fview/profiles.json` or `~/.config/pr00fview/profiles.json`, which you can also
+edit by hand; what Pr00fview does not understand in it is kept. When it cannot be read, the view says
+why and offers to open it.
 
 ```json
 {
@@ -579,8 +592,19 @@ the first time:
 `agent` is the command of the agent; `model` and `effort` are optional and take the names that agent
 offers. Without them, what you chose last is used. The workers of a profile are those spawned by an
 integrated chat of its orchestrator's agent; any other agent gets workers of its own kind, as does a
-terminal. If the selected profile cannot be read, those spawns are refused. Without a profile, **New orchestrator** opens the default agent, or Claude Code. The file is
-read only from your configuration folder, never from a repository.
+terminal.
+
+The selected profile is the default for what is new. Each session, a terminal tab or an integrated
+chat, keeps the one it was opened with, also after a restart, until the tab is closed: changing the
+default does not change it. Its spawns are refused when its profile cannot be read or is no longer in
+the file. A window or a terminal service from before this keeps following the default; a newer window
+asks an older service for no other profile.
+
+The terminal service also keeps the last models and effort levels each integrated agent announced, in
+`$XDG_STATE_HOME/pr00fview/agent-models/` or `~/.local/state/pr00fview/agent-models/`.
+
+Without a profile, **New orchestrator** opens the default agent, or Claude Code. `profiles.json` is read
+only from your configuration folder, never from a repository.
 
 ### Integrated agents
 

@@ -53,6 +53,8 @@ mod panel;
 mod panes;
 mod preferences_view;
 mod profiles;
+mod profiles_view;
+pub use profiles::{EditFailure, Edited};
 mod recheck;
 mod reloading;
 mod scrollbar;
@@ -161,6 +163,14 @@ pub struct Services {
     pub profiles: fn() -> io::Result<Vec<pr00fview_core::domain::profile::Profile>>,
     /// The file that holds them, written with examples when there is none. Blocking.
     pub profiles_file: fn() -> io::Result<PathBuf>,
+    /// The default profile as stored, empty for none.
+    pub default_profile: fn() -> io::Result<String>,
+    /// Makes an edit of the profiles and saves it. Blocking.
+    pub edit_profiles: fn(&pr00fview_core::domain::profile::Change) -> Edited,
+    /// The models an agent announced last; empty when it never did. Blocking.
+    pub agent_models: fn(
+        pr00fview_core::domain::agent::Agent,
+    ) -> io::Result<Vec<pr00fview_core::domain::session::Model>>,
     /// Images and videos for the media viewer. Blocking; never called on the GPUI thread.
     pub media: Arc<dyn pr00fview_core::ports::media::MediaFiles>,
     /// Decodes the background images. Blocking; never called on the GPUI thread.
@@ -2516,7 +2526,12 @@ impl ReviewView {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // Of the review's keys, only those of a dialog act there.
-        if self.renaming() || self.only_ai() && self.discard.is_none() {
+        if self.renaming()
+            || self.terminals.manage.is_some()
+            // What is written there is a search.
+            || self.terminals.profile_menu.is_some()
+            || self.only_ai() && self.discard.is_none()
+        {
             return;
         }
         if self.discard.is_none()
@@ -2804,6 +2819,7 @@ impl ReviewView {
             .border_color(rgb(ink::line()))
             .text_color(rgb(ink::muted()))
             .text_size(zpx(12.))
+            .children(self.profile_button(cx))
             .when_some(self.lsp_status(), |el, status| {
                 el.child(self.lsp_entry(status, cx)).child(separator())
             })
@@ -3147,6 +3163,7 @@ impl Render for ReviewView {
             .children(self.editor_menu(cx))
             .children(self.new_menu(cx))
             .children(self.profile_menu(cx))
+            .children(self.manage_profiles(cx))
             .children(self.lsp_menu(cx))
             .children(self.rename_field(cx))
             .children(self.window_menu(cx))

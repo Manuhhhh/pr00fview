@@ -498,13 +498,6 @@ impl ReviewView {
             }
             return true;
         }
-        if self.terminals.profile_menu.is_some() {
-            if event.keystroke.key == "escape" {
-                self.terminals.profile_menu = None;
-                cx.notify();
-            }
-            return true;
-        }
         if self.new_menu_open() {
             self.new_menu_key(&event.keystroke, window, cx);
             return true;

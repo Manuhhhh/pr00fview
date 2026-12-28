@@ -354,6 +354,16 @@ fn main() {
         installed: verify_core::terminal::agents::installed,
         profiles: verify_core::profiles::load,
         profiles_file: verify_core::profiles::file,
+        default_profile: verify_core::profiles::default_name,
+        edit_profiles: |change| {
+            use verify_core::profiles::Failed;
+            match verify_core::profiles::edit(change) {
+                Ok(stored) => Ok((stored.profiles, stored.default)),
+                Err(Failed::Refused(why)) => Err(ui::EditFailure::Refused(why)),
+                Err(Failed::Io(e)) => Err(ui::EditFailure::Io(e)),
+            }
+        },
+        agent_models: verify_core::terminal::agent_models,
         media: Arc::new(verify_core::media::LocalMedia::default()),
         pictures: Arc::new(verify_core::picture::LocalPictures),
         sounds: Arc::new(verify_core::sound::LocalSounds),

@@ -397,7 +397,6 @@ impl ReviewView {
             .children(self.env_button(cx))
             .children(self.markdown_button(cx))
             .children(self.commands_button(cx))
-            .children(self.profile_button(cx))
     }
 }
 
