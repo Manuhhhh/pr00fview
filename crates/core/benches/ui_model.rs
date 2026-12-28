@@ -86,6 +86,7 @@ fn review(contracts: usize) -> Review {
             .collect(),
         source_spans: Vec::new(),
         statement_spans: Vec::new(),
+        shared_names: Vec::new(),
     }
 }
 

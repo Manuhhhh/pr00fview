@@ -1320,6 +1320,7 @@ fn empty_review() -> Review {
         linked: Vec::new(),
         source_spans: Vec::new(),
         statement_spans: Vec::new(),
+        shared_names: Vec::new(),
     }
 }
 

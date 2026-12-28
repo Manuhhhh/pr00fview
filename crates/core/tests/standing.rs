@@ -48,6 +48,7 @@ fn review(functions: &[&[Theorem]]) -> Review {
             .collect(),
         source_spans: Vec::new(),
         statement_spans: Vec::new(),
+        shared_names: Vec::new(),
     }
 }
 
@@ -185,7 +186,8 @@ fn two_verdicts_for_one_theorem_are_contradictory_and_fail() {
 fn a_name_declared_twice_is_never_proved() {
     let mut other = thm("t", false);
     other.statement = ": False".into();
-    let r = review(&[&[thm("t", false)], &[other]]);
+    let mut r = review(&[&[thm("t", false)], &[other]]);
+    r.shared_names = vec!["t".into()];
     let states = review_states(&r, &[verdict("t", Status::Proved, "")]);
     for function in &states.contracts {
         assert_eq!(function[0].standing, Standing::Unverified);

@@ -1,5 +1,5 @@
 //! Use case: put the verdicts of a run next to a loaded review, and word the outcome.
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::domain::{
     standing::{
@@ -30,11 +30,10 @@ impl ReviewStates {
 /// Matches verdicts to theorems by exact name. Two verdicts for one name contradict each
 /// other, so that theorem fails instead of picking one.
 ///
-/// A verdict names no file, so a name two linked theorems declare differently is never
+/// A verdict names no file, so a name declared more than once is never
 /// `Proved`, and a `private` one, which the check cannot reach by name, takes no verdict.
 pub fn review_states(review: &Review, verdicts: &[Verdict]) -> ReviewStates {
     let index = VerdictIndex::new(verdicts);
-    let shared = shared_names(review);
     let contracts: Vec<Vec<ContractState>> = review
         .linked
         .iter()
@@ -54,7 +53,7 @@ pub fn review_states(review: &Review, verdicts: &[Verdict]) -> ReviewStates {
                         Lookup::One(found) => contract_state(theorem, Some(*found)),
                         Lookup::None => contract_state(theorem, None),
                     };
-                    if state.standing == Standing::Proved && shared.contains(theorem.name.as_str())
+                    if state.standing == Standing::Proved && review.shared_names.contains(&theorem.name)
                     {
                         unmatched(theorem, "several theorems share this name")
                     } else {
@@ -80,19 +79,6 @@ fn unmatched(theorem: &Theorem, why: &str) -> ContractState {
         detail: why.into(),
         ..contract_state(theorem, None)
     }
-}
-
-/// Names that linked theorems declare differently. One theorem linked to several functions
-/// is a single declaration.
-fn shared_names(review: &Review) -> HashSet<&str> {
-    let mut first: HashMap<&str, &Theorem> = HashMap::new();
-    review
-        .linked
-        .iter()
-        .flat_map(|linked| &linked.contracts)
-        .filter(|theorem| *first.entry(&theorem.name).or_insert(theorem) != *theorem)
-        .map(|theorem| theorem.name.as_str())
-        .collect()
 }
 
 enum Lookup<'a> {
