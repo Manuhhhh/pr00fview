@@ -211,7 +211,9 @@ fn only_ai_keeps_in_the_box_what_no_session_was_started_on() {
                 })
                 .unwrap();
             until(cx, "the session is started", |cx| {
-                window.update(cx, |v, _, _| v.terminals.sessions.all().len() == 1).unwrap()
+                window
+                    .update(cx, |v, _, _| v.terminals.sessions.all().len() == 1)
+                    .unwrap()
             })
             .await;
             window

@@ -96,7 +96,8 @@ fn returning_to_a_terminal_workspace_shows_its_diff_at_once() {
             v.show_terminal(first, cx);
         });
         cx.spawn(async move |cx| {
-            let answered = |cx: &mut App| matches!(view.read(cx).terminals.diff.status, Some(Ok(())));
+            let answered =
+                |cx: &mut App| matches!(view.read(cx).terminals.diff.status, Some(Ok(())));
             until(cx, "Git answered for the first terminal", answered).await;
             view.update(cx, |v, cx| v.show_terminal(second, cx));
             until(cx, "Git answered for the second terminal", answered).await;

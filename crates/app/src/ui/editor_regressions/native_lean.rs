@@ -1,4 +1,3 @@
-
 use super::gathered_panel::{later, many};
 use super::*;
 use pr00fview_core::{
@@ -60,8 +59,15 @@ fn open(
             v.load_extension_prefs(cx);
         });
         let scripted = view.clone();
-        later(cx, 300, move |cx| script(&scripted, cx));
-        stop_after(cx, 900, |_| {});
+        let watched = view.clone();
+        let loaded = move |cx: &mut App| {
+            let v = watched.read(cx);
+            !v.ext.pending && v.ext.local_flint.is_some()
+        };
+        when(cx, "the extensions are loaded", loaded, move |cx| {
+            script(&scripted, cx);
+            stop_after(cx, 600, |_| {});
+        });
         cx.on_app_quit(move |_| {
             let _ = &view;
             async {}
@@ -130,19 +136,30 @@ fn a_pinned_file_window_cannot_be_closed() {
     open(fake, true, move |view, cx| {
         view.update(cx, |v, cx| v.open_target(0, cx));
         let view = view.clone();
-        later(cx, 200, move |cx| {
-            view.update(cx, |v, cx| {
-                let path = v.editor.as_ref().expect("open file").path.clone();
-                let window = crate::ui::windows::WindowRef::File(path.clone());
-                v.toggle_pin(window.clone(), cx);
-                v.close_file(window.clone(), cx);
-                report.borrow_mut().push(v.windows.files.len());
-                v.toggle_pin(window.clone(), cx);
-                v.close_file(window, cx);
-                report.borrow_mut().push(v.windows.files.len());
-            });
-            cx.quit();
-        });
+        when(
+            cx,
+            "the file is open",
+            {
+                let seen = view.clone();
+                move |cx: &mut App| {
+                    let v = seen.read(cx);
+                    opened(v)
+                }
+            },
+            move |cx| {
+                view.update(cx, |v, cx| {
+                    let path = v.editor.as_ref().expect("open file").path.clone();
+                    let window = crate::ui::windows::WindowRef::File(path.clone());
+                    v.toggle_pin(window.clone(), cx);
+                    v.close_file(window.clone(), cx);
+                    report.borrow_mut().push(v.windows.files.len());
+                    v.toggle_pin(window.clone(), cx);
+                    v.close_file(window, cx);
+                    report.borrow_mut().push(v.windows.files.len());
+                });
+                cx.quit();
+            },
+        );
     });
     assert_eq!(*seen.borrow(), [1, 0]);
 }
@@ -156,35 +173,46 @@ fn terminals_leave_the_draft_alone_and_outlive_a_project_change() {
     open(fake, true, move |view, cx| {
         view.update(cx, |v, cx| v.open_target(0, cx));
         let view = view.clone();
-        later(cx, 200, move |cx| {
-            view.update(cx, |v, cx| {
-                let editor = v.editor.as_ref().expect("open file").editor.clone();
-                editor.update(cx, |e, cx| e.type_text("draft", cx));
-                let text = |cx: &App| editor.read(cx).text().to_string();
-                let before = text(cx);
+        when(
+            cx,
+            "the file is open",
+            {
+                let seen = view.clone();
+                move |cx: &mut App| {
+                    let v = seen.read(cx);
+                    opened(v)
+                }
+            },
+            move |cx| {
+                view.update(cx, |v, cx| {
+                    let editor = v.editor.as_ref().expect("open file").editor.clone();
+                    editor.update(cx, |e, cx| e.type_text("draft", cx));
+                    let text = |cx: &App| editor.read(cx).text().to_string();
+                    let before = text(cx);
 
-                v.add_terminal(cx);
-                let second = v.add_terminal(cx);
-                let tab = v.terminals.sessions.open_tab(second).expect("session");
-                // One of several tabs closes at once; only the last one asks.
-                v.close_tab(tab, cx);
-                assert!(v.terminals.sessions.tab(tab).is_none());
-                report
-                    .borrow_mut()
-                    .push((v.terminals.shown, text(cx) == before));
+                    v.add_terminal(cx);
+                    let second = v.add_terminal(cx);
+                    let tab = v.terminals.sessions.open_tab(second).expect("session");
+                    // One of several tabs closes at once; only the last one asks.
+                    v.close_tab(tab, cx);
+                    assert!(v.terminals.sessions.tab(tab).is_none());
+                    report
+                        .borrow_mut()
+                        .push((v.terminals.shown, text(cx) == before));
 
-                // Asking for a file goes back to the code and keeps the draft.
-                v.request_open_target(0, cx);
-                report
-                    .borrow_mut()
-                    .push((v.terminals.shown, text(cx) == before));
+                    // Asking for a file goes back to the code and keeps the draft.
+                    v.request_open_target(0, cx);
+                    report
+                        .borrow_mut()
+                        .push((v.terminals.shown, text(cx) == before));
 
-                v.open_workspace(PathBuf::from("another-project"), cx);
-                report
-                    .borrow_mut()
-                    .push((v.terminals.sessions.len() == 2, text(cx) == before));
-            });
-        });
+                    v.open_workspace(PathBuf::from("another-project"), cx);
+                    report
+                        .borrow_mut()
+                        .push((v.terminals.sessions.len() == 2, text(cx) == before));
+                });
+            },
+        );
     });
     assert_eq!(*seen.borrow(), [(true, true), (false, true), (true, true)]);
 }
@@ -198,30 +226,42 @@ fn find_steps_through_the_matches_and_replace_changes_only_the_selected_one() {
     open(fake, true, move |view, cx| {
         view.update(cx, |v, cx| v.open_target(0, cx));
         let view = view.clone();
-        later(cx, 200, move |cx| {
-            view.update(cx, |v, cx| {
-                let editor = v.editor.as_ref().expect("open file").editor.clone();
-                editor.update(cx, |e, cx| e.type_text("zzfoo zzbar ZZFOO\n", cx));
-                v.find.open = true;
-                v.find
-                    .query
-                    .update(cx, |input, cx| input.type_text("zzfoo", cx));
-                v.find
-                    .with
-                    .update(cx, |input, cx| input.type_text("new", cx));
-                let at = |cx: &App| editor.read(cx).selection();
-                let head = |cx: &App| editor.read(cx).text().lines().next().unwrap().to_string();
+        when(
+            cx,
+            "the file is open",
+            {
+                let seen = view.clone();
+                move |cx: &mut App| {
+                    let v = seen.read(cx);
+                    opened(v)
+                }
+            },
+            move |cx| {
+                view.update(cx, |v, cx| {
+                    let editor = v.editor.as_ref().expect("open file").editor.clone();
+                    editor.update(cx, |e, cx| e.type_text("zzfoo zzbar ZZFOO\n", cx));
+                    v.find.open = true;
+                    v.find
+                        .query
+                        .update(cx, |input, cx| input.type_text("zzfoo", cx));
+                    v.find
+                        .with
+                        .update(cx, |input, cx| input.type_text("new", cx));
+                    let at = |cx: &App| editor.read(cx).selection();
+                    let head =
+                        |cx: &App| editor.read(cx).text().lines().next().unwrap().to_string();
 
-                v.find_step(false, cx);
-                report.borrow_mut().push((at(cx), head(cx)));
-                v.find_step(false, cx);
-                report.borrow_mut().push((at(cx), head(cx)));
-                v.find_step(true, cx);
-                report.borrow_mut().push((at(cx), head(cx)));
-                v.find_replace(cx);
-                report.borrow_mut().push((at(cx), head(cx)));
-            });
-        });
+                    v.find_step(false, cx);
+                    report.borrow_mut().push((at(cx), head(cx)));
+                    v.find_step(false, cx);
+                    report.borrow_mut().push((at(cx), head(cx)));
+                    v.find_step(true, cx);
+                    report.borrow_mut().push((at(cx), head(cx)));
+                    v.find_replace(cx);
+                    report.borrow_mut().push((at(cx), head(cx)));
+                });
+            },
+        );
     });
     let original = "zzfoo zzbar ZZFOO".to_string();
     assert_eq!(
@@ -250,28 +290,61 @@ fn coming_back_from_a_terminal_reports_a_changed_file_and_keeps_the_draft() {
     open(fake, true, move |view, cx| {
         view.update(cx, |v, cx| v.open_target(0, cx));
         let view = view.clone();
-        later(cx, 200, move |cx| {
-            view.update(cx, |v, cx| {
-                let editor = v.editor.as_ref().expect("open file").editor.clone();
-                editor.update(cx, |e, cx| e.type_text("draft", cx));
-                v.add_terminal(cx);
-            });
-            let view = view.clone();
-            // A step of its own: the edit is announced when the previous one ends.
-            later(cx, 100, move |cx| {
-                view.update(cx, |v, cx| v.leave_terminal(cx));
-                let view = view.clone();
-                later(cx, 200, move |cx| {
-                    let v = view.read(cx);
-                    let editor = &v.editor.as_ref().expect("open file").editor;
-                    *report.borrow_mut() = Some((
-                        editor.read(cx).text().contains("draft"),
-                        v.session.review_outdated(),
-                        v.notice.is_some(),
-                    ));
+        when(
+            cx,
+            "the file is open",
+            {
+                let seen = view.clone();
+                move |cx: &mut App| {
+                    let v = seen.read(cx);
+                    opened(v)
+                }
+            },
+            move |cx| {
+                view.update(cx, |v, cx| {
+                    let editor = v.editor.as_ref().expect("open file").editor.clone();
+                    editor.update(cx, |e, cx| e.type_text("draft", cx));
+                    v.add_terminal(cx);
                 });
-            });
-        });
+                let view = view.clone();
+                // A step of its own: the edit is announced when the previous one ends.
+                when(
+                    cx,
+                    "the edit is announced",
+                    {
+                        let seen = view.clone();
+                        move |cx: &mut App| {
+                            let v = seen.read(cx);
+                            v.editor.is_some()
+                        }
+                    },
+                    move |cx| {
+                        view.update(cx, |v, cx| v.leave_terminal(cx));
+                        let view = view.clone();
+                        when(
+                            cx,
+                            "the file is read again",
+                            {
+                                let seen = view.clone();
+                                move |cx: &mut App| {
+                                    let v = seen.read(cx);
+                                    v.session.review_outdated() && v.notice.is_some()
+                                }
+                            },
+                            move |cx| {
+                                let v = view.read(cx);
+                                let editor = &v.editor.as_ref().expect("open file").editor;
+                                *report.borrow_mut() = Some((
+                                    editor.read(cx).text().contains("draft"),
+                                    v.session.review_outdated(),
+                                    v.notice.is_some(),
+                                ));
+                            },
+                        );
+                    },
+                );
+            },
+        );
     });
     assert_eq!(*seen.borrow(), Some((true, true, true)));
 }
@@ -301,9 +374,20 @@ fn switching_off_and_back_clears_and_reloads_the_list() {
         report.borrow_mut().push(state(view.read(cx)));
         view.update(cx, |v, cx| v.set_extension_mode("lean", Mode::Auto, cx));
         let (view, report) = (view.clone(), report.clone());
-        later(cx, 300, move |cx| {
-            report.borrow_mut().push(state(view.read(cx)));
-        });
+        when(
+            cx,
+            "the list is loaded again",
+            {
+                let seen = view.clone();
+                move |cx: &mut App| {
+                    let v = seen.read(cx);
+                    !v.ext.saving && v.nav.catalog.visible.len() == 1
+                }
+            },
+            move |cx| {
+                report.borrow_mut().push(state(view.read(cx)));
+            },
+        );
     });
     assert_eq!(
         *seen.borrow(),
