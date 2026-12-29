@@ -159,7 +159,7 @@ impl ReviewView {
         }
         self.surface_behind(cx);
         // A file still being opened must not cover this one.
-        self.epoch += 1;
+        self.session.begin_open();
         self.nav.settings = false;
         self.find.open = false;
         self.nav.reveal(path, cx);

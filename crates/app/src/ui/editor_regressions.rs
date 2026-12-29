@@ -1,3 +1,4 @@
+use super::review_session::Evidence;
 use super::*;
 use crate::ui::windows::WindowRef;
 #[path = "execution/tests.rs"]
@@ -191,7 +192,6 @@ pub(super) fn test_view(
         update: Default::default(),
         panel: Default::default(),
         gathered: Default::default(),
-        gather_epoch: 0,
         ext: Default::default(),
         lint: Default::default(),
         lsp: Default::default(),
@@ -218,7 +218,7 @@ pub(super) fn test_view(
         targets,
         current: None,
         notice: None,
-        epoch: 0,
+        session: Default::default(),
         review: empty_review(),
         lines: Vec::new(),
         line_styles: Vec::new(),
@@ -228,16 +228,9 @@ pub(super) fn test_view(
         surfaces: Default::default(),
         markdown: Default::default(),
         media: Default::default(),
-        evidence: Evidence::default(),
-        invalidated_evidence: HashMap::new(),
         states: ReviewStates::default(),
         activity: Activity::Idle,
-        review_outdated: false,
         missing: None,
-        workspace: 0,
-        verdict_epoch: 0,
-        rejudging: false,
-        rejudge_again: false,
         analysed: HashMap::new(),
         mono: "monospace",
         selected: 0,
@@ -252,7 +245,6 @@ pub(super) fn test_view(
         contracts: ListState::new(0, ListAlignment::Top, px(300.)),
         function_at: Vec::new(),
         statements: StatementsView::default(),
-        statements_epoch: 0,
         confirm_clear: false,
         modal_choice: 0,
         windows: Default::default(),
@@ -947,7 +939,6 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 update: Default::default(),
                 panel: Default::default(),
                 gathered: Default::default(),
-                gather_epoch: 0,
                 ext: Default::default(),
                 lint: Default::default(),
                 lsp: Default::default(),
@@ -973,7 +964,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 targets: vec![],
                 current: None,
                 notice: None,
-                epoch: 0,
+                session: ReviewSession::with_evidence(evidence),
                 review: empty_review(),
                 lines: Vec::new(),
                 line_styles: Vec::new(),
@@ -983,16 +974,9 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 surfaces: Default::default(),
                 markdown: Default::default(),
                 media: Default::default(),
-                evidence,
-                invalidated_evidence: HashMap::new(),
                 states: ReviewStates::default(),
                 activity: Activity::Idle,
-                review_outdated: false,
                 missing: None,
-                workspace: 0,
-                verdict_epoch: 0,
-                rejudging: false,
-                rejudge_again: false,
                 analysed: HashMap::new(),
                 mono: "monospace",
                 selected: 0,
@@ -1007,7 +991,6 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 contracts: ListState::new(0, ListAlignment::Top, px(300.)),
                 function_at: Vec::new(),
                 statements: StatementsView::default(),
-                statements_epoch: 0,
                 confirm_clear: false,
                 modal_choice: 0,
                 windows: Default::default(),
@@ -1026,7 +1009,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
         let first_root = root.clone();
         cx.observe(&view, move |entity, cx| {
             let v = entity.read(cx);
-            if v.activity != Activity::Idle || v.open_pending() || v.rejudging {
+            if v.activity != Activity::Idle || v.open_pending() || v.session.rejudging() {
                 return;
             }
             // A project opens no file by itself.
@@ -1045,15 +1028,22 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 4 => (4, &root, 5),
                 _ => return,
             };
-            if (v.workspace, v.root.as_ref(), v.verdict_epoch)
-                != (expected.0, Some(expected.1), expected.2)
+            if (
+                v.session.workspace(),
+                v.root.as_ref(),
+                v.session.verdict_epoch(),
+            ) != (expected.0, Some(expected.1), expected.2)
             {
                 return;
             }
-            let visible = v.evidence.visible(v.activity, false, v.review_outdated);
+            let visible = v.session.visible(v.activity, false);
             observed.borrow_mut().push((
                 visible.first().map(|verdict| verdict.status()),
-                v.evidence.run.as_ref().and_then(|run| run.error.clone()),
+                v.session
+                    .evidence()
+                    .run
+                    .as_ref()
+                    .and_then(|run| run.error.clone()),
             ));
             match step {
                 0 => entity.update(cx, |v, cx| v.open_workspace(other.clone(), cx)),
@@ -1895,7 +1885,7 @@ fn workspace_text_is_editable_and_saved_without_rust_analysis() {
             } else if v.notice.as_deref() == Some(SAVED_NOTICE) {
                 *report.borrow_mut() = v.current.is_none()
                     && v.review.linked.is_empty()
-                    && v.evidence.needs_run
+                    && v.session.evidence().needs_run
                     && !v.draft_modified(cx);
                 cx.quit();
             }
@@ -2162,7 +2152,7 @@ mod gathered_panel {
     #[test]
     fn an_answer_after_the_epoch_changed_is_dropped() {
         let layout = layout_after(vec![found("vitest", Category::Tests)], false, |v| {
-            v.gather_epoch += 1;
+            v.session.begin_gather();
         });
         assert_eq!(layout, PanelLayout::Editor);
     }
@@ -2170,7 +2160,7 @@ mod gathered_panel {
     #[test]
     fn an_answer_after_the_project_changed_is_dropped() {
         let layout = layout_after(vec![found("vitest", Category::Tests)], false, |v| {
-            v.workspace += 1;
+            v.session.bump_workspace();
         });
         assert_eq!(layout, PanelLayout::Editor);
     }
@@ -3788,7 +3778,7 @@ mod native_lean {
                         let editor = &v.editor.as_ref().expect("open file").editor;
                         *report.borrow_mut() = Some((
                             editor.read(cx).text().contains("draft"),
-                            v.review_outdated,
+                            v.session.review_outdated(),
                             v.notice.is_some(),
                         ));
                     });
@@ -6070,7 +6060,7 @@ mod slow_rejudge {
             let targets = vec![target_at(&root, "src/a.rs")];
             let view = cx.new(|cx| test_view(services, &root, targets, cx));
             view.update(cx, |v, _| {
-                v.evidence.record_run(Verification {
+                v.session.record_run(Verification {
                     verdicts: vec![grade("a.spec", Vec::new())],
                     summary: RunSummary {
                         finished_at: 60,
@@ -6092,7 +6082,7 @@ mod slow_rejudge {
 
     fn look(view: &Entity<ReviewView>, calls: &AtomicUsize, seen: &RefCell<Seen>, cx: &App) {
         let v = view.read(cx);
-        let visible = v.evidence.visible(v.activity, false, v.review_outdated);
+        let visible = v.session.visible(v.activity, false);
         seen.borrow_mut().push((
             v.editor.is_some(),
             visible.first().map(|verdict| verdict.status()),

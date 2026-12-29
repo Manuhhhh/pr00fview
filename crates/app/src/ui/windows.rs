@@ -572,7 +572,7 @@ impl ReviewView {
             if self.editor.as_ref().is_some_and(|d| d.path == path) {
                 self.lsp_leave();
                 self.editor = None;
-                self.epoch += 1;
+                self.session.begin_open();
                 self.git_forget_draft();
             }
         }

@@ -522,7 +522,7 @@ impl ReviewView {
         let Some(root) = self.root.clone() else {
             return;
         };
-        let (ws, epoch) = (self.workspace, git.epoch);
+        let (ws, epoch) = (self.session.workspace(), git.epoch);
         let service = self.services.git.clone();
         self.nav.git.polling = true;
         let job = cx
@@ -534,7 +534,7 @@ impl ReviewView {
                 v.nav.git.polling = false;
                 let git = &v.nav.git;
                 // A newer read or a write owns the panel.
-                if v.workspace != ws || git.epoch != epoch || git.writing {
+                if v.session.workspace() != ws || git.epoch != epoch || git.writing {
                     return;
                 }
                 let listed = matches!(git.read, Some(Ok(())));
@@ -551,7 +551,7 @@ impl ReviewView {
         let Some(root) = self.root.clone() else {
             return;
         };
-        let ws = self.workspace;
+        let ws = self.session.workspace();
         self.nav.git.epoch += 1;
         let epoch = self.nav.git.epoch;
         if self.git_tab() == settings::GitTab::History {
@@ -564,7 +564,7 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let status = job.await;
             this.update(cx, |v, cx| {
-                if v.workspace != ws {
+                if v.session.workspace() != ws {
                     v.nav.git.writing = false;
                     return;
                 }
@@ -1057,12 +1057,12 @@ impl ReviewView {
             return;
         };
         let (old, new) = (text.old.clone(), text.new.clone());
-        let ws = self.workspace;
+        let ws = self.session.workspace();
         let timer = cx.background_executor().timer(COMPARE_DEBOUNCE);
         cx.spawn(async move |this, cx| {
             timer.await;
             let current = |v: &ReviewView| {
-                v.workspace == ws
+                v.session.workspace() == ws
                     && v.nav
                         .git
                         .view
@@ -1134,7 +1134,7 @@ impl ReviewView {
         section.ticket = ticket;
         let entry = section.entry.clone();
         let wanted = key(&entry);
-        let ws = self.workspace;
+        let ws = self.session.workspace();
         let git = self.services.git.clone();
         let files = self.services.navigation.clone();
         let highlight = self.services.highlight.clone();
@@ -1173,7 +1173,7 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let read = job.await;
             this.update(cx, |v, cx| {
-                let current = v.workspace == ws
+                let current = v.session.workspace() == ws
                     && v.nav.git.view.as_ref().is_some_and(|view| {
                         view.id == id
                             && view
@@ -1414,7 +1414,7 @@ impl ReviewView {
             .filter(|d| d.path == full)
             .map(|d| d.editor.read(cx).text().to_owned());
         let files = self.services.navigation.clone();
-        let (ws, id, relative) = (self.workspace, view.id, path.clone());
+        let (ws, id, relative) = (self.session.workspace(), view.id, path.clone());
         let job = cx.background_executor().spawn(async move {
             let now = match draft {
                 Some(draft) => Some(draft),
@@ -1426,7 +1426,7 @@ impl ReviewView {
             let line = job.await;
             this.update(cx, |v, cx| {
                 let open = v.nav.git.view.as_ref().is_some_and(|view| view.id == id);
-                if v.workspace == ws && open {
+                if v.session.workspace() == ws && open {
                     v.browse(path, Some(line + 1), cx);
                 }
             })

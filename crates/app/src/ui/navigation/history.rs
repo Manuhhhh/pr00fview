@@ -190,12 +190,12 @@ impl ReviewView {
         history.open_newest = false;
         history.read = None;
         history.loading = true;
-        let (ws, epoch) = (self.workspace, history.epoch);
+        let (ws, epoch) = (self.session.workspace(), history.epoch);
         let timer = cx.background_executor().timer(DEBOUNCE);
         cx.spawn(async move |this, cx| {
             timer.await;
             this.update(cx, |v, cx| {
-                if v.workspace == ws && v.nav.git.history.epoch == epoch {
+                if v.session.workspace() == ws && v.nav.git.history.epoch == epoch {
                     v.load_history(false, cx);
                 }
             })
@@ -225,7 +225,7 @@ impl ReviewView {
         }
         history.epoch += 1;
         history.loading = true;
-        let (ws, epoch) = (self.workspace, history.epoch);
+        let (ws, epoch) = (self.session.workspace(), history.epoch);
         let service = self.services.git.clone();
         let job = cx
             .background_executor()
@@ -233,7 +233,7 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let read = job.await;
             this.update(cx, |v, cx| {
-                if v.workspace == ws && v.nav.git.history.epoch == epoch {
+                if v.session.workspace() == ws && v.nav.git.history.epoch == epoch {
                     v.history_loaded(older, read, cx);
                 }
             })
@@ -318,7 +318,7 @@ impl ReviewView {
         };
         self.nav.git.history.open_newest = false;
         self.nav.git.history.cancel_opening();
-        let (ws, ticket) = (self.workspace, self.nav.git.history.opening);
+        let (ws, ticket) = (self.session.workspace(), self.nav.git.history.opening);
         let tab = self.git_tab();
         let service = self.services.git.clone();
         let wanted = compared(&commit, parent);
@@ -328,7 +328,10 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let files = job.await;
             this.update(cx, |v, cx| {
-                if v.workspace != ws || v.nav.git.history.opening != ticket || v.git_tab() != tab {
+                if v.session.workspace() != ws
+                    || v.nav.git.history.opening != ticket
+                    || v.git_tab() != tab
+                {
                     return;
                 }
                 let files = match files {
@@ -396,7 +399,7 @@ impl ReviewView {
         self.show_git_tab(GitTab::History, cx);
         self.leave_terminal(cx);
         self.nav.git.history.cancel_opening();
-        let (ws, ticket) = (self.workspace, self.nav.git.history.opening);
+        let (ws, ticket) = (self.session.workspace(), self.nav.git.history.opening);
         let service = self.services.git.clone();
         let job = cx
             .background_executor()
@@ -404,7 +407,7 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let commit = job.await;
             this.update(cx, |v, cx| {
-                if v.workspace != ws || v.nav.git.history.opening != ticket {
+                if v.session.workspace() != ws || v.nav.git.history.opening != ticket {
                     return;
                 }
                 match commit {

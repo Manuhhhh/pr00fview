@@ -177,7 +177,7 @@ impl ReviewView {
         });
         (feedback.pull, feedback.epoch, feedback.loading) = (pull.clone(), epoch, true);
         pulls.feedback = Some(feedback);
-        let ws = self.workspace;
+        let ws = self.session.workspace();
         let provider = self.services.pulls.clone();
         let git = self.services.git.clone();
         let job = cx.background_executor().spawn(async move {
@@ -195,7 +195,7 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let (checks, discussion, local) = job.await;
             this.update(cx, |v, cx| {
-                if v.workspace != ws {
+                if v.session.workspace() != ws {
                     return;
                 }
                 let Some(feedback) = &mut v.nav.git.pulls.feedback else {
@@ -237,7 +237,7 @@ impl ReviewView {
         if !running {
             return;
         }
-        let ws = self.workspace;
+        let ws = self.session.workspace();
         let timer = cx.background_executor().timer(AGAIN);
         cx.spawn(async move |this, cx| {
             timer.await;
@@ -247,7 +247,7 @@ impl ReviewView {
                 else {
                     return;
                 };
-                if v.workspace != ws {
+                if v.session.workspace() != ws {
                     return;
                 }
                 if v.terminals.window_active {

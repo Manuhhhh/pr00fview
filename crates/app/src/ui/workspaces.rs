@@ -65,7 +65,7 @@ pub(super) struct Selector {
 impl ReviewView {
     /// Start-up without a path: the last workspace that still exists, or the folder picker.
     pub(super) fn open_last_workspace(&mut self, cx: &mut Context<Self>) {
-        let epoch = self.epoch;
+        let epoch = self.session.open_epoch();
         let recent = self.services.recent.clone();
         // With a file to open, a project that holds it comes first.
         let wanted = self.windows.waiting.first().cloned();
@@ -80,7 +80,7 @@ impl ReviewView {
             let last = task.await;
             this.update(cx, |this, cx| {
                 // Anything opened meanwhile is newer than the stored list.
-                if this.epoch != epoch {
+                if this.session.open_epoch() != epoch {
                     return;
                 }
                 // Without one the window says how to open a folder: nothing is asked unprompted.
@@ -151,7 +151,7 @@ impl ReviewView {
             return;
         };
         let worktrees = self.services.worktrees.clone();
-        let workspace = self.workspace;
+        let workspace = self.session.workspace();
         self.selector.reading = true;
         let task = cx.background_executor().spawn(async move {
             let listed = worktrees.list(&root);
@@ -175,7 +175,7 @@ impl ReviewView {
                 let Some((trees, folders, here)) = read else {
                     return;
                 };
-                if this.workspace != workspace {
+                if this.session.workspace() != workspace {
                     return;
                 }
                 // Read every second: only news touch the window.

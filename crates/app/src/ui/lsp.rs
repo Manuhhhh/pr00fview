@@ -888,7 +888,7 @@ impl ReviewView {
             return;
         }
         self.lsp.definition_epoch += 1;
-        let (epoch, workspace) = (self.lsp.definition_epoch, self.workspace);
+        let (epoch, workspace) = (self.lsp.definition_epoch, self.session.workspace());
         let job = cx.background_executor().spawn(async move {
             let mut failed = None;
             for session in sessions {
@@ -903,7 +903,7 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let found = job.await;
             this.update(cx, |v, cx| {
-                if v.lsp.definition_epoch != epoch || v.workspace != workspace {
+                if v.lsp.definition_epoch != epoch || v.session.workspace() != workspace {
                     return;
                 }
                 v.show_definition(found, cx);
@@ -976,14 +976,14 @@ impl ReviewView {
             return;
         };
         let (file, at) = (document.file.clone(), position(&document.synced, offset));
-        let workspace = self.workspace;
+        let workspace = self.session.workspace();
         let job = cx
             .background_executor()
             .spawn(async move { session.rename(&file, at, &name) });
         cx.spawn(async move |this, cx| {
             let changes = job.await;
             this.update(cx, |v, cx| {
-                if v.workspace != workspace {
+                if v.session.workspace() != workspace {
                     return;
                 }
                 match changes {
