@@ -51,11 +51,11 @@ jobs:
           persist-credentials: false
       - run: |
           set -eu
-          # Once main holds this commit the release is published: there is nothing to compare.
-          if git merge-base --is-ancestor HEAD origin/main; then
-              echo 'release-version: already published'
-              exit 0
-          fi
           base="$(mktemp)"
-          git show origin/main:Cargo.toml > "$base"
+          # Once main holds this commit the release is published: only its name is left to check.
+          if git merge-base --is-ancestor HEAD origin/main; then
+              printf '[workspace.package]\nversion = "0.0.0"\n' >"$base"
+          else
+              git show origin/main:Cargo.toml >"$base"
+          fi
           python3 scripts/check_release_version.py Cargo.toml "$base" --expect "${GITHUB_REF_NAME#release/}"

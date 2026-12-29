@@ -13,7 +13,8 @@ Check locally before pushing:
 ```bash
 python3 -m unittest discover -s tests
 base="$(mktemp)"
-git show main:Cargo.toml > "$base"
+git fetch origin main
+git show origin/main:Cargo.toml > "$base"
 python3 scripts/check_release_version.py Cargo.toml "$base" --expect <version>
 rm "$base"
 ```
@@ -28,7 +29,7 @@ Exit codes: `0` passes, `1` not greater than `main` or not `<version>`, `2` inpu
 | Comparison | Strict SemVer 2.0.0 precedence. Numeric core first. A prerelease sorts below its release. Numeric prerelease identifiers compare as integers and sort below alphanumeric ones. |
 | Build metadata | Ignored for precedence: `1.0.0+b2` equals `1.0.0+b1`. |
 | Strictness | Rejects `v1.0.0`, `0.1`, leading zeros (`01.0.0`, `1.0.0-01`), surrounding whitespace, and empty identifiers. |
-| Published release | A commit that `main` already holds is not compared: publishing moves `main` to it. |
+| Published release | A commit that `main` already holds only has its version compared with the branch name: publishing moves `main` to it. |
 | Fail closed | Missing or unreadable file, invalid TOML, missing or non-string version, or invalid SemVer → exit `2`. |
 
 ## Cargo.lock
