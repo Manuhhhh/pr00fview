@@ -11,7 +11,10 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
-    sync::{Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -22,7 +25,7 @@ use pr00fview_core::{
 };
 use tempfile::TempDir;
 
-use crate::{platform, staged, verify::CHECK_SCRIPT};
+use crate::{platform, staged, supervisor::OUTPUT_LIMIT, verify::CHECK_SCRIPT};
 
 /// Held while staged files are open for writing and while the child starts.
 /// A child forked by another run in that window would inherit the open write
@@ -73,10 +76,18 @@ fn run_staged(
         ));
     }
     let (staging, mut child) = start_check(inputs, names, &aeneas)?;
-    let stdout = drain(child.stdout.take());
-    let stderr = drain(child.stderr.take());
-    let ended = wait(&mut child, timeout, &[&stdout, &stderr])
+    let flooded = Arc::new(AtomicBool::new(false));
+    let stdout = drain(child.stdout.take(), flooded.clone());
+    let stderr = drain(child.stderr.take(), flooded.clone());
+    let ended = wait(&mut child, timeout, &[&stdout, &stderr], &flooded)
         .map_err(|e| format!("waiting for {CHECK_SCRIPT} failed: {e}"))?;
+    // Before the other endings: a cut output is what stopped the run, or what is left of it.
+    if flooded.load(Ordering::SeqCst) {
+        drop(staging);
+        return Err(format!(
+            "{CHECK_SCRIPT} printed more output than the {OUTPUT_LIMIT} bytes that are kept"
+        ));
+    }
     if let Ended::Held = ended {
         drop(staging);
         return Err(format!(
@@ -103,11 +114,18 @@ fn run_staged(
     })
 }
 
-fn drain(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec<u8>> {
+/// Reads at most [`OUTPUT_LIMIT`] bytes, and tells in `flooded` that there was more.
+fn drain(
+    pipe: Option<impl Read + Send + 'static>,
+    flooded: Arc<AtomicBool>,
+) -> thread::JoinHandle<Vec<u8>> {
     thread::spawn(move || {
         let mut bytes = Vec::new();
-        if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut bytes);
+        if let Some(pipe) = pipe {
+            let _ = pipe.take(OUTPUT_LIMIT as u64 + 1).read_to_end(&mut bytes);
+            if bytes.len() > OUTPUT_LIMIT {
+                flooded.store(true, Ordering::SeqCst);
+            }
         }
         bytes
     })
@@ -125,11 +143,13 @@ enum Ended {
     Held,
 }
 
-/// Waits for the child and for `readers` to reach the end of its output.
+/// Waits for the child and for `readers` to reach the end of its output. A `flooded` output
+/// ends the wait at once, killing the group.
 fn wait(
     child: &mut Child,
     timeout: Option<Duration>,
     readers: &[&thread::JoinHandle<Vec<u8>>],
+    flooded: &AtomicBool,
 ) -> io::Result<Ended> {
     let deadline = timeout.map(|t| Instant::now() + t);
     let mut held_until = None;
@@ -143,7 +163,7 @@ fn wait(
         }
         let now = Instant::now();
         let held = held_until.is_some_and(|at| now >= at);
-        if held || deadline.is_some_and(|at| now >= at) {
+        if held || flooded.load(Ordering::SeqCst) || deadline.is_some_and(|at| now >= at) {
             kill_group(child);
             child.wait()?;
             return Ok(if held { Ended::Held } else { Ended::TimedOut });

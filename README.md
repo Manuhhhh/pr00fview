@@ -1669,6 +1669,7 @@ The comparison lives in `pr00fview-core` (`domain::statement`, `application::sta
 - Opening a file or finding it changed on disk shows the review at once and compares the inputs and toolchain in the background. Until that ends, no verdict is shown as current.
 - Lake and other tools may write caches into the trusted `.aeneas` directory (`XDG_CACHE_HOME`, `CARGO_HOME`, `.lake`).
 - No timeout is applied by default; `check_with` and `check_blocking_with` take one that kills the check and every process it started, and reports it in `diagnostics.error`. With or without one, a script that ends but leaves a program holding its output open for 5 more seconds fails the run, because the output may be incomplete. Dropping the `check` future does not stop a running check. A snapshot failure returns no verdicts and sets `diagnostics.error`.
+- At most 1 MiB of each of the standard output and the standard error of the check is kept. A check that prints more is killed (on Windows, its answer is refused once it ends) and the run fails: a cut output never grades a theorem.
 - On Windows it runs through WSL and is not cached; see below.
 
 ### Checking Lean contracts from Windows
