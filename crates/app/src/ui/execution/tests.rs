@@ -762,6 +762,12 @@ fn flint_alone_offers_its_commands_even_when_cargo_is_the_compiler() {
             assert_eq!(lines(v, cx), ["flint run"]);
             v.ext.activation.set("rust-tests", Scope::Project);
             assert_eq!(lines(v, cx), ["cargo run", "flint run"]);
+            // The gathered launcher is typed, without looking at the disk again.
+            let local = v.root.as_ref().unwrap().join("flint");
+            v.ext.local_flint = Some(local.clone());
+            let typed = format!("{} run", crate::ui::terminals::quoted(local.to_str().unwrap()));
+            assert_eq!(lines(v, cx), ["cargo run".to_string(), typed]);
+            v.ext.local_flint = None;
             // Nor is a file needed.
             v.drop_draft(cx);
             assert!(v.editor.is_none());

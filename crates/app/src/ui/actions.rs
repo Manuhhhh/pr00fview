@@ -268,7 +268,8 @@ impl ReviewView {
         };
         // Its path is typed as it reads; one that cannot be is not offered.
         let local = root.join(FLINT);
-        let flint = match local.is_file() {
+        // One gathered for another project is not this one's.
+        let flint = match self.ext.local_flint.as_ref() == Some(&local) {
             true => local.to_str().map(quoted),
             false => Some(FLINT.to_owned()),
         };

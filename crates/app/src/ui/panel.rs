@@ -824,6 +824,8 @@ impl ReviewView {
                 blood: blood_programs(&files, &reader),
             };
             let folders = project_folders(&files, &detections);
+            let local = root.join(super::extensions::FLINT);
+            let local_flint = local.is_file().then_some(local);
             let suffixes = present_suffixes(&external, &files);
             let listed = gathered
                 .categories()
@@ -832,17 +834,21 @@ impl ReviewView {
             let colors = code_colors(listed, &highlight);
             (
                 gathered, detections, programs, tools, allowed, colors, folders, suffixes,
+                local_flint,
             )
         });
         cx.spawn(async move |this, cx| {
-            let (gathered, detections, programs, tools, allowed, colors, folders, suffixes) =
-                job.await;
+            let (
+                gathered, detections, programs, tools, allowed, colors, folders, suffixes,
+                local_flint,
+            ) = job.await;
             this.update(cx, |v, cx| {
                 if ws != v.workspace || v.gather_epoch != epoch {
                     return;
                 }
                 v.ext.detections = detections.into_iter().collect();
                 v.ext.programs = programs;
+                v.ext.local_flint = local_flint;
                 v.ext.code_colors = colors;
                 v.ext.folders = folders;
                 v.ext.suffixes = suffixes;
