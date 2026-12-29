@@ -4,6 +4,8 @@ use super::*;
 
 #[test]
 fn blocking_holds_whatever_another_window_chose_and_drops_what_waits() {
+    let done = std::rc::Rc::new(std::cell::Cell::new(false));
+    let finished = done.clone();
     gpui_platform::headless().run(move |cx| {
         let mut services = services_with(
             Arc::new(|_| Err(io::Error::other("not under test"))),
@@ -14,20 +16,33 @@ fn blocking_holds_whatever_another_window_chose_and_drops_what_waits() {
         services.ai_choices = choices_on_disk;
         let view = cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx));
         let host = view.update(cx, blocking_script);
-        let unblock = cx.background_executor().timer(Duration::from_millis(100));
-        let switch_off = cx.background_executor().timer(Duration::from_millis(200));
-        let said = cx.background_executor().timer(Duration::from_millis(300));
         cx.spawn(async move |cx| {
-            unblock.await;
+            let sent = |command| host.sent.lock().unwrap().contains(&command);
+            until(cx, "the blocked job is stopped", |_| {
+                sent(Command::Commands(CommandAction::Stop(2)))
+            })
+            .await;
             cx.update(|cx| view.update(cx, |v, cx| blocked_then_allowed(v, &host, cx)));
-            switch_off.await;
+            until(cx, "commands are stored as allowed again", |_| {
+                let stored = choices_on_disk(&[]).unwrap();
+                pr00fview_core::domain::agent::AiFeature::Commands.enabled(&stored)
+            })
+            .await;
             cx.update(|cx| view.update(cx, |v, cx| switched_off_yolo(v, &host, cx)));
-            said.await;
-            cx.update(|_| switched_off_in_settings(&host));
+            until(cx, "yolo is ended", |_| {
+                sent(Command::Commands(CommandAction::Yolo(false)))
+            })
+            .await;
+            cx.update(|cx| {
+                switched_off_in_settings(&host);
+                finished.set(true);
+                cx.quit();
+            });
         })
         .detach();
-        stop_after(cx, 400, |_| {});
+        stop_after(cx, 30_000, |_| {});
     });
+    assert!(done.get(), "the script did not finish");
 }
 
 fn blocking_script(v: &mut ReviewView, cx: &mut Context<ReviewView>) -> FakeHost {

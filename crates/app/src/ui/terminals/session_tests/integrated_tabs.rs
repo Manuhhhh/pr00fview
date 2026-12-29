@@ -224,9 +224,10 @@ fn a_conversation_is_drawn_and_a_prompt_is_sent_only_when_the_agent_can_take_it(
                     w.draw(cx).clear(cx);
                 })
                 .unwrap();
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(100))
-                .await;
+            until(cx, "the question takes the keys", |cx| {
+                window.update(cx, |v, w, cx| v.prompting(w, cx)).unwrap()
+            })
+            .await;
             window
                 .update(cx, |v, w, cx| {
                     assert!(v.prompting(w, cx));
@@ -274,9 +275,10 @@ fn a_conversation_is_drawn_and_a_prompt_is_sent_only_when_the_agent_can_take_it(
                     w.draw(cx).clear(cx);
                 })
                 .unwrap();
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(100))
-                .await;
+            until(cx, "the question takes the keys again", |cx| {
+                window.update(cx, |v, w, cx| v.prompting(w, cx)).unwrap()
+            })
+            .await;
             window
                 .update(cx, |v, w, cx| assert!(v.prompting(w, cx)))
                 .unwrap();

@@ -118,8 +118,16 @@ fn the_plus_uses_the_default_mode_for_sessions_and_tabs() {
                         v.press_plus(place, Default::default(), w, cx)
                     })
                     .unwrap();
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(100))
+                let cx = cx.clone();
+                async move {
+                    let mut cx = cx;
+                    until(&mut cx, "the menu of the plus is open", |cx| {
+                        window
+                            .update(cx, |v, _, _| v.new_menu_entries().is_some())
+                            .unwrap()
+                    })
+                    .await;
+                }
             };
             window
                 .update(cx, |v, _, cx| {

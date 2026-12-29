@@ -611,6 +611,44 @@ pub(super) fn services_with(
     }
 }
 
+/// How long a step waits for its condition before the test fails.
+pub(super) const DEADLINE: Duration = Duration::from_secs(10);
+
+/// Returns once `ready` holds, letting the app run meanwhile. Fails naming `what` otherwise.
+pub(super) async fn until(
+    cx: &mut gpui::AsyncApp,
+    what: &str,
+    mut ready: impl FnMut(&mut App) -> bool,
+) {
+    let executor = cx.background_executor().clone();
+    let deadline = std::time::Instant::now() + DEADLINE;
+    loop {
+        // What the step before announced is delivered first.
+        executor.timer(Duration::from_millis(5)).await;
+        if cx.update(&mut ready) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting until {what}"
+        );
+    }
+}
+
+/// Runs `step` once `ready` holds.
+pub(super) fn when(
+    cx: &mut App,
+    what: &'static str,
+    ready: impl FnMut(&mut App) -> bool + 'static,
+    step: impl FnOnce(&mut App) + 'static,
+) {
+    cx.spawn(async move |cx| {
+        until(cx, what, ready).await;
+        cx.update(step);
+    })
+    .detach();
+}
+
 /// Ends the app after `ms` so a test cannot hang; `finish` runs first.
 pub(super) fn stop_after(cx: &mut App, ms: u64, finish: impl FnOnce(&mut App) + 'static) {
     let timer = cx.background_executor().timer(Duration::from_millis(ms));
