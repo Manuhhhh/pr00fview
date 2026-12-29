@@ -64,6 +64,20 @@ pub(super) struct Commands {
 }
 
 impl Commands {
+    /// Nothing declared and nothing read from disk.
+    #[cfg(all(test, unix))]
+    pub(super) fn empty() -> Self {
+        Self {
+            queue: queue(Vec::new(), None),
+            used: HashMap::new(),
+            processes: HashMap::new(),
+            limit: Limit::default(),
+            warnings: Vec::new(),
+            unreadable: None,
+            told: Instant::now(),
+        }
+    }
+
     pub(super) fn load() -> Self {
         let ((stored, grants), unreadable) = match command_store::load() {
             Ok(stored) => (stored, None),

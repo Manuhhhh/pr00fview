@@ -138,6 +138,18 @@ pub(super) struct Message {
     text: String,
 }
 
+#[cfg(all(test, unix))]
+impl Message {
+    pub(super) fn new(to: Name, serial: u64, instance: pty::Front, text: &str) -> Self {
+        Self {
+            to,
+            serial,
+            instance,
+            text: text.into(),
+        }
+    }
+}
+
 /// The command that starts `agent` on the task of `file`, or `None` when the path could be read
 /// as something else by any of the shells a terminal may run.
 /// The profile of the session, none when it has none. One that cannot be read or is no
@@ -569,9 +581,9 @@ impl Service {
         };
         spawned.tab = Some(name.1);
         line.push('\r');
-        if let Some(terminal) = self.terminals.get_mut(name) {
-            // A full queue is that of a shell that just started: there is room.
-            let _ = terminal.input.try_send(line.into_bytes());
+        if self.queue_input(name, line.into_bytes())
+            && let Some(terminal) = self.terminals.get_mut(name)
+        {
             terminal.typed = Instant::now();
         }
     }
@@ -791,14 +803,28 @@ impl Service {
     }
 
     /// Submits what waits for agents, each under the rule of the reports: see [`Self::submit`].
-    /// What was for one that left or was closed is dropped.
+    /// What was for one that left or was closed is dropped, and its windows are told.
     pub(super) fn submit_messages(&mut self) {
         let terminals = &self.terminals;
+        let mut dropped = Vec::new();
         self.messages.retain(|m| {
-            terminals.get(&m.to).is_some_and(|t| {
+            let there = terminals.get(&m.to).is_some_and(|t| {
                 t.serial == m.serial && t.state == TabState::Live && t.instance == Some(m.instance)
-            })
+            });
+            if !there {
+                dropped.push(m.to.0.clone());
+            }
+            there
         });
+        // The service ending closes everything, and its windows already know.
+        if self.quitting {
+            dropped.clear();
+        }
+        for list in dropped {
+            let why = "A message waiting for an agent was not delivered: \
+                       the agent left or its terminal was closed.";
+            self.announce(&list, &Update::Failed(Fault::Service(why.into())));
+        }
         let mut index = 0;
         while let Some(message) = self.messages.get(index) {
             let (to, text) = (message.to.clone(), message.text.clone());
