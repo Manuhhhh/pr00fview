@@ -220,8 +220,9 @@ fn tool_status(root: &Path, provider: &str) -> Option<String> {
 #[cfg(all(test, target_os = "linux"))]
 #[path = "main/server_processes.rs"]
 mod server_processes;
-/// What the tests in `ui` need from the outside world, so that `ui` itself
-/// stays free of the filesystem and the adapters: a folder with a local launcher; a copy of the TypeScript sample project in a
+/// What the tests in `ui` need from the outside world, so that `ui` itself stays free of the
+/// filesystem and the adapters: a folder with a local launcher; a copy of the TypeScript sample
+/// project in a
 /// temporary directory, the real providers and the real per-project preference store over a
 /// temporary configuration directory. Only T3 installs executable test doubles.
 #[cfg(test)]
