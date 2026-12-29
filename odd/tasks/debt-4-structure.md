@@ -19,3 +19,6 @@ Route: one Pr00fview worker per task. Waves keep edit surfaces disjoint.
 - 2026-12-29: user authorized merging verified branches into develop ("Te autorizo"). Wave 1 merged: 181 (cc2a007, independent verifier passed; RDD off), 182 (e164468), 183 (1a7bcb4), 184 (d0f3a30), 185 (f1fcbe6). Task 180 started.
 - Already failing on develop: architecture::ui_does_not_touch_the_filesystem_processes_adapters_or_verification (ui/execution/tests.rs, from 556cfa3); tracked as task 202.
 - 2026-12-29: task 180 merged (737885f, independent verifier passed). Task 186 started.
+- 2026-12-29: tasks 186 (cff4edd), 188 (3741956), 187 (9881ed1), 202 (9f41967), 190 (f079b07) merged. Final run of pr00fview, pr00fview-core and verify-core: exit 0, no failures, 12 ignored.
+- 189 partial (1a327a8): 7 sleeps replaced by gates; fixed step pauses in the UI harnesses remain. Task left open.
+- Not checked: Windows tests, popup placement by eye, make ci.
