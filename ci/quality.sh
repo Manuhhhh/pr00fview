@@ -73,6 +73,7 @@ HOST="$(rustc -vV | sed -n 's/^host: //p')"
 
 run "flint launcher" bash ci/test-flint.sh
 run "make targets" bash ci/test-make.sh
+run "release signing" bash ci/test-sign-release.sh
 run "release version check" python3 -m unittest discover -s tests
 run "extensions" node --test ci/test-extensions.mjs
 run "fetch (locked, host target)" cargo fetch --locked --target "$HOST"

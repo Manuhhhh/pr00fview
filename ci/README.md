@@ -19,6 +19,7 @@ workspace tests, which include the dependency-boundary architecture suite. GitHu
 |------|---------|---------|
 | Preflight | `cargo fmt --version`, `cargo clippy --version` (`./flint clippy --version` with Flint), `pkg-config --exists …` | Missing components or native libraries, before any build |
 | Launcher and Make | `bash ci/test-flint.sh`, `bash ci/test-make.sh` | The `./flint` launcher and the Make targets |
+| Release signing | `bash ci/test-sign-release.sh` | `ci/sign-release.sh`: one version, one commit |
 | Release version check | `python3 -m unittest discover -s tests` | `scripts/check_release_version.py` |
 | Extensions | `node --test ci/test-extensions.mjs` | The providers of `extensions/`, over recorded tool output |
 | Fetch | `cargo fetch --locked --target <host>` | `Cargo.lock` drift; a cache that is missing offline |
@@ -86,8 +87,11 @@ for pushes to `develop`, `release/**` and `main`, and pull requests into `develo
 | `ci\test-installer.ps1`, after the previous one | Windows | Nothing: it installs, updates and uninstalls under another name |
 | `ci/sign-release.sh DIR` | Where the key is | `SHA256SUMS` over every `Pr00fview-*` file of `DIR`, and its signature |
 
-Collect the files of both systems in one folder before the last step. It refuses files of two
-versions. The updater accepts only what those signed sums list.
+Each build also writes the commit it came from: `COMMIT-linux` beside the AppImage and
+`dist\release\COMMIT-windows`. Collect the files of both systems, these included, in one folder
+before the last step. It refuses files of two versions or two commits, and files without their
+commit. `package-windows.ps1` records the commit of the source when it packages, not of the
+program: build again after changing the source. The updater accepts only what those signed sums list.
 
 ## Limits
 

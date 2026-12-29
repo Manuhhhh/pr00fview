@@ -123,7 +123,7 @@ all of them together, on the computer that has the key:
     cargo build --release --locked -p pr00fview     # on Windows, then ci\package-windows.ps1
     PR00FVIEW_SIGNING_KEY=~/.config/pr00fview-release-key bash ci/sign-release.sh target/appimage
 
-Attach every `Pr00fview-*` file, `SHA256SUMS` and `SHA256SUMS.sig` to the release.
+`dist\release\*` includes `COMMIT-windows`: signing refuses files of two commits. Attach every `Pr00fview-*` file, `SHA256SUMS` and `SHA256SUMS.sig` to the release.
 
 ### Linux AppImage
 

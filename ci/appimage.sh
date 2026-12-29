@@ -13,16 +13,19 @@ if [ "${1:-}" != --inside ]; then
         echo 'appimage: uncommitted changes are NOT packaged; building HEAD' >&2
     fi
     out=$PWD/target/appimage
-    rm -rf "$out/src" "$out/AppDir" "$out"/Pr00fview-* "$out"/SHA256SUMS*
+    rm -rf "$out/src" "$out/AppDir" "$out"/Pr00fview-* "$out"/SHA256SUMS* "$out"/COMMIT-*
     mkdir -p "$out/src"
+    commit=$(git rev-parse HEAD)
     # -m: fresh timestamps, so the cached target never hides a source change.
-    git archive HEAD | tar -xm -C "$out/src"
+    git archive "$commit" | tar -xm -C "$out/src"
     # Read everything from the extracted tree, never from the working copy.
     rust=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$out/src/rust-toolchain.toml")
     version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' "$out/src/Cargo.toml")
     [ -n "$rust" ] && [ -n "$version" ] || { echo 'appimage: cannot read the Rust or package version' >&2; exit 1; }
     docker run --rm -e OWNER="$(id -u):$(id -g)" -e VERSION="$version" -v "$out:/work" \
         "rust:$rust-bookworm" bash /work/src/ci/appimage.sh --inside
+    # Written after the build, so it never stands beside a file that was not made.
+    echo "$commit" >"$out/COMMIT-linux"
     echo "appimage: $out/Pr00fview-$version-x86_64.AppImage"
     bash "$PWD/ci/sign-release.sh" "$out"
     exit

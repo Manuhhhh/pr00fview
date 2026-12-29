@@ -101,8 +101,9 @@ echo 'echo launcher-checked' > ci/test-flint.sh
 cp flint python3
 cp flint node
 echo 'echo make-checked' > ci/test-make.sh
+echo 'echo signing-checked' > ci/test-sign-release.sh
 bash ci/quality.sh >out
-for step in launcher-checked make-checked 'python3 <-m> <unittest> <discover> <-s> <tests>' \
+for step in launcher-checked make-checked signing-checked 'python3 <-m> <unittest> <discover> <-s> <tests>' \
     'node <--test> <ci/test-extensions.mjs>'; do
     grep -qxF "$step" out
 done
