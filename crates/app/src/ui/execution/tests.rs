@@ -765,7 +765,10 @@ fn flint_alone_offers_its_commands_even_when_cargo_is_the_compiler() {
             // The gathered launcher is typed, without looking at the disk again.
             let local = v.root.as_ref().unwrap().join("flint");
             v.ext.local_flint = Some((local.clone(), true));
-            let typed = format!("{} run", crate::ui::terminals::quoted(local.to_str().unwrap()));
+            let typed = format!(
+                "{} run",
+                crate::ui::terminals::quoted(local.to_str().unwrap())
+            );
             assert_eq!(lines(v, cx), ["cargo run".to_string(), typed]);
             v.ext.local_flint = None;
             // Before the gather the disk answers.

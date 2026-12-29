@@ -833,13 +833,27 @@ impl ReviewView {
                 .flat_map(|category| gathered.declarations(category));
             let colors = code_colors(listed, &highlight);
             (
-                gathered, detections, programs, tools, allowed, colors, folders, suffixes,
+                gathered,
+                detections,
+                programs,
+                tools,
+                allowed,
+                colors,
+                folders,
+                suffixes,
                 local_flint,
             )
         });
         cx.spawn(async move |this, cx| {
             let (
-                gathered, detections, programs, tools, allowed, colors, folders, suffixes,
+                gathered,
+                detections,
+                programs,
+                tools,
+                allowed,
+                colors,
+                folders,
+                suffixes,
                 local_flint,
             ) = job.await;
             this.update(cx, |v, cx| {
