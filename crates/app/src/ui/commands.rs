@@ -385,18 +385,33 @@ impl ReviewView {
     /// Blocked is the feature switched off, which the service obeys, and allowing all is yolo.
     pub(in crate::ui) fn choose_level(&mut self, level: Level, cx: &mut Context<Self>) {
         let allowed = level != Level::Blocked;
-        // Another window may have chosen since this one last read them.
-        self.load_ai_choices();
-        // The stored choice first: the service reads it before it takes a yolo.
-        let switched = super::ai::enabled(AiFeature::Commands) != allowed;
-        if switched {
-            // Switching them off ends what waits, too.
-            self.toggle_feature(AiFeature::Commands, cx);
-        }
-        if !allowed {
-            if !switched {
-                self.end_commands(cx);
+        self.change_ai(cx, move |v, cx| {
+            // Another window may have chosen since this one last read them.
+            v.load_ai_choices();
+            // The stored choice first: the service reads it before it takes a yolo.
+            if super::ai::enabled(AiFeature::Commands) == allowed {
+                v.apply_level(level, cx);
+                return None;
             }
+            let then = move |v: &mut Self, stored: bool, cx: &mut Context<Self>| {
+                // Switching them off ends what waits, too.
+                if stored && !super::ai::enabled(AiFeature::Commands) {
+                    v.end_commands(cx);
+                }
+                if allowed {
+                    v.apply_level(level, cx);
+                }
+            };
+            Some((vec![(AiFeature::Commands, allowed)], Box::new(then)))
+        });
+        cx.notify();
+    }
+
+    /// Asks the service for a level whose AI choice is already stored.
+    fn apply_level(&mut self, level: Level, cx: &mut Context<Self>) {
+        let allowed = level != Level::Blocked;
+        if !allowed {
+            self.end_commands(cx);
         } else {
             let yolo = level == Level::AllowAll && super::ai::enabled(AiFeature::Commands);
             // Allowing all covers edits, and leaves that choice as it was.

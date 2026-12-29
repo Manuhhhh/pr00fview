@@ -154,9 +154,8 @@ pub struct Services {
     pub save_prompt: fn(&str) -> io::Result<PathBuf>,
     /// The task list of a project, by its main folder. Blocking.
     pub tasks: fn(&Path) -> io::Result<pr00fview_core::domain::task_list::TaskList>,
-    /// The stored AI choices, after changing one.
-    pub ai_choices:
-        fn(Option<(pr00fview_core::domain::agent::AiFeature, bool)>) -> io::Result<String>,
+    /// The stored AI choices, after making these changes; none only reads them. Blocking.
+    pub ai_choices: fn(&[(pr00fview_core::domain::agent::AiFeature, bool)]) -> io::Result<String>,
     /// Whether a program of this name can be run here. Blocking.
     pub installed: fn(&str) -> bool,
     /// The agent profiles the user wrote. Blocking.
