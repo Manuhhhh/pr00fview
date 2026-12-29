@@ -31,8 +31,7 @@ use gpui::{
     InspectorElementId, IntoElement, KeyBinding, KeyBindingContextPredicate, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render, ScrollEvent,
     ScrollHandle, ShapedLine, SharedString, Style, TextAlign, TextRun, UTF16Selection,
-    UnderlineStyle, Window, actions, anchored, deferred, div, fill, point, prelude::*, px,
-    relative, rgb, rgba, size,
+    UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative, rgb, rgba, size,
 };
 use pr00fview_core::domain::completion::{self, Completion};
 use pr00fview_core::domain::keymap::Command;
@@ -45,7 +44,8 @@ use pr00fview_core::domain::{
     wrap::{self, Rows},
 };
 
-use super::style::{Highlights, line_highlights};
+use super::steps::step_around;
+use super::style::{Highlights, context_menu, line_highlights};
 
 mod colors;
 mod paint;
@@ -1301,8 +1301,8 @@ impl Editor {
             return false;
         }
         let count = self.suggestions.shown.len();
-        let step = if down { 1 } else { count - 1 };
-        self.suggestions.chosen = (self.suggestions.chosen + step) % count;
+        let step = if down { 1 } else { -1 };
+        self.suggestions.chosen = step_around(self.suggestions.chosen, step, count);
         cx.notify();
         true
     }
@@ -1378,9 +1378,7 @@ impl Editor {
                             .child(detail)
                     }))
             }));
-        Some(deferred(
-            anchored().position(at).snap_to_window().child(list),
-        ))
+        Some(context_menu(at, list))
     }
 
     /// Follows the word under the pointer at `position` while Ctrl is held.

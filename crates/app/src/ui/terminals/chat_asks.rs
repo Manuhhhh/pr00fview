@@ -2,6 +2,7 @@
 //! the pointer or with the keys while the box of the prompt is empty.
 
 use super::*;
+use crate::ui::steps::step_around;
 use pr00fview_core::domain::session::{Ask, Question};
 use std::collections::BTreeSet;
 
@@ -107,13 +108,13 @@ impl ReviewView {
             "up" | "left" if count > 0 => {
                 // The first arrow lands on a choice without stepping over it.
                 if asking.moved || question.is_some() {
-                    asking.on = (asking.on + count - 1) % count;
+                    asking.on = step_around(asking.on, -1, count);
                 }
                 asking.moved = true;
             }
             "down" | "right" if count > 0 => {
                 if asking.moved || question.is_some() {
-                    asking.on = (asking.on + 1) % count;
+                    asking.on = step_around(asking.on, 1, count);
                 }
                 asking.moved = true;
             }

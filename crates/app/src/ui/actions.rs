@@ -15,10 +15,7 @@ use super::style::*;
 use super::terminals::{quoted, tool_button};
 use super::theme::ink;
 use super::{Context, ReviewView, tr};
-use gpui::{
-    Anchor, Div, MouseButton, MouseDownEvent, SharedString, anchored, deferred, div, prelude::*,
-    relative, rgb,
-};
+use gpui::{Anchor, Div, MouseButton, MouseDownEvent, SharedString, div, prelude::*, rgb};
 use pr00fview_core::domain::actions::{Action, ActionKind};
 use pr00fview_core::domain::activation::data_id;
 use pr00fview_core::domain::commands::Kind;
@@ -681,12 +678,7 @@ impl ReviewView {
                 }
             }));
         // Under the button, towards the left: it sits at the right end of the top bar.
-        div().absolute().top(relative(1.)).right_0().child(deferred(
-            anchored()
-                .anchor(Anchor::TopRight)
-                .snap_to_window()
-                .child(panel),
-        ))
+        popup(Anchor::TopRight, panel)
     }
 }
 

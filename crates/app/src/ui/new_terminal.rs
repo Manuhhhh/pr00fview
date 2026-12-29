@@ -4,6 +4,7 @@ use pr00fview_core::domain::agent::AiFeature;
 
 use super::ai::{self, Starter};
 use super::settings::zpx;
+use super::steps::step_around;
 use super::style::*;
 use super::theme::ink;
 use super::{Context, ReviewView};
@@ -129,8 +130,8 @@ impl ReviewView {
         let count = menu.rows().len();
         match stroke.key.as_str() {
             "escape" => self.new_terminal.menu = None,
-            "up" if count > 0 => menu.on = (menu.on + count - 1) % count,
-            "down" if count > 0 => menu.on = (menu.on + 1) % count,
+            "up" if count > 0 => menu.on = step_around(menu.on, -1, count),
+            "down" if count > 0 => menu.on = step_around(menu.on, 1, count),
             "backspace" => {
                 menu.typed.pop();
                 menu.on = 0;

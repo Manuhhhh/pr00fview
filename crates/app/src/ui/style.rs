@@ -11,9 +11,10 @@ use std::{
 };
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Context, Div, ElementId, FontStyle, FontWeight,
-    HighlightStyle, Image, ImageFormat, PathBuilder, Pixels, Point, SharedString, Stateful, Window,
-    anchored, canvas, deferred, div, ease_in_out, img, point, prelude::*, relative, rgb, rgba, svg,
+    Anchor, Animation, AnimationExt as _, AnyElement, Context, Div, ElementId, FontStyle,
+    FontWeight, HighlightStyle, Image, ImageFormat, PathBuilder, Pixels, Point, SharedString,
+    Stateful, Window, anchored, canvas, deferred, div, ease_in_out, img, point, prelude::*,
+    relative, rgb, rgba, svg,
 };
 use pr00fview_core::domain::{
     agent::Agent,
@@ -295,11 +296,23 @@ pub fn context_menu(at: Point<Pixels>, panel: impl IntoElement) -> impl IntoElem
 
 /// A menu that drops below the title it is a sibling of, kept inside the window.
 pub fn dropdown(panel: impl IntoElement) -> impl IntoElement {
-    div()
-        .absolute()
-        .top(relative(1.))
-        .left_0()
-        .child(deferred(anchored().snap_to_window().child(panel)))
+    popup(Anchor::TopLeft, panel)
+}
+
+/// A panel that floats beside the control it is a sibling of, kept inside the window.
+/// `corner` is the corner of the panel held to the control: the top ones drop it below, the
+/// bottom ones raise it above, and the left or right one lines up that side.
+pub fn popup(corner: Anchor, panel: impl IntoElement) -> Div {
+    let holder = div().absolute();
+    let holder = match corner {
+        Anchor::TopRight => holder.top(relative(1.)).right_0(),
+        Anchor::BottomLeft => holder.bottom(relative(1.)).left_0(),
+        Anchor::BottomRight => holder.top_0().right_0(),
+        _ => holder.top(relative(1.)).left_0(),
+    };
+    holder.child(deferred(
+        anchored().anchor(corner).snap_to_window().child(panel),
+    ))
 }
 
 /// A question over the whole window, which nothing behind it can be clicked through.
@@ -421,14 +434,8 @@ pub fn select_line(
         )
         .child(sized_icon(Icon::Down, ink::muted(), 0.85))
         .on_click(toggle);
-    let list = choices.map(|choices| {
-        div().absolute().top(relative(1.)).right_0().child(deferred(
-            anchored()
-                .anchor(gpui::Anchor::TopRight)
-                .snap_to_window()
-                .child(select_choices(handle, choices, dismiss)),
-        ))
-    });
+    let list =
+        choices.map(|choices| popup(Anchor::TopRight, select_choices(handle, choices, dismiss)));
     select_frame("select-line", handle)
         .w_full()
         .child(button)
