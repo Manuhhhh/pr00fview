@@ -15,7 +15,7 @@ use pr00fview_core::{
         agent::{Activity, Agent, Chime, Presence, Records, Role, chime, clean, letter},
         keys::{KeyPress, encode_key, encode_paste},
         session::Happened,
-        terminal::TabState,
+        terminal::{TabState, prompt_state::PromptState},
     },
     ports::{
         sound::Sounds,
@@ -110,16 +110,6 @@ impl Drop for Client {
     }
 }
 
-/// What may be in the prompt of a terminal, typed and not yet taken by a turn.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Draft {
-    Unsent,
-    /// Only what Pr00fview pasted: the user wrote nothing there.
-    Left,
-    /// The last thing typed was Enter.
-    Submitted,
-}
-
 /// A terminal is named by the list it belongs to and its tab.
 type Name = (String, u64);
 
@@ -148,73 +138,19 @@ struct Terminal {
     free: Option<PathBuf>,
     /// When something was last typed: a command takes a moment to start after it.
     typed: Instant,
-    draft: Option<Draft>,
+    prompt: PromptState,
     /// Since when its agent has done what `presence` says.
     since: Instant,
     /// When its programs last printed something.
     printed: Instant,
-    /// What the user wrote in the prompt, while every key since it was empty says so
-    /// exactly: `None` once something else edited it.
-    message: Option<String>,
-    /// Something but Enter was typed at a question. It may have been typed after the answer,
-    /// with the agent yet to report it, so until the next Enter it may be in the prompt.
-    answering: bool,
-    /// What was last typed ends in `\`, so an Enter only breaks the line.
-    escaped: bool,
-    /// A `\` was typed, which moving or erasing may leave right before the cursor.
-    backslash: bool,
-    /// An Enter may have sent nothing, so only a new turn takes it: an `@` may have opened
-    /// a completion, or an edit may have left the cursor after a `\`.
-    doubtful: bool,
     /// Input was dropped since its program last took some, and the windows were told.
     stalled: bool,
 }
 
 impl Terminal {
-    /// Something was typed for its program. What answers a question stays out of the prompt.
-    fn wrote(&mut self, draft: Draft) {
-        let asked = self.presence.and_then(|p| p.activity) == Some(Activity::AwaitingReply);
-        // Enter where nothing was typed sends nothing, so no turn would follow to clear it.
-        let empty = draft == Draft::Submitted && self.draft.is_none() && !self.answering;
-        self.answering = asked && draft == Draft::Unsent;
-        if !asked && !empty {
-            self.draft = Some(draft);
-        }
-    }
-
-    /// Keeps [`Self::message`] up to date with a key press.
-    fn follow_message(&mut self, press: &KeyPress) {
-        // An answer to a question is not part of it.
-        if self.presence.and_then(|p| p.activity) == Some(Activity::AwaitingReply) {
-            return;
-        }
-        let modified = press.control || press.alt || press.platform;
-        match press.key.as_str() {
-            "enter" if !(modified || press.shift || self.escaped) => {
-                self.message = Some(String::new());
-            }
-            "c" if press.control => self.message = Some(String::new()),
-            "backspace" if !modified => {
-                if let Some(message) = &mut self.message {
-                    message.pop();
-                }
-            }
-            _ => match press.text.as_ref().filter(|_| !modified) {
-                Some(text) if !text.chars().any(char::is_control) => {
-                    if let Some(message) = &mut self.message {
-                        message.push_str(text);
-                    }
-                }
-                _ => self.message = None,
-            },
-        }
-    }
-
-    /// Notes what was typed, for what a later Enter may do with it.
-    fn typed_text(&mut self, text: &str) {
-        self.escaped = text.ends_with('\\');
-        self.backslash |= text.contains('\\');
-        self.doubtful |= text.contains('@');
+    /// Its agent waits for a reply: what is typed now answers it.
+    fn asking(&self) -> bool {
+        self.presence.and_then(|p| p.activity) == Some(Activity::AwaitingReply)
     }
 
     /// Where the shell waits for a command, once what was typed had time to start.
@@ -224,27 +160,28 @@ impl Terminal {
             .flatten()
     }
 
-    /// Whether a paste and Enter would send the paste alone. The screen of an agent whose
-    /// prompt is known says so, however the keys went; of others, only what was typed does.
-    fn prompt_free(&self, quiet: Duration) -> bool {
+    /// Whether the screen of its agent shows an empty prompt, if its prompt is known.
+    fn shown_empty(&self) -> Option<bool> {
         let agent = self.presence.map(|p| p.agent);
-        match agent.and_then(|agent| self.emulator.input_is_empty(agent)) {
-            Some(empty) => {
-                // One that printed nothing since may be stalled: it gets three times as long.
-                let answered = self.printed >= self.typed;
-                empty && self.typed.elapsed() >= if answered { quiet } else { quiet * 3 }
-            }
-            None => self.draft.is_none() && !self.answering,
-        }
+        agent.and_then(|agent| self.emulator.input_is_empty(agent))
     }
 
-    /// Whether a paste nobody asked for now would land in a prompt the user is not writing.
-    /// Without this it goes in the middle of their message.
+    /// Whether its agent had `quiet` time to draw what was typed.
+    fn settled(&self, quiet: Duration) -> bool {
+        // One that printed nothing since may be stalled: it gets three times as long.
+        let answered = self.printed >= self.typed;
+        self.typed.elapsed() >= if answered { quiet } else { quiet * 3 }
+    }
+
+    /// [`PromptState::free`], of what its screen shows now.
+    fn prompt_free(&self, quiet: Duration) -> bool {
+        self.prompt.free(self.shown_empty(), || self.settled(quiet))
+    }
+
+    /// [`PromptState::unwritten`], of what its screen shows now.
     fn unwritten(&self, quiet: Duration) -> bool {
-        let agent = self.presence.map(|p| p.agent);
-        (self.draft != Some(Draft::Unsent) && !self.answering)
-            || agent.and_then(|a| self.emulator.input_is_empty(a)) == Some(true)
-                && self.prompt_free(quiet)
+        self.prompt
+            .unwritten(self.shown_empty(), || self.settled(quiet))
     }
 
     /// What runs below its agent. Read when asked, sent to who asked and not kept.
@@ -677,7 +614,10 @@ impl Service {
             Command::Key(press) => {
                 let asked = shown.as_ref().filter(|_| window && client.confirm_worker);
                 if let Some(name) = asked.filter(|name| self.sends_to_worker(name, &press)) {
-                    let text = self.terminals.get(name).and_then(|t| t.message.clone());
+                    let text = self
+                        .terminals
+                        .get(name)
+                        .and_then(|t| t.prompt.message().map(str::to_owned));
                     let update = Update::Confirm { tab: name.1, text };
                     self.send(id, &update);
                 } else {
@@ -752,9 +692,7 @@ impl Service {
                         .mouse_report(button, action, at, alt, control)
                 });
                 if sent && let Some(terminal) = shown.and_then(|n| self.terminals.get_mut(&n)) {
-                    // The program can move the insertion point without a key press.
-                    terminal.message = None;
-                    terminal.doubtful |= terminal.backslash;
+                    terminal.prompt.moved();
                 }
             }
             Command::Copy => {
@@ -929,12 +867,7 @@ impl Service {
             .input
             .try_send(encode_paste(message, true))
             .map_err(|_| Refusal::NotReady)?;
-        let untouched = terminal.draft != Some(Draft::Unsent);
-        terminal.wrote(Draft::Unsent);
-        if untouched && terminal.draft == Some(Draft::Unsent) {
-            terminal.draft = Some(Draft::Left);
-        }
-        terminal.typed_text(message);
+        terminal.prompt.left(message, terminal.asking());
         terminal.typed = Instant::now();
         if terminal.emulator.follow_input() {
             self.redraw(name);
@@ -1004,14 +937,9 @@ impl Service {
             presence: None,
             free: None,
             typed: Instant::now(),
-            draft: None,
-            message: Some(String::new()),
+            prompt: PromptState::new(),
             since: Instant::now(),
             printed: Instant::now(),
-            answering: false,
-            escaped: false,
-            backslash: false,
-            doubtful: false,
             stalled: false,
         })
     }
@@ -1036,28 +964,7 @@ impl Service {
             let activity = presence.and_then(|p| p.activity);
             let before = terminal.presence.and_then(|p| p.activity);
             let moved = activity != before;
-            // A new turn takes what was submitted. One that only resumes after a question, or
-            // starts by itself over an unsent draft, leaves the prompt as it was.
-            // The end of a turn releases an Enter pressed during it: the agent may take what
-            // it queued without starting another one.
-            let began =
-                activity == Some(Activity::Working) && before != Some(Activity::AwaitingReply);
-            let ended = matches!(activity, Some(Activity::Done | Activity::Error))
-                && matches!(before, Some(Activity::Working | Activity::AwaitingReply));
-            if moved
-                && (began || ended && !terminal.doubtful)
-                && terminal.draft == Some(Draft::Submitted)
-            {
-                terminal.draft = None;
-                terminal.backslash = false;
-                terminal.doubtful = false;
-            }
-            // A question may be what took that Enter, pressed before the agent said it was
-            // asking: the draft may still be in the prompt, so no end of turn releases it.
-            if activity == Some(Activity::AwaitingReply) && terminal.draft == Some(Draft::Submitted)
-            {
-                terminal.draft = Some(Draft::Unsent);
-            }
+            terminal.prompt.agent_moved(before, activity);
             if moved || presence.map(|p| p.agent) != terminal.presence.map(|p| p.agent) {
                 terminal.since = Instant::now();
             }
@@ -1242,11 +1149,7 @@ impl Service {
         let shown_empty = terminal.printed >= terminal.typed
             && terminal.emulator.input_is_empty(presence.agent) == Some(true);
         presence.activity != Some(Activity::AwaitingReply)
-            && !terminal.answering
-            // A `\` before Enter only breaks the line.
-            && !terminal.escaped
-            && matches!(terminal.draft, Some(Draft::Unsent | Draft::Left))
-            && !shown_empty
+            && terminal.prompt.holds_message(shown_empty)
     }
 
     /// Takes back a message of one line that went another way.
@@ -1256,7 +1159,7 @@ impl Service {
         };
         if cfg!(windows)
             || text.contains(['\n', '\r'])
-            || terminal.message.as_deref() != Some(text)
+            || terminal.prompt.message() != Some(text)
             || terminal.presence.and_then(|p| p.activity) == Some(Activity::AwaitingReply)
         {
             return;
@@ -1274,15 +1177,7 @@ impl Service {
                 });
         }
         if erased && let Some(terminal) = self.terminals.get_mut(name) {
-            terminal.draft = None;
-            terminal.message = Some(String::new());
-        }
-    }
-
-    /// Notes that the user wrote in the prompt of `name`.
-    fn wrote(&mut self, name: Option<&Name>, draft: Draft) {
-        if let Some(terminal) = name.and_then(|n| self.terminals.get_mut(n)) {
-            terminal.wrote(draft);
+            terminal.prompt.erased();
         }
     }
 
@@ -1290,43 +1185,8 @@ impl Service {
         let sent = self.input(name.clone(), |terminal| {
             encode_key(press, terminal.emulator.app_cursor())
         });
-        if !sent {
-            return;
-        }
-        // With a modifier, Enter only breaks the line.
-        let plain = !(press.shift || press.alt || press.control);
-        if let Some(terminal) = name.as_ref().and_then(|n| self.terminals.get_mut(n)) {
-            terminal.follow_message(press);
-        }
-        let draft = match press.key.as_str() {
-            "enter" if plain => {
-                let escaped = name.as_ref().and_then(|n| self.terminals.get(n));
-                Some(match escaped.is_some_and(|t| t.escaped) {
-                    true => Draft::Unsent,
-                    false => Draft::Submitted,
-                })
-            }
-            // These move or erase: they leave nothing in a prompt that was empty.
-            "left" | "home" | "end" | "pageup" | "pagedown" | "down" | "backspace" | "delete" => {
-                None
-            }
-            // Cycles the mode of an agent; a plain Tab may complete a command.
-            "tab" if press.shift => None,
-            _ => Some(Draft::Unsent),
-        };
-        // What moving or erasing leaves before the cursor cannot be seen from here.
-        if draft.is_none()
-            && let Some(terminal) = name.as_ref().and_then(|n| self.terminals.get_mut(n))
-        {
-            terminal.doubtful |= terminal.backslash;
-        }
-        if let Some(draft) = draft {
-            self.wrote(name.as_ref(), draft);
-            let text = press.text.as_deref().unwrap_or(&press.key);
-            let text = if press.key == "enter" { "" } else { text };
-            if let Some(terminal) = name.as_ref().and_then(|n| self.terminals.get_mut(n)) {
-                terminal.typed_text(text);
-            }
+        if sent && let Some(terminal) = name.and_then(|n| self.terminals.get_mut(&n)) {
+            terminal.prompt.key(press, terminal.asking());
         }
     }
 
@@ -1341,15 +1201,8 @@ impl Service {
         if !sent {
             return;
         }
-        self.wrote(name.as_ref(), Draft::Unsent);
-        if let Some(terminal) = name.as_ref().and_then(|n| self.terminals.get_mut(n)) {
-            terminal.typed_text(text);
-            if let Some(message) = &mut terminal.message {
-                message.push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
-                if message.len() > MAX_MESSAGE {
-                    terminal.message = None;
-                }
-            }
+        if let Some(terminal) = name.and_then(|n| self.terminals.get_mut(&n)) {
+            terminal.prompt.pasted(text, MAX_MESSAGE, terminal.asking());
         }
     }
 
@@ -1390,12 +1243,9 @@ impl Service {
                     && self.queue_input(&name, bytes)
                     && let Some(terminal) = self.terminals.get_mut(&name)
                 {
-                    // Arrows may bring back an old prompt, though not downwards from an
-                    // empty one.
-                    if arrows && (lines > 0 || terminal.draft.is_some()) {
-                        terminal.wrote(Draft::Unsent);
-                    }
-                    terminal.message = None;
+                    terminal
+                        .prompt
+                        .wheeled(arrows, lines > 0, terminal.asking());
                     terminal.typed = Instant::now();
                 }
             }
