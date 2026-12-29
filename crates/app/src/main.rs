@@ -165,7 +165,7 @@ type LastRun = Arc<Mutex<Option<(PathBuf, Run)>>>;
 
 fn main() {
     // The hidden mode that keeps the terminals running; the window starts it.
-    if std::env::args()
+    if std::env::args_os()
         .skip(1)
         .eq([verify_core::terminal::SERVICE_ARGUMENT])
     {
@@ -174,13 +174,18 @@ fn main() {
             Err(_) => 1,
         });
     }
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let welcome_asked = cli::welcome(&mut args);
-    let files = cli::files(&args, |name| Path::new(name).is_file());
+    let files = cli::files(&args, Path::is_file);
     let Some(mut mode) = files.map(cli::Mode::Open).or_else(|| cli::parse(args)) else {
         eprintln!("{}", cli::USAGE);
         process::exit(2);
     };
+    match mode {
+        cli::Mode::Help => return println!("{}", cli::USAGE),
+        cli::Mode::Version => return println!("pr00fview {}", env!("CARGO_PKG_VERSION")),
+        _ => {}
+    }
     if let cli::Mode::Install(folder) = &mode {
         process::exit(install_extension(folder));
     }
@@ -199,7 +204,9 @@ fn main() {
         | cli::Mode::Command(_)
         | cli::Mode::Worktrees
         | cli::Mode::RemoveWorktree(_) => true,
-        cli::Mode::Workspace(_)
+        cli::Mode::Help
+        | cli::Mode::Version
+        | cli::Mode::Workspace(_)
         | cli::Mode::Files(_)
         | cli::Mode::Open(_)
         | cli::Mode::Install(_) => false,

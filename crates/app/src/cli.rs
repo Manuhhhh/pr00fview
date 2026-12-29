@@ -7,15 +7,23 @@
 //! [--branch <branch>] [--after <number>]... | task list [--pending | --all | --batch <name>] |
 //! task done <number> |
 //! command set <label> <command> [--overrides] [--allow-args] [--kind <category>] | command run <label> [--wait [--verbose]] [-- <args...>] | command once <shell-line> [--wait [--verbose]] | command stop <number> |
-//! command list [--all] | worktree list | worktree remove <branch or folder>]`.
-use std::path::PathBuf;
+//! command list [--all] | worktree list | worktree remove <branch or folder>]`, or
+//! `pr00fview --help | --version`.
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 use pr00fview_core::{application::workspace::Target, domain::commands::Kind};
 
-pub const USAGE: &str = "usage: pr00fview [--welcome] [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> [--task <number>] | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] [--after <number>]... | task list [--pending | --all | --batch <name>] | task done <number> | command set <label> <command> [--overrides] [--allow-args] [--kind build|run|lint|check|test|debug] | command run <label> [--wait [--verbose]] [-- <args...>] | command once <shell-line> [--wait [--verbose]] | command stop <number> | command list [--all] | worktree list | worktree remove <branch or folder>]";
+pub const USAGE: &str = "usage: pr00fview [--welcome] [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> [--task <number>] | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] [--after <number>]... | task list [--pending | --all | --batch <name>] | task done <number> | command set <label> <command> [--overrides] [--allow-args] [--kind build|run|lint|check|test|debug] | command run <label> [--wait [--verbose]] [-- <args...>] | command once <shell-line> [--wait [--verbose]] | command stop <number> | command list [--all] | worktree list | worktree remove <branch or folder>]\n       pr00fview --help | --version";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
+    /// Print the usage and exit.
+    Help,
+    /// Print the version and exit.
+    Version,
     /// Discover the files of a workspace; without a path, of the last one.
     Workspace(Option<PathBuf>),
     /// Review exactly one Rust file against one Lean file.
@@ -99,12 +107,18 @@ pub enum CommandMode {
     },
 }
 
+/// Whether an argument in the place of a path is rather an option: a path that starts with
+/// a dash is written `./-name`. A lone `-` is not one.
+fn is_flag(arg: &OsString) -> bool {
+    arg.len() > 1 && arg.as_encoded_bytes().starts_with(b"-")
+}
+
 /// Takes a leading `--welcome` off, which opens the window on the first-run screen. It
 /// goes alone or before a workspace; anything else keeps it, to be refused with the usage.
-pub fn welcome(args: &mut Vec<String>) -> bool {
+pub fn welcome(args: &mut Vec<OsString>) -> bool {
     let asked = match args.as_slice() {
         [flag] => flag == "--welcome",
-        [flag, root] => flag == "--welcome" && !root.starts_with("--"),
+        [flag, root] => flag == "--welcome" && !is_flag(root),
         _ => false,
     };
     if asked {
@@ -114,97 +128,93 @@ pub fn welcome(args: &mut Vec<String>) -> bool {
 }
 
 /// The files to open when every argument names one: what a file manager passes.
-pub fn files(args: &[String], is_file: impl Fn(&str) -> bool) -> Option<Vec<PathBuf>> {
-    let named = |arg: &String| !arg.starts_with("--") && is_file(arg);
+pub fn files(args: &[OsString], is_file: impl Fn(&Path) -> bool) -> Option<Vec<PathBuf>> {
+    let named =
+        |arg: &OsString| !arg.as_encoded_bytes().starts_with(b"--") && is_file(Path::new(arg));
     (!args.is_empty() && args.iter().all(named)).then(|| args.iter().map(PathBuf::from).collect())
 }
 
-/// `None` unless there are zero, one or three arguments, `--install <folder or link>` or
-/// `--agents [send <terminal> <text>]`.
-pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Mode> {
-    let argv: Vec<String> = args.into_iter().collect();
-    if argv.first().is_some_and(|flag| flag == "--install") {
-        return match argv.as_slice() {
-            [_, folder] => Some(Mode::Install(folder.into())),
-            _ => None,
-        };
-    }
-    if argv.first().is_some_and(|flag| flag == "--agents") {
-        return match argv.as_slice() {
-            [_] => Some(Mode::Agents),
-            [_, send, to, text] if send == "send" && !text.trim().is_empty() => {
-                Some(Mode::Tell(to.parse().ok()?, text.clone()))
-            }
-            [_, spawn, branch, task] if spawn == "spawn" && !task.trim().is_empty() => {
-                Some(Mode::Spawn(branch.clone(), task.clone(), None))
-            }
-            [_, spawn, branch, task, flag, id]
-                if spawn == "spawn" && !task.trim().is_empty() && flag == "--task" =>
-            {
-                let id = id.parse().ok()?;
-                Some(Mode::Spawn(branch.clone(), task.clone(), Some(id)))
-            }
-            [_, report, text] if report == "report" && !text.trim().is_empty() => {
-                Some(Mode::Report(text.clone()))
-            }
-            [_, wait] if wait == "wait" => Some(Mode::Wait),
-            [_, status] if status == "status" => Some(Mode::Status(None)),
-            [_, status, target] if status == "status" && !target.trim().is_empty() => {
-                Some(Mode::Status(Some(target.clone())))
-            }
-            [_, close] if close == "close" => Some(Mode::Close(None)),
-            [_, close, target] if close == "close" && !target.trim().is_empty() => {
-                Some(Mode::Close(Some(target.clone())))
-            }
-            [_, task, add, title, options @ ..]
-                if task == "task" && add == "add" && !title.trim().is_empty() =>
-            {
-                task_add(title, options)
-            }
-            [_, task, list] if task == "task" && list == "list" => {
-                Some(Mode::TaskList(TaskView::Open))
-            }
-            [_, task, list, all] if task == "task" && list == "list" && all == "--all" => {
-                Some(Mode::TaskList(TaskView::All))
-            }
-            [_, task, list, pending]
-                if task == "task" && list == "list" && pending == "--pending" =>
-            {
-                Some(Mode::TaskList(TaskView::Pending))
-            }
-            [_, task, list, batch, name]
-                if task == "task" && list == "list" && batch == "--batch" =>
-            {
-                Some(Mode::TaskList(TaskView::Batch(name.clone())))
-            }
-            [_, task, done, id] if task == "task" && done == "done" => {
-                Some(Mode::TaskDone(id.parse().ok()?))
-            }
-            [_, worktree, list] if worktree == "worktree" && list == "list" => {
-                Some(Mode::Worktrees)
-            }
-            [_, worktree, remove, target]
-                if worktree == "worktree" && remove == "remove" && !target.trim().is_empty() =>
-            {
-                Some(Mode::RemoveWorktree(target.clone()))
-            }
-            [_, command, rest @ ..] if command == "command" => {
-                command_mode(rest).map(Mode::Command)
-            }
-            _ => None,
-        };
-    }
-    match <[String; 3]>::try_from(argv) {
-        Ok([rust, lean, module]) => Some(Mode::Files(Target {
+/// `None` for an unknown option, a wrong count of arguments, or text that is not UTF-8.
+/// Paths may be any bytes.
+pub fn parse(args: impl IntoIterator<Item = OsString>) -> Option<Mode> {
+    let argv: Vec<OsString> = args.into_iter().collect();
+    let first = argv.first().and_then(|arg| arg.to_str());
+    match (first, argv.as_slice()) {
+        (Some("--help"), [_]) => Some(Mode::Help),
+        (Some("--version"), [_]) => Some(Mode::Version),
+        (Some("--install"), [_, folder]) => Some(Mode::Install(folder.into())),
+        (Some("--install"), _) => None,
+        (Some("--agents"), _) => {
+            let text: Option<Vec<String>> =
+                argv.into_iter().map(|arg| arg.into_string().ok()).collect();
+            agents(&text?)
+        }
+        (_, args) if args.iter().any(is_flag) => None,
+        (_, []) => Some(Mode::Workspace(None)),
+        (_, [root]) => Some(Mode::Workspace(Some(root.into()))),
+        (_, [rust, lean, module]) => Some(Mode::Files(Target {
             rust: rust.into(),
             lean: vec![lean.into()],
-            module,
+            module: module.to_str()?.to_owned(),
         })),
-        Err(argv) => match argv.as_slice() {
-            [] => Some(Mode::Workspace(None)),
-            [root] => Some(Mode::Workspace(Some(root.into()))),
-            _ => None,
-        },
+        _ => None,
+    }
+}
+
+/// What a command line that starts with `--agents` asks for.
+fn agents(argv: &[String]) -> Option<Mode> {
+    match argv {
+        [_] => Some(Mode::Agents),
+        [_, send, to, text] if send == "send" && !text.trim().is_empty() => {
+            Some(Mode::Tell(to.parse().ok()?, text.clone()))
+        }
+        [_, spawn, branch, task] if spawn == "spawn" && !task.trim().is_empty() => {
+            Some(Mode::Spawn(branch.clone(), task.clone(), None))
+        }
+        [_, spawn, branch, task, flag, id]
+            if spawn == "spawn" && !task.trim().is_empty() && flag == "--task" =>
+        {
+            let id = id.parse().ok()?;
+            Some(Mode::Spawn(branch.clone(), task.clone(), Some(id)))
+        }
+        [_, report, text] if report == "report" && !text.trim().is_empty() => {
+            Some(Mode::Report(text.clone()))
+        }
+        [_, wait] if wait == "wait" => Some(Mode::Wait),
+        [_, status] if status == "status" => Some(Mode::Status(None)),
+        [_, status, target] if status == "status" && !target.trim().is_empty() => {
+            Some(Mode::Status(Some(target.clone())))
+        }
+        [_, close] if close == "close" => Some(Mode::Close(None)),
+        [_, close, target] if close == "close" && !target.trim().is_empty() => {
+            Some(Mode::Close(Some(target.clone())))
+        }
+        [_, task, add, title, options @ ..]
+            if task == "task" && add == "add" && !title.trim().is_empty() =>
+        {
+            task_add(title, options)
+        }
+        [_, task, list] if task == "task" && list == "list" => Some(Mode::TaskList(TaskView::Open)),
+        [_, task, list, all] if task == "task" && list == "list" && all == "--all" => {
+            Some(Mode::TaskList(TaskView::All))
+        }
+        [_, task, list, pending] if task == "task" && list == "list" && pending == "--pending" => {
+            Some(Mode::TaskList(TaskView::Pending))
+        }
+        [_, task, list, batch, name] if task == "task" && list == "list" && batch == "--batch" => {
+            Some(Mode::TaskList(TaskView::Batch(name.clone())))
+        }
+        [_, task, done, id] if task == "task" && done == "done" => {
+            Some(Mode::TaskDone(id.parse().ok()?))
+        }
+        [_, worktree, list] if worktree == "worktree" && list == "list" => Some(Mode::Worktrees),
+        [_, worktree, remove, target]
+            if worktree == "worktree" && remove == "remove" && !target.trim().is_empty() =>
+        {
+            Some(Mode::RemoveWorktree(target.clone()))
+        }
+        [_, command, rest @ ..] if command == "command" => command_mode(rest).map(Mode::Command),
+        _ => None,
     }
 }
 
@@ -305,8 +315,8 @@ fn task_add(title: &str, options: &[String]) -> Option<Mode> {
 mod tests {
     use super::*;
 
-    fn argv(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| s.to_string()).collect()
+    fn argv(items: &[&str]) -> Vec<OsString> {
+        items.iter().map(OsString::from).collect()
     }
 
     #[test]
@@ -401,7 +411,10 @@ mod tests {
 
     #[test]
     fn arguments_that_all_name_files_are_files_to_open() {
-        let exists = |name: &str| name.starts_with('/') || name.ends_with(".rs");
+        let exists = |path: &Path| {
+            let name = path.to_str().unwrap();
+            name.starts_with('/') || name.ends_with(".rs")
+        };
         let asked = |items: &[&str]| files(&argv(items), exists);
         assert_eq!(asked(&["/a.txt"]), Some(vec!["/a.txt".into()]));
         assert_eq!(
@@ -586,7 +599,7 @@ mod tests {
                 label: "test".into(),
                 wait: true,
                 verbose: false,
-                args: argv(&["--wait", "", "a b", "--"])
+                args: ["--wait", "", "a b", "--"].map(String::from).to_vec()
             })
         );
         assert_eq!(

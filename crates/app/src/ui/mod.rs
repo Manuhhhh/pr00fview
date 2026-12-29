@@ -3547,7 +3547,9 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService, instance:
                             Mode::Workspace(Some(root)) => view.open_workspace(root, cx),
                             Mode::Workspace(None) => view.open_last_workspace(cx),
                             // `main` runs these and exits before a window opens.
-                            Mode::Install(_)
+                            Mode::Help
+                            | Mode::Version
+                            | Mode::Install(_)
                             | Mode::Agents
                             | Mode::Tell(..)
                             | Mode::Spawn(..)
