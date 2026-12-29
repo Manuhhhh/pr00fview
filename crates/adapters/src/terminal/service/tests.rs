@@ -204,3 +204,23 @@ fn point() -> SelectPoint {
         right_half: false,
     }
 }
+
+#[test]
+fn dropping_a_stuck_window_ends_the_thread_that_writes_to_it() {
+    let mut f = fixture();
+    // Far more than a socket holds, for a window that never reads.
+    let text = "x".repeat(64 * 1024);
+    let mail = f.service.clients[&1].mail.clone();
+    while f.service.clients.contains_key(&1) {
+        f.service.send(1, &Update::Copied(text.clone()));
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // The writer holds the other copy of the mailbox until it returns.
+    while Arc::strong_count(&mail) > 1 {
+        assert!(
+            Instant::now() < deadline,
+            "the writer thread is still blocked"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}

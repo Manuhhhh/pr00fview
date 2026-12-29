@@ -419,7 +419,10 @@ impl Service {
         let mut outbox = client.mail.0.lock().unwrap_or_else(PoisonError::into_inner);
         if outbox.events.len() >= PENDING_EVENTS {
             drop(outbox);
-            self.clients.remove(&id);
+            // It stopped reading: without this its writer stays blocked for good.
+            if let Some(stuck) = self.clients.remove(&id) {
+                let _ = stuck.stream.shutdown(Shutdown::Both);
+            }
             return;
         }
         outbox.events.push_back(event);
