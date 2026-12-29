@@ -45,8 +45,8 @@ struct Fake {
     /// Commits of the branch the remote lacks, and the answer of the next push.
     ahead: Mutex<u32>,
     offline: Mutex<bool>,
-    /// How long a commit takes, as with a slow hook or a signing prompt.
-    slow: Mutex<u64>,
+    /// Holds a commit until released, as with a slow hook or a signing prompt.
+    hold: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     /// The commits of the branch, newest first.
     log: Mutex<Vec<Commit>>,
     /// How many times the status was asked for.
@@ -107,7 +107,11 @@ impl GitWrite for Fake {
     }
 
     fn commit(&self, _: &Path, _: &Status, message: &str) -> Result<String, WriteError> {
-        std::thread::sleep(std::time::Duration::from_millis(*self.slow.lock().unwrap()));
+        if let Some(released) = self.hold.lock().unwrap().take() {
+            released
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the commit was released");
+        }
         if *self.refuse.lock().unwrap() {
             return Err(WriteError::Changed);
         }
@@ -1082,7 +1086,8 @@ fn commit_and_publish_sends_the_new_commit_and_a_lost_push_is_retried_alone() {
 #[test]
 fn a_read_during_a_slow_commit_does_not_drop_the_publication() {
     let fake = two_working_files();
-    *fake.slow.lock().unwrap() = 800;
+    let (release, held) = std::sync::mpsc::channel();
+    *fake.hold.lock().unwrap() = Some(held);
     let read = |v: &ReviewView, _: &App| v.nav.git.publish_next;
     run(
         fake.clone(),
@@ -1099,7 +1104,8 @@ fn a_read_during_a_slow_commit_does_not_drop_the_publication() {
                 // What coming back to the window does.
                 v.reload_git(cx);
             }),
-            step(|_, _| {}),
+            // The read has landed while the commit is still being made.
+            step(move |_, _| release.send(()).unwrap()),
             step(|_, _| {}),
             step(|_, _| {}),
         ],

@@ -24,10 +24,17 @@ struct Log {
     busy: std::sync::atomic::AtomicBool,
     /// Milliseconds the start and every question take.
     delay: AtomicUsize,
+    /// Holds the next start or question until released.
+    hold: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
 impl Log {
     fn wait(&self) {
+        if let Some(released) = self.hold.lock().unwrap().take() {
+            released
+                .recv_timeout(Duration::from_secs(10))
+                .expect("released");
+        }
         std::thread::sleep(Duration::from_millis(
             self.delay.load(Ordering::Relaxed) as u64
         ));
@@ -257,10 +264,13 @@ fn revoking_or_switching_workspace_stops_the_session() {
 fn a_session_that_arrives_late_is_stopped() {
     gpui_platform::headless().run(|cx| {
         let late = Arc::new(Log::default());
-        late.delay.store(200, Ordering::Relaxed);
+        let (release, held) = std::sync::mpsc::channel();
+        *late.hold.lock().unwrap() = Some(held);
         let first = fixture(cx, late.clone(), true, "a.demo");
         after(cx, 50, move |cx| {
             first.update(cx, |v, cx| v.stop_servers(cx));
+            // Only now does the server finish starting.
+            release.send(()).unwrap();
             after(cx, 400, move |cx| {
                 assert_eq!((late.starts(), late.stops()), (1, 1));
                 drop(first);

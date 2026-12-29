@@ -210,17 +210,20 @@ fn the_picture_follows_the_clock_of_the_sound() {
     let folder = tempfile::tempdir().unwrap();
     let path = clip(folder.path(), "a.mp4", true);
     let args = folder.path().join("args");
+    let sound = folder.path().join("sound");
     let media = player(
         folder.path(),
         &format!(
-            "echo \"$@\" > '{}'\nsleep 0.5\nprintf '   0.60 M-A:  0.000 fd=0\\r' >&2\nexec sleep 30",
-            args.display()
+            "echo \"$@\" > '{}'\nwhile [ ! -e '{}' ]; do sleep 0.01; done\nprintf '   0.60 M-A:  0.000 fd=0\\r' >&2\nexec sleep 30",
+            args.display(),
+            sound.display()
         ),
     );
     let video = media.probe(&path).unwrap();
     let mut playback = media.play(&path, &video, 0).unwrap();
     thread::sleep(Duration::from_millis(200));
     assert_eq!(playback.poll().millis, 0, "the sound has not started");
+    fs::write(&sound, "").unwrap();
     let (heard, _) = until(&mut *playback, |p| p.millis >= 600);
     assert!(heard.millis < 900, "{}", heard.millis);
     thread::sleep(Duration::from_millis(600));
