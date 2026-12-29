@@ -9,7 +9,7 @@ use pr00fview_core::{
 };
 use std::{
     sync::{Mutex, atomic::AtomicUsize},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Default)]
@@ -22,22 +22,23 @@ struct Log {
     problem: Mutex<Option<String>>,
     /// The server takes no text while set.
     busy: std::sync::atomic::AtomicBool,
-    /// Milliseconds the start and every question take.
-    delay: AtomicUsize,
+    /// Texts refused while busy.
+    refused: AtomicUsize,
+    /// Hovers and definitions answered.
+    answered: AtomicUsize,
     /// Holds the next start or question until released.
     hold: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
 impl Log {
     fn wait(&self) {
-        if let Some(released) = self.hold.lock().unwrap().take() {
+        // Taken on its own line: the lock must be free while the call is held.
+        let held = self.hold.lock().unwrap().take();
+        if let Some(released) = held {
             released
                 .recv_timeout(Duration::from_secs(10))
                 .expect("released");
         }
-        std::thread::sleep(Duration::from_millis(
-            self.delay.load(Ordering::Relaxed) as u64
-        ));
     }
     fn starts(&self) -> usize {
         self.starts.load(Ordering::Relaxed)
@@ -71,6 +72,7 @@ struct Session(Arc<Log>);
 impl LanguageSession for Session {
     fn sync(&self, file: &Path, text: &str) -> Result<(), SyncError> {
         if self.0.busy.load(Ordering::Relaxed) {
+            self.0.refused.fetch_add(1, Ordering::Relaxed);
             return Err(SyncError::Busy);
         }
         if let Some(why) = self.problem() {
@@ -98,10 +100,12 @@ impl LanguageSession for Session {
     }
     fn hover(&self, _: &Path, at: Position) -> Result<Option<String>, String> {
         self.0.wait();
+        self.0.answered.fetch_add(1, Ordering::Relaxed);
         Ok(Some(format!("hover {}:{}", at.line, at.column)))
     }
     fn definition(&self, _: &Path, _: Position) -> Result<Option<Location>, String> {
         self.0.wait();
+        self.0.answered.fetch_add(1, Ordering::Relaxed);
         Ok(self.0.target.lock().unwrap().clone())
     }
     fn stop(&self) {
@@ -178,13 +182,56 @@ fn after(cx: &App, ms: u64, then: impl FnOnce(&mut App) + 'static) {
     .detach();
 }
 
+/// Runs `then` once `ready` holds, and fails the test when it never does.
+fn until(
+    cx: &App,
+    what: &'static str,
+    ready: impl Fn(&App) -> bool + 'static,
+    then: impl FnOnce(&mut App) + 'static,
+) {
+    let clock = cx.background_executor().clone();
+    cx.spawn(async move |cx| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !cx.update(|cx| ready(cx)) {
+            assert!(Instant::now() < deadline, "timed out waiting until {what}");
+            clock.timer(Duration::from_millis(10)).await;
+        }
+        cx.update(then);
+    })
+    .detach();
+}
+
+/// Whether no server of `view` is still starting.
+fn settled(view: &Entity<ReviewView>, cx: &App) -> bool {
+    let status = view.read(cx).lsp_status();
+    !status.is_some_and(|status| status.contains('…'))
+}
+
+/// Runs `then` once no server of `view` is still starting.
+fn once_settled(cx: &App, view: &Entity<ReviewView>, then: impl FnOnce(&mut App) + 'static) {
+    let view = view.clone();
+    until(
+        cx,
+        "the servers started",
+        move |cx| settled(&view, cx),
+        then,
+    );
+}
+
+/// Whether the last text a server got is `text`.
+fn sent(log: &Log, text: &str) -> bool {
+    let synced = log.synced.lock().unwrap();
+    synced.last().is_some_and(|(_, last)| last == text)
+}
+
 #[test]
 fn a_server_starts_only_when_allowed_for_a_file_it_handles() {
     gpui_platform::headless().run(|cx| {
         let (denied, other) = (Arc::new(Log::default()), Arc::new(Log::default()));
         let first = fixture(cx, denied.clone(), false, "a.demo");
         let second = fixture(cx, other.clone(), true, "a.rs");
-        after(cx, 100, move |cx| {
+        let refused = first.clone();
+        once_settled(cx, &refused, move |cx| {
             assert_eq!((denied.starts(), other.starts()), (0, 0));
             assert!(glyphs(first.read(cx), cx).is_empty());
             let _ = second;
@@ -199,7 +246,8 @@ fn the_footer_names_the_servers_that_run_and_none_otherwise() {
         let log = Arc::new(Log::default());
         let idle = fixture(cx, Arc::new(Log::default()), true, "a.rs");
         let view = fixture(cx, log, true, "a.demo");
-        after(cx, 300, move |cx| {
+        let starting = view.clone();
+        once_settled(cx, &starting, move |cx| {
             assert_eq!(idle.read(cx).lsp_status(), None);
             assert_eq!(view.read(cx).lsp_status().as_deref(), Some("LSP: fake"));
             cx.quit();
@@ -212,14 +260,17 @@ fn findings_are_marked_and_follow_the_unsaved_draft() {
     gpui_platform::headless().run(|cx| {
         let log = Arc::new(Log::default());
         let view = fixture(cx, log.clone(), true, "a.demo");
-        after(cx, 100, move |cx| {
+        let starting = view.clone();
+        once_settled(cx, &starting, move |cx| {
             view.update(cx, |v, cx| {
                 assert_eq!(glyphs(v, cx), [None, Some("✕"), None]);
                 assert_eq!(v.lsp.document.as_ref().unwrap().findings.len(), 1);
                 editor(v).update(cx, |e, cx| e.type_text("x", cx));
             });
             assert!(glyphs(view.read(cx), cx).is_empty(), "not sent yet");
-            after(cx, 600, move |cx| {
+            let log_sent = log.clone();
+            let edited = move |_: &App| sent(&log_sent, "xone\ntwo\n");
+            until(cx, "the edit was sent", edited, move |cx| {
                 let synced = log.synced.lock().unwrap().clone();
                 assert_eq!(synced.last().unwrap().1, "xone\ntwo\n");
                 assert_eq!(synced.len(), 2);
@@ -229,7 +280,12 @@ fn findings_are_marked_and_follow_the_unsaved_draft() {
                 assert_eq!(log.starts(), 1);
                 assert_eq!(*log.closed.lock().unwrap(), [PathBuf::from("a.demo")]);
                 *log.problem.lock().unwrap() = Some("Fake: the server exited".into());
-                after(cx, 400, move |cx| {
+                let failing = view.clone();
+                let reported = move |cx: &App| {
+                    let document = failing.read(cx).lsp.document.as_ref().unwrap();
+                    !document.problems.is_empty()
+                };
+                until(cx, "the problem was reported", reported, move |cx| {
                     let document = view.read(cx).lsp.document.as_ref().unwrap();
                     assert_eq!(document.problems, ["Fake: the server exited"]);
                     cx.quit();
@@ -245,17 +301,21 @@ fn revoking_or_switching_workspace_stops_the_session() {
         let (revoked, switched) = (Arc::new(Log::default()), Arc::new(Log::default()));
         let first = fixture(cx, revoked.clone(), true, "a.demo");
         let second = fixture(cx, switched.clone(), true, "a.demo");
-        after(cx, 100, move |cx| {
+        let (one, other) = (first.clone(), second.clone());
+        let started = move |cx: &App| settled(&one, cx) && settled(&other, cx);
+        until(cx, "both servers started", started, move |cx| {
             first.update(cx, |v, cx| {
                 v.set_permission("fake", false, cx);
                 assert!(glyphs(v, cx).is_empty());
             });
             second.update(cx, |v, cx| v.open_workspace(PathBuf::from("/another"), cx));
-            after(cx, 200, move |_| {
+            let (one, other) = (revoked.clone(), switched.clone());
+            let stopped = move |_: &App| one.stops() > 0 && other.stops() > 0;
+            until(cx, "both sessions stopped", stopped, move |cx| {
                 assert_eq!((revoked.stops(), switched.stops()), (1, 1));
                 let _ = (first, second);
+                cx.quit();
             });
-            after(cx, 300, |cx| cx.quit());
         });
     });
 }
@@ -267,11 +327,15 @@ fn a_session_that_arrives_late_is_stopped() {
         let (release, held) = std::sync::mpsc::channel();
         *late.hold.lock().unwrap() = Some(held);
         let first = fixture(cx, late.clone(), true, "a.demo");
-        after(cx, 50, move |cx| {
+        let asked = late.clone();
+        let starting = move |_: &App| asked.starts() == 1;
+        until(cx, "the server was starting", starting, move |cx| {
             first.update(cx, |v, cx| v.stop_servers(cx));
             // Only now does the server finish starting.
             release.send(()).unwrap();
-            after(cx, 400, move |cx| {
+            let ended = late.clone();
+            let stopped = move |_: &App| ended.stops() > 0;
+            until(cx, "the late session was stopped", stopped, move |cx| {
                 assert_eq!((late.starts(), late.stops()), (1, 1));
                 drop(first);
                 cx.quit();
@@ -291,16 +355,21 @@ fn a_definition_opens_inside_the_workspace_and_is_only_named_outside() {
                 at: Position { line: 2, column: 1 },
             })
         };
-        after(cx, 100, move |cx| {
+        let starting = view.clone();
+        once_settled(cx, &starting, move |cx| {
             *log.target.lock().unwrap() = at("/elsewhere/lib.demo");
             view.update(cx, |v, cx| v.lsp_definition(0, cx));
-            after(cx, 100, move |cx| {
+            let asked = view.clone();
+            let noticed = move |cx: &App| asked.read(cx).notice.is_some();
+            until(cx, "the definition was named", noticed, move |cx| {
                 let notice = view.read(cx).notice.clone().unwrap();
                 assert!(notice.contains("/elsewhere/lib.demo"), "{notice}");
                 // In the open file, the cursor goes there.
                 *log.target.lock().unwrap() = at("a.demo");
                 view.update(cx, |v, cx| v.lsp_definition(0, cx));
-                after(cx, 100, move |cx| {
+                let asked = view.clone();
+                let moved = move |cx: &App| editor(asked.read(cx)).read(cx).selection() == (5..5);
+                until(cx, "the cursor went to the definition", moved, move |cx| {
                     assert_eq!(editor(view.read(cx)).read(cx).selection(), 5..5);
                     // Another file keeps the edited draft waiting, so nothing is asked.
                     *log.target.lock().unwrap() = at("other.demo");
@@ -308,7 +377,9 @@ fn a_definition_opens_inside_the_workspace_and_is_only_named_outside() {
                         editor(v).update(cx, |e, cx| e.type_text("x", cx));
                     });
                     // Asked once the edit was taken in, as a key press after typing is.
-                    after(cx, 10, move |cx| {
+                    let typed = view.clone();
+                    let taken = move |cx: &App| editor(typed.read(cx)).read(cx).modified();
+                    until(cx, "the edit was taken in", taken, move |cx| {
                         view.update(cx, |v, cx| v.lsp_definition(0, cx));
                         after(cx, 100, move |cx| {
                             let pending = view.read(cx).discard.clone();
@@ -329,10 +400,14 @@ fn hover_waits_for_a_rest_and_late_answers_are_dropped() {
         let log = Arc::new(Log::default());
         let view = fixture(cx, log.clone(), true, "a.demo");
         let here = gpui::point(px(10.), px(10.));
-        after(cx, 100, move |cx| {
+        let starting = view.clone();
+        once_settled(cx, &starting, move |cx| {
             view.update(cx, |v, cx| v.lsp_pointed(Some((5, here)), cx));
             assert!(view.read(cx).lsp.hover.is_none());
-            after(cx, 800, move |cx| {
+            let pointed = view.clone();
+            let shown = move |cx: &App| pointed.read(cx).lsp.hover.is_some();
+            until(cx, "the hover was shown", shown, move |cx| {
+                let (release_definition, held) = std::sync::mpsc::channel();
                 view.update(cx, |v, cx| {
                     assert_eq!(v.lsp.hover.as_ref().unwrap().text, "hover 2:1");
                     // Within the same word it stays; away from it, it goes.
@@ -341,24 +416,36 @@ fn hover_waits_for_a_rest_and_late_answers_are_dropped() {
                     v.lsp_pointed(None, cx);
                     assert!(v.lsp.hover.is_none());
                     // Answers for a file that was left never show.
-                    log.delay.store(300, Ordering::Relaxed);
+                    *log.hold.lock().unwrap() = Some(held);
                     *log.target.lock().unwrap() = Some(Location {
                         path: "/elsewhere/lib.demo".into(),
                         at: Position { line: 1, column: 0 },
                     });
                     v.lsp_definition(0, cx);
                 });
-                after(cx, 100, move |cx| {
+                let asked = log.clone();
+                let held_up = move |_: &App| asked.hold.lock().unwrap().is_none();
+                until(cx, "the definition was asked", held_up, move |cx| {
+                    let (release_hover, held) = std::sync::mpsc::channel();
+                    *log.hold.lock().unwrap() = Some(held);
                     open(&view, "b.demo", cx);
                     view.update(cx, |v, cx| v.lsp_pointed(Some((0, here)), cx));
-                    // The hover is asked at 500 ms and answers at 800.
-                    after(cx, 600, move |cx| {
+                    let asked = log.clone();
+                    let held_up = move |_: &App| asked.hold.lock().unwrap().is_none();
+                    until(cx, "the hover was asked", held_up, move |cx| {
                         open(&view, "c.demo", cx);
-                        after(cx, 500, move |cx| {
-                            let v = view.read(cx);
-                            assert!(v.lsp.hover.is_none() && v.notice.is_none());
-                            cx.quit();
-                        });
+                        release_definition.send(()).unwrap();
+                        release_hover.send(()).unwrap();
+                        let answered = move |_: &App| log.answered.load(Ordering::Relaxed) == 3;
+                        // Nothing may show: the late answers get time to arrive.
+                        let dropped = move |cx: &mut App| {
+                            after(cx, 500, move |cx| {
+                                let v = view.read(cx);
+                                assert!(v.lsp.hover.is_none() && v.notice.is_none());
+                                cx.quit();
+                            })
+                        };
+                        until(cx, "the late answers were given", answered, dropped);
                     });
                 });
             });
@@ -371,7 +458,8 @@ fn nothing_is_applied_to_a_text_the_server_did_not_get_and_it_is_sent_again() {
     gpui_platform::headless().run(|cx| {
         let log = Arc::new(Log::default());
         let view = fixture(cx, log.clone(), true, "a.demo");
-        after(cx, 100, move |cx| {
+        let starting = view.clone();
+        once_settled(cx, &starting, move |cx| {
             log.busy.store(true, Ordering::Relaxed);
             *log.target.lock().unwrap() = Some(Location {
                 path: "/elsewhere/lib.demo".into(),
@@ -380,7 +468,9 @@ fn nothing_is_applied_to_a_text_the_server_did_not_get_and_it_is_sent_again() {
             view.update(cx, |v, cx| {
                 editor(v).update(cx, |e, cx| e.type_text("x", cx));
             });
-            after(cx, 600, move |cx| {
+            let busy = log.clone();
+            let refused = move |_: &App| busy.refused.load(Ordering::Relaxed) > 0;
+            until(cx, "the text was refused", refused, move |cx| {
                 assert!(glyphs(view.read(cx), cx).is_empty());
                 let document = view.read(cx).lsp.document.as_ref().unwrap();
                 assert!(document.findings.is_empty());
@@ -389,7 +479,9 @@ fn nothing_is_applied_to_a_text_the_server_did_not_get_and_it_is_sent_again() {
                     let notice = view.read(cx).notice.clone().unwrap_or_default();
                     assert!(!notice.contains("/elsewhere"), "{notice}");
                     log.busy.store(false, Ordering::Relaxed);
-                    after(cx, 800, move |cx| {
+                    let free = log.clone();
+                    let taken = move |_: &App| sent(&free, "xone\ntwo\n");
+                    until(cx, "the text was sent again", taken, move |cx| {
                         let synced = log.synced.lock().unwrap().clone();
                         assert_eq!(synced.last().unwrap().1, "xone\ntwo\n");
                         assert_eq!(glyphs(view.read(cx), cx), [None, Some("✕"), None]);
@@ -443,12 +535,15 @@ fn a_dead_server_does_not_silence_the_one_beside_it() {
             true,
             "a.demo",
         );
-        after(cx, 100, move |cx| {
+        let starting = view.clone();
+        once_settled(cx, &starting, move |cx| {
             *dead.problem.lock().unwrap() = Some("dead: the server exited".into());
             view.update(cx, |v, cx| {
                 editor(v).update(cx, |e, cx| e.type_text("x", cx));
             });
-            after(cx, 600, move |cx| {
+            let heard = alive.clone();
+            let edited = move |_: &App| sent(&heard, "xone\ntwo\n");
+            until(cx, "the edit was sent", edited, move |cx| {
                 assert_eq!(
                     alive.synced.lock().unwrap().last().unwrap().1,
                     "xone\ntwo\n"
@@ -468,7 +563,8 @@ fn the_server_follows_drafts_between_file_windows() {
     gpui_platform::headless().run(|cx| {
         let log = Arc::new(Log::default());
         let view = fixture(cx, log.clone(), true, "a.demo");
-        after(cx, 100, move |cx| {
+        let starting = view.clone();
+        once_settled(cx, &starting, move |cx| {
             let (a, b) = (
                 Path::new(ROOT).join("a.demo"),
                 Path::new(ROOT).join("b.demo"),
@@ -495,19 +591,24 @@ fn the_server_follows_drafts_between_file_windows() {
 #[test]
 fn the_margin_is_redrawn_once_the_server_has_the_edited_text() {
     gpui_platform::headless().run(|cx| {
-        let view = fixture(cx, Arc::new(Log::default()), true, "a.demo");
-        after(cx, 100, move |cx| {
+        let log = Arc::new(Log::default());
+        let view = fixture(cx, log.clone(), true, "a.demo");
+        let starting = view.clone();
+        once_settled(cx, &starting, move |cx| {
             view.update(cx, |v, cx| {
                 editor(v).update(cx, |e, cx| e.type_text("x", cx));
             });
             // Past what the edit itself redraws, before the text is sent.
-            after(cx, 150, move |cx| {
+            let typed = view.clone();
+            let taken = move |cx: &App| editor(typed.read(cx)).read(cx).modified();
+            until(cx, "the edit was taken in", taken, move |cx| {
                 let redrawn = Arc::new(AtomicUsize::new(0));
                 let count = redrawn.clone();
                 let watch = cx.observe(&view, move |_, _| {
                     count.fetch_add(1, Ordering::Relaxed);
                 });
-                after(cx, 500, move |cx| {
+                let edited = move |_: &App| sent(&log, "xone\ntwo\n");
+                until(cx, "the edit was sent", edited, move |cx| {
                     assert_eq!(glyphs(view.read(cx), cx), [None, Some("✕"), None]);
                     assert!(redrawn.load(Ordering::Relaxed) > 0, "the marks stay hidden");
                     drop(watch);
@@ -524,7 +625,8 @@ fn a_rename_leaves_the_files_unsaved_and_is_refused_over_other_text() {
 
     gpui_platform::headless().run(|cx| {
         let view = fixture(cx, Arc::new(Log::default()), true, "a.demo");
-        after(cx, 100, move |cx| {
+        let starting = view.clone();
+        once_settled(cx, &starting, move |cx| {
             let renamed = |path: &str, before: &str| Renamed {
                 path: path.into(),
                 before: before.into(),
@@ -582,7 +684,9 @@ fn a_missing_linter_is_offered_for_its_files() {
                 assert!(v.ext.missing.is_empty(), "nothing was looked for");
             });
             open(&view, "api/Dockerfile.dev", cx);
-            after(cx, 100, move |cx| {
+            let looking = view.clone();
+            let found = move |cx: &App| !looking.read(cx).ext.missing.is_empty();
+            until(cx, "the linter was found missing", found, move |cx| {
                 view.update(cx, |v, cx| {
                     let offered = ("docker-lint", "hadolint", "get it", false);
                     assert_eq!(v.lsp_offered(), Some(offered));
@@ -604,7 +708,8 @@ fn a_missing_server_is_offered_only_when_it_can_be_installed_and_not_declined() 
     gpui_platform::headless().run(|cx| {
         let view = fixture(cx, Arc::new(Log::default()), false, "a.demo");
         // Quitting before the loop runs would leave it running.
-        after(cx, 100, move |cx| {
+        let starting = view.clone();
+        once_settled(cx, &starting, move |cx| {
             view.update(cx, |v, cx| {
                 assert!(v.lsp_offer(cx).is_none(), "nothing is known to be missing");
                 v.ext.missing = [("fake".to_string(), None)].into();
@@ -633,7 +738,8 @@ fn findings(v: &ReviewView) -> usize {
 fn a_server_left_out_is_stopped_and_all_brings_it_back() {
     gpui_platform::headless().run(|cx| {
         let (view, one, two) = two_servers(cx);
-        after(cx, 300, move |cx| {
+        let starting = view.clone();
+        once_settled(cx, &starting, move |cx| {
             view.update(cx, |v, cx| {
                 assert_eq!(v.lsp_choices(), ["one", "two"]);
                 assert_eq!(findings(v), 2);
@@ -642,16 +748,20 @@ fn a_server_left_out_is_stopped_and_all_brings_it_back() {
                 assert_eq!(v.lsp_status().as_deref(), Some("LSP: two"));
                 assert_eq!(v.unsaved[CHOICE], ".demo=two\n");
             });
-            after(cx, 100, move |cx| {
+            let out = one.clone();
+            let stopped = move |_: &App| out.stops() > 0;
+            until(cx, "the server left out stopped", stopped, move |cx| {
                 assert_eq!((one.stops(), two.stops()), (1, 0));
                 open(&view, "b.demo", cx);
-                after(cx, 300, move |cx| {
+                let starting = view.clone();
+                once_settled(cx, &starting, move |cx| {
                     assert_eq!(one.starts(), 1, "it stays out of other files");
                     view.update(cx, |v, cx| {
                         v.lsp_choose(None, cx);
                         assert_eq!(v.unsaved[CHOICE], "");
                     });
-                    after(cx, 300, move |cx| {
+                    let starting = view.clone();
+                    once_settled(cx, &starting, move |cx| {
                         assert_eq!((one.starts(), two.starts()), (2, 1));
                         assert_eq!(findings(view.read(cx)), 2);
                         cx.quit();
@@ -670,15 +780,18 @@ fn a_remembered_choice_never_starts_the_others_unless_it_is_gone() {
         set_stored(".demo=gone\n.other=one\n");
         let (all, first, second) = two_servers(cx);
         set_stored(".demo=two\n");
-        after(cx, 300, move |cx| {
+        let (chosen, gone) = (kept.clone(), all.clone());
+        let started = move |cx: &App| settled(&chosen, cx) && settled(&gone, cx);
+        until(cx, "the chosen servers started", started, move |cx| {
             assert_eq!((one.starts(), two.starts()), (0, 1));
             set_stored(".demo=gone\n.other=one\n");
             open(&all, "b.demo", cx);
-            after(cx, 300, move |_| {
+            let reopened = all.clone();
+            once_settled(cx, &reopened, move |cx| {
                 assert_eq!((first.starts(), second.starts()), (1, 1));
                 drop((kept, all));
+                cx.quit();
             });
-            after(cx, 400, |cx| cx.quit());
         });
     });
 }
@@ -687,7 +800,8 @@ fn a_remembered_choice_never_starts_the_others_unless_it_is_gone() {
 fn a_single_server_leaves_nothing_to_choose() {
     gpui_platform::headless().run(|cx| {
         let view = fixture(cx, Arc::new(Log::default()), true, "a.demo");
-        after(cx, 100, move |cx| {
+        let starting = view.clone();
+        once_settled(cx, &starting, move |cx| {
             assert!(view.read(cx).lsp_choices().is_empty());
             cx.quit();
         });
