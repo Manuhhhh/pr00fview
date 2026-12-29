@@ -15,7 +15,19 @@ $program[$at] = 3
 
 $release = Join-Path $root 'dist\release'
 New-Item -ItemType Directory -Force $release | Out-Null
-Remove-Item (Join-Path $release 'Pr00fview-*') -ErrorAction SilentlyContinue
+Remove-Item (Join-Path $release 'Pr00fview-*'), (Join-Path $release 'COMMIT-*') -ErrorAction SilentlyContinue
+# The commit these files are built from, which ci/sign-release.sh compares with the other system's.
+# A `git archive` has no repository: it writes the commit into ci/source-commit.
+if (Test-Path (Join-Path $root '.git')) {
+    $changes = git -C $root status --porcelain
+    if ($LASTEXITCODE -ne 0) { throw 'git status failed' }
+    if ($changes) { throw 'uncommitted changes: commit them and build again' }
+    $commit = git -C $root rev-parse HEAD
+} else {
+    $commit = [IO.File]::ReadAllText((Join-Path $root 'ci\source-commit')).Trim()
+}
+if ($commit -notmatch '^[0-9a-f]{40}$') { throw "not a commit: $commit" }
+[IO.File]::WriteAllText((Join-Path $release 'COMMIT-windows'), "$commit`n")
 $manifest = [IO.File]::ReadAllText((Join-Path $root 'Cargo.toml'))
 if ($manifest -notmatch '(?ms)^\[workspace\.package\][^\[]*?^version *= *"([^"]+)"') { throw 'no version in Cargo.toml' }
 $version = $Matches[1]

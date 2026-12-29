@@ -123,7 +123,7 @@ all of them together, on the computer that has the key:
     cargo build --release --locked -p pr00fview     # on Windows, then ci\package-windows.ps1
     PR00FVIEW_SIGNING_KEY=~/.config/pr00fview-release-key bash ci/sign-release.sh target/appimage
 
-Attach every `Pr00fview-*` file, `SHA256SUMS` and `SHA256SUMS.sig` to the release.
+`dist\release\*` includes `COMMIT-windows`: signing refuses files of two commits. Attach every `Pr00fview-*` file, `SHA256SUMS` and `SHA256SUMS.sig` to the release.
 
 ### Linux AppImage
 
@@ -168,9 +168,9 @@ Projects on network drives have not been tried.
 
     RUSTUP_HOME="$PWD/.flint-local/rustup" rustup component add --toolchain nightly-2026-11-13 clippy
 
-That Clippy is newer than the pinned one that GitLab CI and Windows use, so each can report lints the other does not.
+That Clippy is newer than the pinned one that the GitHub workflows use, so each can report lints the other does not.
 
-Build output defaults to `target/flint/` unless you set `CARGO_TARGET_DIR`. A change that passes with Flint needs no second pass with Cargo. Cargo still builds where Flint is not installed: GitLab CI, the container of `make appimage` and Windows. Cargo uses the Rust version pinned in `rust-toolchain.toml` (1.100.1; GPUI needs 1.100 or newer).
+Build output defaults to `target/flint/` unless you set `CARGO_TARGET_DIR`. A change that passes with Flint needs no second pass with Cargo. Cargo still builds where Flint is not installed: the GitHub workflows, the container of `make appimage` and Windows. Cargo uses the Rust version pinned in `rust-toolchain.toml` (1.100.1; GPUI needs 1.100 or newer).
 
 Open a workspace and let Pr00fview find the files:
 

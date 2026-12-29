@@ -4,7 +4,7 @@
 # dependency-boundary architecture suite).
 #
 # Usage (from any directory):
-#   bash ci/quality.sh                          # online, as in GitLab CI
+#   bash ci/quality.sh                          # online, as in GitHub Actions
 #   CARGO_NET_OFFLINE=true bash ci/quality.sh   # offline; needs a warm cargo cache
 #   COMPILER=flint bash ci/quality.sh           # linted and tested with Flint, as `make ci` does
 #
@@ -54,6 +54,10 @@ cargo fmt --version >/dev/null 2>&1 || die "rustfmt component missing (cargo fmt
 echo "linted and tested with: $compiler"
 echo "toolchain: $(rustc --version) | $(cargo --version)"
 
+for tool in make python3 node; do
+  command -v "$tool" >/dev/null || die "$tool not found (see ci/README.md)"
+done
+
 if [[ "$(uname -s)" == Linux ]]; then
   command -v pkg-config >/dev/null || die "pkg-config not found (see ci/README.md, Linux native libraries)"
   for lib in freetype2 fontconfig xkbcommon xkbcommon-x11 wayland-client wayland-cursor x11 x11-xcb xcb; do
@@ -68,6 +72,10 @@ fi
 HOST="$(rustc -vV | sed -n 's/^host: //p')"
 
 run "flint launcher" bash ci/test-flint.sh
+run "make targets" bash ci/test-make.sh
+run "release signing" bash ci/test-sign-release.sh
+run "release version check" python3 -m unittest discover -s tests
+run "extensions" node --test ci/test-extensions.mjs
 run "fetch (locked, host target)" cargo fetch --locked --target "$HOST"
 run "fmt" cargo fmt --all --check
 run "clippy (workspace, all targets, deny warnings)" \

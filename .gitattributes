@@ -3,3 +3,5 @@
 *.cmd text eol=crlf
 # Captured terminal output.
 *.ansi -text
+# `git archive` writes the commit here, for ci/package-windows.ps1.
+ci/source-commit export-subst

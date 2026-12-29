@@ -1,0 +1,61 @@
+# The quality gate of ci/quality.sh on Linux, with the Cargo pinned in rust-toolchain.toml,
+# which is the compiler that builds the published files (see ci/README.md).
+name: linux
+
+on:
+  push:
+    branches: [develop, "release/**", main]
+  pull_request:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq
+      - run: >-
+          sudo apt-get install -y -qq --no-install-recommends
+          pkg-config build-essential
+          libfreetype-dev libfontconfig-dev
+          libxkbcommon-dev libxkbcommon-x11-dev
+          libwayland-dev
+          libx11-dev libx11-xcb-dev libxcb1-dev
+      # rust-toolchain.toml chooses the version and its components; rustup installs them.
+      - run: rustc -vV
+      - run: bash ci/quality.sh
+
+  # A release/<version> branch carries that version, above the one published in main.
+  release-version:
+    if: startsWith(github.ref, 'refs/heads/release/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          set -eu
+          base="$(mktemp)"
+          # Once main holds this commit the release is published: only its name is left to check.
+          if git merge-base --is-ancestor HEAD origin/main; then
+              printf '[workspace.package]\nversion = "0.0.0"\n' >"$base"
+          else
+              git show origin/main:Cargo.toml >"$base"
+          fi
+          python3 scripts/check_release_version.py Cargo.toml "$base" --expect "${GITHUB_REF_NAME#release/}"

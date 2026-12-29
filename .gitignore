@@ -4,3 +4,4 @@ target/
 /dist/
 /.flint-local
 .atl/
+__pycache__/
