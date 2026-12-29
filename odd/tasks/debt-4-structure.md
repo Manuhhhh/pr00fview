@@ -24,3 +24,4 @@ Route: one Pr00fview worker per task. Waves keep edit surfaces disjoint.
 - Not checked: Windows tests, popup placement by eye, make ci.
 - 2026-12-29: user approved finishing 189 ("dale"). Merged fb70263 (navigation, partial), 22e7857 (lsp), editor and session harness (dac2e6b..ff2267c), then `style: apply rustfmt` (9e7ad41). Final pr00fview, pr00fview-core, verify-core tests and lint pass.
 - 189 remaining: fixed step pauses of git_tests run() (400 ms), worktrees_tests run (350 ms) and notes_tests run_with (150 ms). Needs a decision: per-step predicates, or a cfg(test) idle signal.
+- 2026-12-29: user closed 189 ("Cerralo"): the three harness pauses stay; if one turns flaky, convert that file to per-step predicates.
