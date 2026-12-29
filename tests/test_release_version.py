@@ -18,14 +18,14 @@ def manifest(version):
 
 
 class CheckReleaseVersionTest(unittest.TestCase):
-    def run_check(self, candidate_text, base_text):
+    def run_check(self, candidate_text, base_text, *options):
         with tempfile.TemporaryDirectory() as tmp:
             candidate = pathlib.Path(tmp, "candidate.toml")
             base = pathlib.Path(tmp, "base.toml")
             candidate.write_text(candidate_text, encoding="utf-8")
             base.write_text(base_text, encoding="utf-8")
             return subprocess.run(
-                [sys.executable, str(SCRIPT), str(candidate), str(base)],
+                [sys.executable, str(SCRIPT), str(candidate), str(base), *options],
                 capture_output=True,
                 text=True,
                 timeout=30,
@@ -51,6 +51,16 @@ class CheckReleaseVersionTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(result.stdout, "")
         self.assertEqual(result.stderr, stderr)
+
+    def test_expected_version_of_the_release_branch(self):
+        for expected, exit_code, stderr in (
+            ("0.2.0", 0, ""),
+            ("0.3.0", 1, "FAIL: candidate 0.2.0 is not the expected 0.3.0\n"),
+        ):
+            with self.subTest(expected=expected):
+                result = self.run_check(manifest("0.2.0"), manifest("0.1.0"), "--expect", expected)
+                self.assertEqual(result.returncode, exit_code, result.stderr)
+                self.assertEqual(result.stderr, stderr)
 
     def test_pass_when_candidate_is_strictly_greater(self):
         self.assert_outcome("0.2.0", "0.1.0", 0)
