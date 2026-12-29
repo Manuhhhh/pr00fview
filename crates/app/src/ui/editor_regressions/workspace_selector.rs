@@ -1,4 +1,3 @@
-
 use std::sync::Mutex;
 
 use pr00fview_core::ports::recent::{Recent, RecentWorkspaces};

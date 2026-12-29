@@ -1,7 +1,7 @@
 //! The project search gathers one row per file, a batch at a time. The reading is faked.
 use super::*;
-use gpui::AsyncApp;
 use crate::ui::editor_regressions::plain_view;
+use gpui::AsyncApp;
 use pr00fview_core::ports::navigation::{Change, Match, Navigation};
 use std::{
     cell::RefCell,

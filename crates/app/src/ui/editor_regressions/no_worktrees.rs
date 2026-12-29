@@ -1,4 +1,3 @@
-
 use super::{NoGit, Path, PathBuf, io};
 use pr00fview_core::ports::worktree::*;
 

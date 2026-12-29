@@ -1,4 +1,3 @@
-
 use super::super::theme::{self, Face};
 use super::*;
 use pr00fview_core::ports::picture::{Picture, Pictures};

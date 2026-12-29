@@ -1,4 +1,3 @@
-
 use super::*;
 use std::sync::{Mutex, mpsc};
 
@@ -95,21 +94,33 @@ fn a_file_is_shown_before_its_verdicts_are_judged_again() {
         once(cx, &view.clone(), "it is judged again", first, move |cx| {
             look(&view, &calls, &seen, cx);
             release.send(()).unwrap();
-            once(cx, &view.clone(), "the verdict is current", judged, move |cx| {
-                look(&view, &calls, &seen, cx);
-                // A disk recheck does not wait either.
-                view.update(cx, |v, cx| v.recheck_disk(cx));
-                let asked = calls.clone();
-                let again = move |_: &ReviewView| asked.load(Ordering::SeqCst) == 2;
-                once(cx, &view.clone(), "the recheck judges", again, move |cx| {
+            once(
+                cx,
+                &view.clone(),
+                "the verdict is current",
+                judged,
+                move |cx| {
                     look(&view, &calls, &seen, cx);
-                    release.send(()).unwrap();
-                    once(cx, &view.clone(), "it is current again", judged, move |cx| {
+                    // A disk recheck does not wait either.
+                    view.update(cx, |v, cx| v.recheck_disk(cx));
+                    let asked = calls.clone();
+                    let again = move |_: &ReviewView| asked.load(Ordering::SeqCst) == 2;
+                    once(cx, &view.clone(), "the recheck judges", again, move |cx| {
                         look(&view, &calls, &seen, cx);
-                        cx.quit();
+                        release.send(()).unwrap();
+                        once(
+                            cx,
+                            &view.clone(),
+                            "it is current again",
+                            judged,
+                            move |cx| {
+                                look(&view, &calls, &seen, cx);
+                                cx.quit();
+                            },
+                        );
                     });
-                });
-            });
+                },
+            );
         });
     });
     assert_eq!(
@@ -127,29 +138,47 @@ fn a_file_is_shown_before_its_verdicts_are_judged_again() {
 fn rejudgements_asked_meanwhile_run_once() {
     let seen = with_blocked_refresh(|view, release, seen, calls, cx| {
         view.update(cx, |v, cx| v.open_target(0, cx));
-        once(cx, &view.clone(), "the first open ends", |_| true, move |cx| {
-            view.update(cx, |v, cx| v.open_target(0, cx));
-            once(cx, &view.clone(), "the second open ends", |_| true, move |cx| {
+        once(
+            cx,
+            &view.clone(),
+            "the first open ends",
+            |_| true,
+            move |cx| {
                 view.update(cx, |v, cx| v.open_target(0, cx));
-                let asked = calls.clone();
-                let asked = move |_: &ReviewView| asked.load(Ordering::SeqCst) == 1;
-                once(cx, &view.clone(), "the third open ends", asked, move |cx| {
-                    look(&view, &calls, &seen, cx);
-                    // The overtaken answer is dropped: still not current.
-                    release.send(()).unwrap();
-                    let count = calls.clone();
-                    let next = move |_: &ReviewView| count.load(Ordering::SeqCst) == 2;
-                    once(cx, &view.clone(), "the one asked meanwhile runs", next, move |cx| {
-                        look(&view, &calls, &seen, cx);
-                        release.send(()).unwrap();
-                        once(cx, &view.clone(), "it is current", judged, move |cx| {
+                once(
+                    cx,
+                    &view.clone(),
+                    "the second open ends",
+                    |_| true,
+                    move |cx| {
+                        view.update(cx, |v, cx| v.open_target(0, cx));
+                        let asked = calls.clone();
+                        let asked = move |_: &ReviewView| asked.load(Ordering::SeqCst) == 1;
+                        once(cx, &view.clone(), "the third open ends", asked, move |cx| {
                             look(&view, &calls, &seen, cx);
-                            cx.quit();
+                            // The overtaken answer is dropped: still not current.
+                            release.send(()).unwrap();
+                            let count = calls.clone();
+                            let next = move |_: &ReviewView| count.load(Ordering::SeqCst) == 2;
+                            once(
+                                cx,
+                                &view.clone(),
+                                "the one asked meanwhile runs",
+                                next,
+                                move |cx| {
+                                    look(&view, &calls, &seen, cx);
+                                    release.send(()).unwrap();
+                                    once(cx, &view.clone(), "it is current", judged, move |cx| {
+                                        look(&view, &calls, &seen, cx);
+                                        cx.quit();
+                                    });
+                                },
+                            );
                         });
-                    });
-                });
-            });
-        });
+                    },
+                );
+            },
+        );
     });
     assert_eq!(
         seen,

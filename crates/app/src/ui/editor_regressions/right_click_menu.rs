@@ -1,4 +1,3 @@
-
 use super::super::editor_menu::Entry;
 use super::*;
 
