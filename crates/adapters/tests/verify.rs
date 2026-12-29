@@ -322,7 +322,10 @@ fn hung_check_times_out_fails_every_theorem_and_kills_its_children() {
     let error = run.diagnostics.error.expect("timeout is reported");
     assert!(error.contains("timed out after"), "{error}");
     let pid = fs::read_to_string(&pidfile).unwrap();
-    std::thread::sleep(Duration::from_millis(300));
+    let killed = Instant::now() + Duration::from_secs(5);
+    while alive(pid.trim()) && Instant::now() < killed {
+        std::thread::yield_now();
+    }
     assert!(!alive(pid.trim()), "grandchild {pid} survived the timeout");
 }
 

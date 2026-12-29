@@ -111,7 +111,9 @@ while True:
                 first[doc["uri"]] = ("bad old\n", doc["version"])
             continue
         if mode == "stall":
-            time.sleep(1)
+            # Reads nothing more until the test says so.
+            while not os.path.exists("release"):
+                time.sleep(0.01)
         docs[doc["uri"]] = (doc["text"], doc["version"])
         diagnostics(doc["uri"])
     elif method == "textDocument/didChange":
@@ -504,6 +506,7 @@ fn a_text_the_server_was_too_busy_to_get_is_sent_when_given_again() {
         n += 1;
         assert!(n < 5_000, "the outbox never filled");
     };
+    fs::write(setup.workspace.join("release"), "").unwrap();
     wait(|| session.sync(file, &lost).ok());
     wait(|| {
         setup

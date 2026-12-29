@@ -6,6 +6,31 @@ use verify_core::project_prefs::ProviderPrefs;
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
+/// A project folder that holds only its own `flint` launcher, removed on drop.
+pub(crate) struct LocalFlint {
+    base: PathBuf,
+}
+
+impl LocalFlint {
+    pub(crate) fn new() -> Self {
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let base = std::env::temp_dir().join(format!("pr00fview-flint-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("flint"), "").unwrap();
+        Self { base }
+    }
+
+    pub(crate) fn root(&self) -> PathBuf {
+        self.base.clone()
+    }
+}
+
+impl Drop for LocalFlint {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
 /// A copy of the T0 sample project and a configuration directory, both in a fresh temp
 /// directory that is removed on drop.
 pub(crate) struct Example {

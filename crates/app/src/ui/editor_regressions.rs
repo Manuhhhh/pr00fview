@@ -651,11 +651,16 @@ fn a_slow_statement_answer_never_replaces_a_newer_file() {
             target_at(&root, "src/slow.rs"),
             target_at(&root, "src/fast.rs"),
         ];
+        let (release, held) = std::sync::mpsc::channel();
+        let held = std::sync::Mutex::new(held);
         let services = services_with(
             Arc::new(|_| Ok(review_with("t"))),
-            Arc::new(|_, target| {
+            Arc::new(move |_, target| {
                 if target.module == "src/slow.rs" {
-                    std::thread::sleep(Duration::from_millis(600));
+                    held.lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(10))
+                        .expect("the newer answer was shown");
                     Ok(statement_check("slow", StatementState::Changed))
                 } else {
                     Ok(statement_check("fast", StatementState::Unchanged))
@@ -670,6 +675,12 @@ fn a_slow_statement_answer_never_replaces_a_newer_file() {
             if !switched && entity.read(cx).current == Some(0) {
                 switched = true;
                 entity.update(cx, |v, cx| v.open_target(1, cx));
+            }
+            // The slow answer is let out only once the newer one is on screen.
+            let shown = matches!(&entity.read(cx).statements,
+                StatementsView::Ready(ready) if ready.check.names == ["fast"]);
+            if shown {
+                let _ = release.send(());
             }
         })
         .detach();

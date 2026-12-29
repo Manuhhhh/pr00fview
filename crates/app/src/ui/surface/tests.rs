@@ -1104,22 +1104,34 @@ fn only_the_grammars_asked_for_last_are_used_and_they_are_read_once() {
                 services.activation = None;
                 let source = services.extensions.as_mut().unwrap();
                 let (read, used, loads) = (source.load.clone(), used.clone(), loads.clone());
+                let (release, held) = std::sync::mpsc::channel();
+                let held = Mutex::new(held);
                 source.load = Arc::new(move |activation| {
                     let on = activation.active(&data_id("icons"));
                     // The first one asked for ends last.
-                    std::thread::sleep(Duration::from_millis(if on { 200 } else { 0 }));
+                    if on {
+                        held.lock()
+                            .unwrap()
+                            .recv_timeout(Duration::from_secs(10))
+                            .expect("the second load ended");
+                    }
                     *loads.lock().unwrap() += 1;
                     let used = used.clone();
-                    crate::ui::LoadedExtensions {
+                    let loaded = crate::ui::LoadedExtensions {
                         grammars: Some(Arc::new(move || used.lock().unwrap().push(on))),
                         ..read(activation)
+                    };
+                    if !on {
+                        release.send(()).unwrap();
                     }
+                    loaded
                 });
                 v.reload_extensions(cx);
                 v.ext.activation.set(&data_id("icons"), Scope::Off);
                 v.reload_extensions(cx);
             }),
-            Box::new(move |_, _, _| *times.lock().unwrap() >= 2),
+            // Both ran, and the newest one was taken.
+            Box::new(move |v, _, _| *times.lock().unwrap() >= 2 && !v.ext.reloading),
             once(|_, _, _| std::thread::sleep(Duration::from_millis(100))),
             once(move |v, _, _| {
                 assert!(!v.ext.reloading, "it is read again and again");
