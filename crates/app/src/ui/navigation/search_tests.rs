@@ -1,5 +1,6 @@
 //! The project search gathers one row per file, a batch at a time. The reading is faked.
 use super::*;
+use gpui::AsyncApp;
 use crate::ui::editor_regressions::plain_view;
 use pr00fview_core::ports::navigation::{Change, Match, Navigation};
 use std::{
@@ -43,6 +44,24 @@ impl Navigation for Twice {
     }
 }
 
+/// Returns once `ready` holds, so the next step never runs before what it needs.
+pub(super) async fn wait_for(
+    view: &Entity<ReviewView>,
+    cx: &mut AsyncApp,
+    what: &str,
+    ready: impl Fn(&ReviewView) -> bool,
+) {
+    for _ in 0..1000 {
+        if view.read_with(cx, |v, _| ready(v)) {
+            return;
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
 #[test]
 fn every_batch_adds_its_files_to_the_results() {
     let seen = Rc::new(RefCell::new(None));
@@ -56,12 +75,10 @@ fn every_batch_adds_its_files_to_the_results() {
             v
         });
         cx.spawn(async move |cx| {
-            let timers = cx.background_executor().clone();
-            let pause = || timers.timer(Duration::from_millis(400));
             view.update(cx, |v, cx| v.index_files(cx));
-            pause().await;
+            wait_for(&view, cx, "the file index", |v| v.nav.listed.is_some()).await;
             view.update(cx, |v, cx| v.search_code("a".into(), cx));
-            pause().await;
+            wait_for(&view, cx, "the search to end", |v| !v.nav.searching).await;
             view.update(cx, |v, cx| {
                 *report.borrow_mut() = Some((
                     v.nav.results.len(),
@@ -119,14 +136,15 @@ fn the_explorer_follows_files_added_and_removed_by_other_programs() {
             v
         });
         cx.spawn(async move |cx| {
-            let timers = cx.background_executor().clone();
-            let pause = || timers.timer(Duration::from_millis(200));
             *service.0.lock().unwrap() = vec!["a".into(), "b".into()];
             view.update(cx, |v, cx| v.index_files(cx));
-            pause().await;
+            wait_for(&view, cx, "the file index", |v| v.nav.listed.is_some()).await;
             *service.0.lock().unwrap() = vec!["b".into(), "c".into()];
             view.update(cx, |v, cx| v.poll_files(cx));
-            pause().await;
+            wait_for(&view, cx, "the files to be listed again", |v| {
+                !v.nav.listing
+            })
+            .await;
             view.update(cx, |v, _| {
                 report
                     .borrow_mut()
@@ -182,8 +200,6 @@ fn build_folders_always_show_and_the_rest_of_the_hidden_only_when_chosen() {
             v
         });
         cx.spawn(async move |cx| {
-            let timers = cx.background_executor().clone();
-            let pause = || timers.timer(Duration::from_millis(200));
             let rows = |v: &mut ReviewView, _: &mut Context<ReviewView>| {
                 let shown: Vec<String> = v
                     .nav
@@ -194,17 +210,26 @@ fn build_folders_always_show_and_the_rest_of_the_hidden_only_when_chosen() {
                 report.borrow_mut().push(shown.join(" "));
             };
             view.update(cx, |v, cx| v.index_files(cx));
-            pause().await;
+            wait_for(&view, cx, "the file index", |v| v.nav.listed.is_some()).await;
             view.update(cx, rows);
             view.update(cx, |v, cx| v.toggle_folder("target".into(), cx));
-            pause().await;
+            wait_for(&view, cx, "the files to be listed again", |v| {
+                !v.nav.listing
+            })
+            .await;
             view.update(cx, rows);
             view.update(cx, |v, cx| v.choose_hidden_files(true, cx));
-            pause().await;
+            wait_for(&view, cx, "the files to be listed again", |v| {
+                !v.nav.listing
+            })
+            .await;
             view.update(cx, rows);
             // The setting outlives the view: leave it as it starts.
             view.update(cx, |v, cx| v.choose_hidden_files(false, cx));
-            pause().await;
+            wait_for(&view, cx, "the files to be listed again", |v| {
+                !v.nav.listing
+            })
+            .await;
             cx.update(|cx| cx.quit());
         })
         .detach();

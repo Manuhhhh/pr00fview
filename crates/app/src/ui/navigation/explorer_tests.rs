@@ -1,4 +1,5 @@
 //! The editor following what the explorer moves. The file operations are faked.
+use super::super::search_tests::wait_for;
 use super::*;
 use crate::ui::editor_regressions::plain_view;
 use std::{cell::RefCell, rc::Rc};
@@ -14,9 +15,7 @@ fn a_moved_file_keeps_its_draft_and_undo_brings_it_back() {
             v.open_document(None, root.join("a.txt"), None, cx)
         });
         cx.spawn(async move |cx| {
-            let timers = cx.background_executor().clone();
-            let pause = || timers.timer(Duration::from_millis(250));
-            pause().await;
+            wait_for(&view, cx, "the editor to open", |v| v.editor.is_some()).await;
             view.update(cx, |v, cx| {
                 let editor = v.editor.as_ref().unwrap().editor.clone();
                 editor.update(cx, |e, cx| e.type_text("-- ", cx));
@@ -27,8 +26,13 @@ fn a_moved_file_keeps_its_draft_and_undo_brings_it_back() {
                     .push(format!("{:?}", v.discard.take().unwrap()));
                 v.move_into("a.txt".into(), "sub".into(), cx);
             });
-            for _ in 0..2 {
-                pause().await;
+            for path in ["sub/a.txt", "a.txt"] {
+                wait_for(&view, cx, path, |v| {
+                    v.editor.as_ref().is_some_and(|d| {
+                        d.path.strip_prefix(v.root.as_ref().unwrap()) == Ok(Path::new(path))
+                    })
+                })
+                .await;
                 view.update(cx, |v, cx| {
                     let draft = v.editor.as_ref().unwrap();
                     report.borrow_mut().push(format!(
@@ -66,23 +70,24 @@ fn each_file_operation_is_announced_and_the_notice_leaves_by_itself() {
         let root = PathBuf::from("explorer-workspace");
         let view = cx.new(|cx| plain_view(&root, "theorem", cx));
         cx.spawn(async move |cx| {
-            let timers = cx.background_executor().clone();
-            let pause = || timers.timer(Duration::from_millis(250));
             let shown = |v: &ReviewView| {
                 let toasts = &v.nav.explorer.toasts;
                 toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>()
             };
-            pause().await;
             view.update(cx, |v, cx| v.move_into("a.txt".into(), "sub".into(), cx));
-            pause().await;
+            wait_for(&view, cx, "the move to be announced", |v| {
+                !v.nav.explorer.toasts.is_empty()
+            })
+            .await;
             view.update(cx, |v, cx| {
                 report.borrow_mut().push(shown(v));
                 v.move_into("sub".into(), "sub/inner".into(), cx);
                 report.borrow_mut().push(shown(v));
             });
-            timers
-                .timer(TOAST_LIFETIME + Duration::from_millis(500))
-                .await;
+            wait_for(&view, cx, "the notices to leave", |v| {
+                v.nav.explorer.toasts.is_empty()
+            })
+            .await;
             view.update(cx, |v, _| report.borrow_mut().push(shown(v)));
             cx.update(|cx| cx.quit());
         })

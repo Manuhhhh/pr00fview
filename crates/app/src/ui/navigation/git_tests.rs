@@ -1,6 +1,7 @@
 //! The comparison of the Git panel: which change it shows, how the list follows it, and how
 //! the working side shares the draft of the editor. Repository and disk are faked.
 use super::super::settings::GitTab;
+use super::search_tests::wait_for;
 use super::*;
 use crate::ui::editor_regressions::plain_view;
 use crate::ui::theme::ink;
@@ -1812,8 +1813,7 @@ fn the_checks_and_comments_of_the_open_request_are_drawn() {
         });
         cx.spawn(async move |cx| {
             let window: gpui::WindowHandle<ReviewView> = open.await.expect("window");
-            let timers = cx.background_executor().clone();
-            let wait = || timers.timer(Duration::from_millis(400));
+            let view = window.entity(cx).expect("view");
             window
                 .update(cx, |v, _, cx| {
                     v.nav.panel = Some(Panel::Git);
@@ -1821,14 +1821,25 @@ fn the_checks_and_comments_of_the_open_request_are_drawn() {
                     v.show_git_tab(GitTab::Pulls, cx);
                 })
                 .unwrap();
-            wait().await;
+            wait_for(&view, cx, "the requests to be listed", |v| {
+                v.nav.git.pulls.listed.is_some()
+            })
+            .await;
             window
                 .update(cx, |v, _, cx| {
                     v.nav.git.pulls.selected = Some(pull.number);
                     v.load_feedback(pull.clone(), cx);
                 })
                 .unwrap();
-            wait().await;
+            wait_for(&view, cx, "the feedback to load", |v| {
+                v.nav
+                    .git
+                    .pulls
+                    .feedback
+                    .as_ref()
+                    .is_some_and(|f| !f.loading)
+            })
+            .await;
             window
                 .update(cx, |v, _, cx| {
                     for item in v.nav.git.pulls.feedback.as_ref().unwrap().items() {
