@@ -202,6 +202,8 @@ file gets a window of its own in the files bar and the project stays as it is; a
 is read and saved in its own folder, without language servers. With no window running, a new one
 opens the most recent project that holds the first file, otherwise the last one, and then the files.
 
+`pr00fview --help` prints every form of the command line and `pr00fview --version` the version; both exit with 0 and open no window. An unknown option, or a command line that fits no form, prints the usage and exits with 2. A path that starts with a dash is written `./-name`. Paths need not be valid UTF-8; the rest of the arguments must be.
+
 The windows are reached through sockets in `$XDG_RUNTIME_DIR/pr00fview` (or
 `/tmp/pr00fview-<user id>`), a folder only your user can enter. A message is the path of an
 existing file, and nothing else can be asked through it.
