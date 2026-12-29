@@ -1,5 +1,4 @@
 
-use super::gathered_panel::later;
 use super::*;
 use std::sync::{Mutex, mpsc};
 
@@ -30,7 +29,7 @@ fn with_blocked_refresh(
         );
         services.refresh = Arc::new(move |_| {
             counted.fetch_add(1, Ordering::SeqCst);
-            let _ = gate.lock().unwrap().recv_timeout(Duration::from_secs(1));
+            let _ = gate.lock().unwrap().recv_timeout(Duration::from_secs(10));
             Some(vec![grade("a.spec", Vec::new())])
         });
         let root = PathBuf::from("slow-rejudge-workspace");
@@ -47,7 +46,7 @@ fn with_blocked_refresh(
             });
         });
         script(view.clone(), release, report, calls, cx);
-        stop_after(cx, 900, |_| {});
+        stop_after(cx, 30_000, |_| {});
         cx.on_app_quit(move |_| {
             let _ = &view;
             async {}
@@ -67,21 +66,48 @@ fn look(view: &Entity<ReviewView>, calls: &AtomicUsize, seen: &RefCell<Seen>, cx
     ));
 }
 
+/// Runs `step` once the file is open and `ready` holds.
+fn once(
+    cx: &mut App,
+    view: &Entity<ReviewView>,
+    what: &'static str,
+    ready: impl Fn(&ReviewView) -> bool + 'static,
+    step: impl FnOnce(&mut App) + 'static,
+) {
+    let view = view.clone();
+    let holds = move |cx: &mut App| {
+        let v = view.read(cx);
+        opened(v) && ready(v)
+    };
+    when(cx, what, holds, step);
+}
+
+fn judged(v: &ReviewView) -> bool {
+    !v.session.rejudging()
+}
+
 #[test]
 fn a_file_is_shown_before_its_verdicts_are_judged_again() {
     let seen = with_blocked_refresh(|view, release, seen, calls, cx| {
         view.update(cx, |v, cx| v.open_target(0, cx));
-        later(cx, 150, move |cx| {
+        let asked = calls.clone();
+        let first = move |_: &ReviewView| asked.load(Ordering::SeqCst) == 1;
+        once(cx, &view.clone(), "it is judged again", first, move |cx| {
             look(&view, &calls, &seen, cx);
             release.send(()).unwrap();
-            later(cx, 150, move |cx| {
+            once(cx, &view.clone(), "the verdict is current", judged, move |cx| {
                 look(&view, &calls, &seen, cx);
                 // A disk recheck does not wait either.
                 view.update(cx, |v, cx| v.recheck_disk(cx));
-                later(cx, 150, move |cx| {
+                let asked = calls.clone();
+                let again = move |_: &ReviewView| asked.load(Ordering::SeqCst) == 2;
+                once(cx, &view.clone(), "the recheck judges", again, move |cx| {
                     look(&view, &calls, &seen, cx);
                     release.send(()).unwrap();
-                    later(cx, 150, move |cx| look(&view, &calls, &seen, cx));
+                    once(cx, &view.clone(), "it is current again", judged, move |cx| {
+                        look(&view, &calls, &seen, cx);
+                        cx.quit();
+                    });
                 });
             });
         });
@@ -101,18 +127,25 @@ fn a_file_is_shown_before_its_verdicts_are_judged_again() {
 fn rejudgements_asked_meanwhile_run_once() {
     let seen = with_blocked_refresh(|view, release, seen, calls, cx| {
         view.update(cx, |v, cx| v.open_target(0, cx));
-        later(cx, 100, move |cx| {
+        once(cx, &view.clone(), "the first open ends", |_| true, move |cx| {
             view.update(cx, |v, cx| v.open_target(0, cx));
-            later(cx, 100, move |cx| {
+            once(cx, &view.clone(), "the second open ends", |_| true, move |cx| {
                 view.update(cx, |v, cx| v.open_target(0, cx));
-                later(cx, 100, move |cx| {
+                let asked = calls.clone();
+                let asked = move |_: &ReviewView| asked.load(Ordering::SeqCst) == 1;
+                once(cx, &view.clone(), "the third open ends", asked, move |cx| {
                     look(&view, &calls, &seen, cx);
                     // The overtaken answer is dropped: still not current.
                     release.send(()).unwrap();
-                    later(cx, 150, move |cx| {
+                    let count = calls.clone();
+                    let next = move |_: &ReviewView| count.load(Ordering::SeqCst) == 2;
+                    once(cx, &view.clone(), "the one asked meanwhile runs", next, move |cx| {
                         look(&view, &calls, &seen, cx);
                         release.send(()).unwrap();
-                        later(cx, 150, move |cx| look(&view, &calls, &seen, cx));
+                        once(cx, &view.clone(), "it is current", judged, move |cx| {
+                            look(&view, &calls, &seen, cx);
+                            cx.quit();
+                        });
                     });
                 });
             });

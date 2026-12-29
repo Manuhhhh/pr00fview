@@ -306,14 +306,14 @@ fn an_outside_change_reloads_the_theorem_list_of_an_open_lean_file() {
         });
         let driven = view.clone();
         cx.spawn(async move |cx| {
-            let wait = std::time::Duration::from_millis(300);
-            cx.background_executor().timer(wait).await;
+            let listed = |cx: &mut App| driven.read(cx).nav.catalog.visible.len();
+            until(cx, "the theorem is listed", |cx| listed(cx) == 1).await;
             driven.update(cx, |v, cx| {
                 report.borrow_mut().0 = v.nav.catalog.visible.len();
                 *files.0.lock().unwrap() = "a\nb".into();
                 v.recheck_disk(cx);
             });
-            cx.background_executor().timer(wait).await;
+            until(cx, "the new theorem is listed", |cx| listed(cx) == 2).await;
             driven.update(cx, |v, _| {
                 report.borrow_mut().1 = v.nav.catalog.visible.len()
             });

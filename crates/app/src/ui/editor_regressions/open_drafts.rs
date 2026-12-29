@@ -17,9 +17,7 @@ fn with_open_draft(steps: Vec<Step>) {
         view.update(cx, |v, cx| v.open_target(0, cx));
         cx.spawn(async move |cx| {
             for step in steps {
-                cx.background_executor()
-                    .timer(Duration::from_millis(300))
-                    .await;
+                until(cx, "the file is open", |cx| opened(view.read(cx))).await;
                 cx.update(|cx| step(&view, cx));
             }
             cx.update(|cx| cx.quit());
@@ -147,22 +145,24 @@ fn a_failed_open_never_makes_the_next_one_drop_the_draft() {
         let view = cx.new(|cx| test_view(services, &root, targets, cx));
         view.update(cx, |v, cx| v.open_target(0, cx));
         cx.spawn(async move |cx| {
-            let wait = || cx.background_executor().timer(Duration::from_millis(300));
-            wait().await;
+            let settled = async |cx: &mut gpui::AsyncApp| {
+                until(cx, "the open ended", |cx| opened(view.read(cx))).await;
+            };
+            settled(cx).await;
             cx.update(|cx| {
                 let draft = view.read(cx).editor.as_ref().unwrap().editor.clone();
                 draft.update(cx, |e, cx| e.type_text("// edited\n", cx));
             });
-            wait().await;
+            settled(cx).await;
             cx.update(|cx| {
                 view.update(cx, |v, cx| {
                     v.windows.replacing = true;
                     v.open_target(1, cx);
                 });
             });
-            wait().await;
+            settled(cx).await;
             cx.update(|cx| view.update(cx, |v, cx| v.open_target(2, cx)));
-            wait().await;
+            settled(cx).await;
             cx.update(|cx| {
                 let v = view.read(cx);
                 *report.borrow_mut() = Some(v.unsaved_file(cx));

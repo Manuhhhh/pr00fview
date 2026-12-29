@@ -649,6 +649,11 @@ pub(super) fn when(
     .detach();
 }
 
+/// The open file is loaded and nothing is being opened or saved.
+pub(super) fn opened(v: &ReviewView) -> bool {
+    v.activity == Activity::Idle && !v.open_pending() && v.editor.is_some()
+}
+
 /// Ends the app after `ms` so a test cannot hang; `finish` runs first.
 pub(super) fn stop_after(cx: &mut App, ms: u64, finish: impl FnOnce(&mut App) + 'static) {
     let timer = cx.background_executor().timer(Duration::from_millis(ms));
