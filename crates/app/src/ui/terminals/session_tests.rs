@@ -4080,22 +4080,19 @@ fn each_agent_has_its_own_icon_and_a_shell_the_terminal_one() {
     });
 }
 
-thread_local! {
-    /// The AI choices as every window reads them from disk.
-    static CHOICES: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
-}
+/// The AI choices as every window reads them from disk, written from another thread.
+static CHOICES: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 fn choices_on_disk(
-    change: Option<(pr00fview_core::domain::agent::AiFeature, bool)>,
+    changes: &[(pr00fview_core::domain::agent::AiFeature, bool)],
 ) -> io::Result<String> {
     use pr00fview_core::domain::agent::AiFeature;
-    CHOICES.with_borrow_mut(|stored| {
-        if let Some((feature, on)) = change {
-            let before = stored.clone();
-            *stored = AiFeature::stored(|f| if f == feature { on } else { f.chosen(&before) });
-        }
-        Ok(stored.clone())
-    })
+    let mut stored = CHOICES.lock().unwrap();
+    for &(feature, on) in changes {
+        let before = stored.clone();
+        *stored = AiFeature::stored(|f| if f == feature { on } else { f.chosen(&before) });
+    }
+    Ok(stored.clone())
 }
 
 #[test]
@@ -4109,14 +4106,25 @@ fn blocking_holds_whatever_another_window_chose_and_drops_what_waits() {
         );
         services.ai_choices = choices_on_disk;
         let view = cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx));
-        view.update(cx, blocking_script);
-        stop_after(cx, 50, |_| {});
+        let host = view.update(cx, blocking_script);
+        let unblock = cx.background_executor().timer(Duration::from_millis(100));
+        let switch_off = cx.background_executor().timer(Duration::from_millis(200));
+        let said = cx.background_executor().timer(Duration::from_millis(300));
+        cx.spawn(async move |cx| {
+            unblock.await;
+            cx.update(|cx| view.update(cx, |v, cx| blocked_then_allowed(v, &host, cx)));
+            switch_off.await;
+            cx.update(|cx| view.update(cx, |v, cx| switched_off_yolo(v, &host, cx)));
+            said.await;
+            cx.update(|_| switched_off_in_settings(&host));
+        })
+        .detach();
+        stop_after(cx, 400, |_| {});
     });
 }
 
-fn blocking_script(v: &mut ReviewView, cx: &mut Context<ReviewView>) {
+fn blocking_script(v: &mut ReviewView, cx: &mut Context<ReviewView>) -> FakeHost {
     use crate::ui::commands::Level;
-    use pr00fview_core::domain::agent::AiFeature;
     let (host, _) = connected(v, cx);
     let entry = |id, running| CommandEntry {
         declaration: Declaration {
@@ -4145,17 +4153,30 @@ fn blocking_script(v: &mut ReviewView, cx: &mut Context<ReviewView>) {
     // This window last read them off; another one has allowed them since.
     crate::ui::ai::set_stored("commands=off");
     v.choose_level(Level::Blocked, cx);
-    let stored = choices_on_disk(None).unwrap();
+    host
+}
+
+fn blocked_then_allowed(v: &mut ReviewView, host: &FakeHost, cx: &mut Context<ReviewView>) {
+    use crate::ui::commands::Level;
+    use pr00fview_core::domain::agent::AiFeature;
+    let stored = choices_on_disk(&[]).unwrap();
     assert!(!AiFeature::Commands.enabled(&stored), "{stored}");
     let stop = |id| Command::Commands(CommandAction::Stop(id));
     assert_eq!(host.asked(), [stop(2)]);
 
     // Switching them off in Settings ends yolo, which would resume by itself.
     v.choose_level(Level::Ask, cx);
+}
+
+fn switched_off_yolo(v: &mut ReviewView, host: &FakeHost, cx: &mut Context<ReviewView>) {
+    use pr00fview_core::domain::agent::AiFeature;
     v.terminals.commands.clear();
     v.terminals.yolo = true;
     host.asked();
     v.toggle_feature(AiFeature::Commands, cx);
+}
+
+fn switched_off_in_settings(host: &FakeHost) {
     assert_eq!(
         host.asked(),
         [Command::Commands(CommandAction::Yolo(false))]

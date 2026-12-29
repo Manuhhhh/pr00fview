@@ -5969,8 +5969,8 @@ fn the_ai_page_stores_each_switch_and_edits_the_instructions_within_their_limit(
             };
             services.worker_instructions = || Ok(Some("Skip reviews.".into()));
             services.orchestrator_instructions = || Ok(Some("Ask first.".into()));
-            services.ai_choices = |change| {
-                if let Some((feature, on)) = change {
+            services.ai_choices = |changes| {
+                for (feature, on) in changes {
                     let chosen = format!("{feature:?}={on}");
                     STORED.lock().unwrap().push(("choice".into(), chosen));
                 }

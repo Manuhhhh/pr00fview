@@ -5,7 +5,7 @@ use super::backdrop::render_image;
 use super::settings::{reduced_motion, zf, zpx};
 use super::style::row;
 use super::theme::{self, Face, Swatch, ink};
-use super::{Context, ReviewView, ai, localize, tr};
+use super::{Context, ReviewView, ai, tr};
 use gpui::{
     Animation, AnimationExt, AnyElement, Div, FontWeight, ObjectFit, RenderImage, SharedString,
     Stateful, StyledImage, TextRun, Window, div, ease_in_out, ease_out_quint, img,
@@ -242,32 +242,27 @@ impl ReviewView {
     }
 
     pub(super) fn choose_experience(&mut self, level: Experience, cx: &mut Context<Self>) {
-        if level == experience() {
-            return;
-        }
-        for feature in AiFeature::ALL {
-            match (self.services.ai_choices)(Some((feature, level.ai()))) {
-                Ok(stored) => ai::set_stored(&stored),
-                Err(e) => {
-                    self.notice = Some(localize!(
-                        "No se pudo guardar la preferencia: {e}",
-                        "Could not save preference: {e}"
-                    ));
-                    cx.notify();
+        self.change_ai(cx, move |_, _| {
+            if level == experience() {
+                return None;
+            }
+            let changes = AiFeature::ALL.map(|feature| (feature, level.ai()));
+            let then = move |v: &mut Self, stored: bool, cx: &mut Context<Self>| {
+                if !stored {
                     return;
                 }
-            }
-        }
-        if !level.ai() {
-            self.end_commands(cx);
-        }
-        AGENTS_FRONT.set(level.agents_in_front());
-        let front = match level.agents_in_front() {
-            true => FRONT_AGENTS,
-            false => FRONT_CODE,
-        };
-        self.persist(FRONT, front.into(), cx);
-        cx.notify();
+                if !level.ai() {
+                    v.end_commands(cx);
+                }
+                AGENTS_FRONT.set(level.agents_in_front());
+                let front = match level.agents_in_front() {
+                    true => FRONT_AGENTS,
+                    false => FRONT_CODE,
+                };
+                v.persist(FRONT, front.into(), cx);
+            };
+            Some((changes.to_vec(), Box::new(then)))
+        });
     }
 
     /// With agents in front their terminals cover the window; otherwise it stays as
@@ -1233,9 +1228,9 @@ mod tests {
                     Ok(())
                 };
                 services.ai_choices =
-                    |change| {
+                    |changes| {
                         let mut stored = CHOICES.lock().unwrap();
-                        if let Some((feature, on)) = change {
+                        for &(feature, on) in changes {
                             *stored = AiFeature::stored(|f| {
                                 if f == feature { on } else { f.chosen(&stored) }
                             });
@@ -1276,21 +1271,43 @@ mod tests {
                 assert_eq!(offered_agents().len(), Agent::ALL.len() * 2 + 1);
 
                 v.choose_experience(Experience::NoAi, cx);
-                assert_eq!(experience(), Experience::NoAi);
-                // Neither a row says of an agent nor a new worktree starts one.
-                assert_eq!(said(v), (false, 0));
-                assert_eq!(offered_agents(), [None]);
-                let stored = CHOICES.lock().unwrap().clone();
-                for feature in AiFeature::ALL {
-                    assert!(!feature.chosen(&stored), "{feature:?}");
-                }
-                assert!(v.terminals.agent(1).is_none());
-
-                v.choose_experience(Experience::OnlyAi, cx);
-                assert_eq!(experience(), Experience::OnlyAi);
-                assert_eq!(*CHOICES.lock().unwrap(), "");
-                assert!(v.terminals.agent(1).is_some());
             });
+            let written = cx.background_executor().timer(Duration::from_millis(100));
+            let again = cx.background_executor().timer(Duration::from_millis(200));
+            let shown = view.clone();
+            cx.spawn(async move |cx| {
+                written.await;
+                cx.update(|cx| {
+                    shown.update(cx, |v, cx| {
+                        let id = v.terminals.sessions.all()[0].id;
+                        let said = |v: &ReviewView| {
+                            let session = v.terminals.sessions.get(id).unwrap();
+                            let agent = v.terminals.session_agent(session);
+                            (agent.is_some(), v.terminals.session_working(session))
+                        };
+                        assert_eq!(experience(), Experience::NoAi);
+                        // Neither a row says of an agent nor a new worktree starts one.
+                        assert_eq!(said(v), (false, 0));
+                        assert_eq!(offered_agents(), [None]);
+                        let stored = CHOICES.lock().unwrap().clone();
+                        for feature in AiFeature::ALL {
+                            assert!(!feature.chosen(&stored), "{feature:?}");
+                        }
+                        assert!(v.terminals.agent(1).is_none());
+
+                        v.choose_experience(Experience::OnlyAi, cx);
+                    })
+                });
+                again.await;
+                cx.update(|cx| {
+                    shown.update(cx, |v, _| {
+                        assert_eq!(experience(), Experience::OnlyAi);
+                        assert_eq!(*CHOICES.lock().unwrap(), "");
+                        assert!(v.terminals.agent(1).is_some());
+                    })
+                });
+            })
+            .detach();
             let timer = cx.background_executor().timer(Duration::from_millis(400));
             cx.spawn(async move |cx| {
                 timer.await;
@@ -1310,6 +1327,114 @@ mod tests {
         };
         assert_eq!(last(FRONT), Some("agents"));
         assert_eq!(stored.iter().filter(|(n, _)| n != FRONT).count(), 0);
+    }
+
+    type Writes = Mutex<Vec<(std::thread::ThreadId, Vec<(AiFeature, bool)>)>>;
+
+    /// Runs `script`, then `check` once what it left in the background is done.
+    fn settled(
+        services: fn(&mut crate::ui::Services),
+        script: fn(&mut ReviewView, &mut Context<ReviewView>),
+        check: fn(&mut ReviewView),
+    ) {
+        let done = std::rc::Rc::new(Cell::new(false));
+        let ran = done.clone();
+        gpui_platform::headless().run(move |cx| {
+            let view = cx.new(|cx| {
+                let mut view = plain_view(Path::new("welcome-ai"), "", cx);
+                services(Arc::get_mut(&mut view.services).unwrap());
+                view
+            });
+            set_stored(None);
+            ai::set_stored("");
+            view.update(cx, script);
+            let timer = cx.background_executor().timer(Duration::from_millis(400));
+            cx.spawn(async move |cx| {
+                timer.await;
+                cx.update(|cx| {
+                    view.update(cx, |v, _| check(v));
+                    ran.set(true);
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+        assert!(done.get());
+    }
+
+    #[test]
+    fn a_level_is_written_off_the_ui_thread_in_one_call_and_choices_keep_their_order() {
+        static WRITES: Writes = Mutex::new(Vec::new());
+        static UI: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
+        static ON_DISK: Mutex<String> = Mutex::new(String::new());
+        settled(
+            |services| {
+                services.ai_choices =
+                    |changes| {
+                        let mut stored = ON_DISK.lock().unwrap();
+                        if !changes.is_empty() {
+                            let writer = std::thread::current().id();
+                            WRITES.lock().unwrap().push((writer, changes.to_vec()));
+                        }
+                        for &(feature, on) in changes {
+                            *stored = AiFeature::stored(|f| {
+                                if f == feature { on } else { f.chosen(&stored) }
+                            });
+                        }
+                        Ok(stored.clone())
+                    };
+            },
+            |v, cx| {
+                *UI.lock().unwrap() = Some(std::thread::current().id());
+                // The second choice is made before the first is on disk.
+                v.choose_experience(Experience::NoAi, cx);
+                v.choose_experience(Experience::CodeAndAi, cx);
+                v.toggle_feature(AiFeature::Close, cx);
+                v.toggle_feature(AiFeature::Close, cx);
+                v.toggle_feature(AiFeature::Notify, cx);
+            },
+            |_| {
+                let writes = WRITES.lock().unwrap();
+                let ui = UI.lock().unwrap().unwrap();
+                assert!(writes.iter().all(|(writer, _)| *writer != ui));
+                let sizes: Vec<_> = writes.iter().map(|(_, c)| c.len()).collect();
+                let all = AiFeature::ALL.len();
+                assert_eq!(sizes, [all, all, 1, 1, 1]);
+                assert_eq!(experience(), Experience::CodeAndAi);
+                assert!(ai::enabled(AiFeature::Close));
+                assert!(!ai::enabled(AiFeature::Notify));
+                assert_eq!(*ON_DISK.lock().unwrap(), "notify=off");
+            },
+        );
+    }
+
+    #[test]
+    fn a_choice_that_cannot_be_written_is_said_and_not_applied() {
+        static FRONTS: Mutex<usize> = Mutex::new(0);
+        let failing = |services: &mut crate::ui::Services| {
+            services.ai_choices = |_| Err(std::io::Error::other("disk full"));
+            services.save_preference = |_, _| {
+                *FRONTS.lock().unwrap() += 1;
+                Ok(())
+            };
+        };
+        let said = |v: &mut ReviewView| {
+            let notice = v.notice.take().unwrap_or_default();
+            assert!(notice.contains("disk full"), "{notice}");
+            assert_eq!(experience(), Experience::CodeAndAi);
+            assert!(ai::enabled(AiFeature::Close));
+        };
+        settled(
+            failing,
+            |v, cx| v.choose_experience(Experience::NoAi, cx),
+            said,
+        );
+        settled(
+            failing,
+            |v, cx| v.toggle_feature(AiFeature::Close, cx),
+            said,
+        );
+        assert_eq!(*FRONTS.lock().unwrap(), 0);
     }
 
     #[test]

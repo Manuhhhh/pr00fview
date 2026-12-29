@@ -81,7 +81,15 @@ impl Starter {
     }
 }
 
+/// What to store, and what follows once told whether it was stored.
+pub(super) type AiWrite = (
+    Vec<(AiFeature, bool)>,
+    Box<dyn FnOnce(&mut ReviewView, bool, &mut Context<ReviewView>)>,
+);
+
 thread_local! {
+    /// Closed once the last change of the AI choices asked for is done.
+    static LAST_CHANGE: RefCell<Option<smol::channel::Receiver<()>>> = const { RefCell::new(None) };
     static CHOSEN_AGENT: Cell<Option<Starter>> = const { Cell::new(None) };
 }
 
@@ -215,23 +223,67 @@ impl ReviewView {
     }
 
     pub(super) fn toggle_feature(&mut self, feature: AiFeature, cx: &mut Context<Self>) {
-        // Written at once rather than queued: a small file, and what the other windows
-        // chose has to be read in the same step.
-        match (self.services.ai_choices)(Some((feature, !enabled(feature)))) {
-            Ok(stored) => {
-                set_stored(&stored);
-                if !enabled(AiFeature::Commands) {
-                    self.end_commands(cx);
+        self.change_ai(cx, move |_, _| {
+            let then = |v: &mut Self, stored: bool, cx: &mut Context<Self>| {
+                if stored && !enabled(AiFeature::Commands) {
+                    v.end_commands(cx);
                 }
-            }
-            Err(e) => {
-                self.notice = Some(localize!(
-                    "No se pudo guardar la preferencia: {e}",
-                    "Could not save preference: {e}"
-                ));
-            }
-        }
-        cx.notify();
+            };
+            Some((vec![(feature, !enabled(feature))], Box::new(then)))
+        });
+    }
+
+    /// Changes AI choices with the write off the UI thread. One change runs at a time: `decide`
+    /// is called once the ones asked for before are stored, at once when there is none.
+    pub(super) fn change_ai(
+        &mut self,
+        cx: &mut Context<Self>,
+        decide: impl FnOnce(&mut Self, &mut Context<Self>) -> Option<AiWrite> + 'static,
+    ) {
+        let save = self.services.ai_choices;
+        let (done, next) = smol::channel::bounded::<()>(1);
+        let before = LAST_CHANGE.replace(Some(next));
+        let step = match before.filter(|before| !before.is_closed()) {
+            Some(before) => Err((before, decide)),
+            None => match decide(self, cx) {
+                Some(write) => Ok(write),
+                None => return,
+            },
+        };
+        cx.spawn(async move |this, cx| {
+            // Dropped on every way out, which lets the next change start.
+            let _done = done;
+            let (changes, then) = match step {
+                Ok(write) => write,
+                Err((before, decide)) => {
+                    // Nothing is sent: it ends when the change before drops its end.
+                    before.recv().await.ok();
+                    match this.update(cx, decide) {
+                        Ok(Some(write)) => write,
+                        _ => return,
+                    }
+                }
+            };
+            let saved = cx
+                .background_executor()
+                .spawn(async move { save(&changes) })
+                .await;
+            this.update(cx, |v, cx| {
+                match &saved {
+                    Ok(stored) => set_stored(stored),
+                    Err(e) => {
+                        v.notice = Some(localize!(
+                            "No se pudo guardar la preferencia: {e}",
+                            "Could not save preference: {e}"
+                        ));
+                    }
+                }
+                then(v, saved.is_ok(), cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     #[cfg(all(test, target_os = "linux"))]
@@ -253,7 +305,7 @@ impl ReviewView {
 
     /// Shows what is stored now, as another window may have changed it.
     pub(super) fn load_ai_choices(&mut self) {
-        if let Ok(stored) = (self.services.ai_choices)(None) {
+        if let Ok(stored) = (self.services.ai_choices)(&[]) {
             set_stored(&stored);
         }
     }
