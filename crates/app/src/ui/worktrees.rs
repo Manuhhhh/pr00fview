@@ -7,12 +7,17 @@ use pr00fview_core::{
     domain::agent::AiFeature,
     ports::worktree::{CreateError, Left, Loss, Plan, RemoveError, Worktree},
 };
-use std::time::Duration;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::mpsc,
+    time::Duration,
+};
 
 /// Nobody is typing any more.
 const TYPING: Duration = Duration::from_millis(150);
-/// What the programs of a closed terminal get to end before their folder goes.
-const ENDING: Duration = Duration::from_millis(800);
+/// How long the service has to say that the programs of the closed terminals ended, longer
+/// than it gives them before it kills them.
+const ENDING: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 8 });
 
 #[derive(Default)]
 pub(super) struct Worktrees {
@@ -22,6 +27,31 @@ pub(super) struct Worktrees {
     /// What a creation left when its sheet was closed already, and why it failed: the next
     /// sheet of that folder offers to remove it.
     unseen: Option<(PathBuf, String, Left)>,
+    /// Closed tabs of each folder whose programs are not known to have ended. They keep
+    /// the folder through every try to remove it.
+    unconfirmed: HashMap<PathBuf, Unconfirmed>,
+}
+
+#[derive(Default)]
+struct Unconfirmed {
+    tabs: HashSet<u64>,
+    /// The removal under way, until it gives up.
+    waiting: Option<mpsc::Sender<()>>,
+}
+
+impl Worktrees {
+    /// The service said that nothing of `tab` runs anymore.
+    pub(super) fn tab_closed(&mut self, tab: u64) {
+        self.unconfirmed.retain(|_, folder| {
+            folder.tabs.remove(&tab);
+            let remain = !folder.tabs.is_empty();
+            if !remain && let Some(waiting) = folder.waiting.take() {
+                // Nobody listens once the removal gave up.
+                let _ = waiting.send(());
+            }
+            remain
+        });
+    }
 }
 
 /// One worktree of the list.
@@ -638,9 +668,13 @@ impl ReviewView {
                     Err(e) => Some(e),
                 };
                 let sessions = v.sessions_in(&folder);
+                // Closed by an earlier try, and not told gone since.
+                let earlier: Vec<u64> = (v.worktrees.unconfirmed.get(&folder))
+                    .map(|u| u.tabs.iter().copied().collect())
+                    .unwrap_or_default();
                 if let Some(why) = refused {
                     v.worktree_removed(&folder, Err(why), here, cx);
-                } else if !sessions.is_empty() && v.cannot_end() {
+                } else if !(sessions.is_empty() && earlier.is_empty()) && v.cannot_end() {
                     let why = tr(
                         "No hay conexión con las terminales para cerrar las de esa carpeta",
                         "The terminals are not connected, so those of that folder cannot be closed",
@@ -648,10 +682,24 @@ impl ReviewView {
                     let why = RemoveError::Git(why.into());
                     v.worktree_removed(&folder, Err(why), here, cx);
                 } else {
-                    let wait = match sessions.is_empty() {
-                        true => Duration::ZERO,
-                        false => ENDING,
-                    };
+                    let tabs: HashSet<u64> = sessions
+                        .iter()
+                        .filter_map(|(id, _)| v.terminals.sessions.get(*id))
+                        .flat_map(|s| s.tabs.iter().map(|t| t.id))
+                        .collect();
+                    // The service may never have got it.
+                    for &tab in &earlier {
+                        v.terminals
+                            .command(pr00fview_core::ports::terminal::Command::Close { tab });
+                    }
+                    let ended = (!(tabs.is_empty() && earlier.is_empty())).then(|| {
+                        let (waiting, ended) = mpsc::channel();
+                        let unconfirmed = v.worktrees.unconfirmed.entry(folder.clone());
+                        let unconfirmed = unconfirmed.or_default();
+                        unconfirmed.tabs.extend(tabs);
+                        unconfirmed.waiting = Some(waiting);
+                        ended
+                    });
                     for (id, _) in sessions {
                         v.close_terminal(id, cx);
                     }
@@ -659,7 +707,15 @@ impl ReviewView {
                     v.work_worktrees(
                         number,
                         move |services| {
-                            std::thread::sleep(wait);
+                            if let Some(ended) = ended
+                                && ended.recv_timeout(ENDING).is_err()
+                            {
+                                let why = tr(
+                                    "Sus terminales no confirmaron que terminaron, así que la carpeta se conservó",
+                                    "Its terminals did not confirm that they ended, so the folder was kept",
+                                );
+                                return Err(RemoveError::Git(why.into()));
+                            }
                             services.worktrees.remove(&from, &folder, &loss)
                         },
                         move |v, done, here, cx| {

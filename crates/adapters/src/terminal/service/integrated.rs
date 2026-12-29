@@ -936,7 +936,7 @@ impl Service {
     }
 
     /// A process of `agent` for the tab `name`, and the serial that tells what it reports.
-    fn spawn_agent(
+    pub(super) fn spawn_agent(
         &mut self,
         name: &Name,
         agent: Agent,
@@ -977,7 +977,10 @@ impl Service {
                 },
             )
         });
-        started.map(|session| (serial, Box::new(session) as Box<dyn AgentSession>))
+        started.map(|session| {
+            self.agent_processes.push((name.clone(), session.running()));
+            (serial, Box::new(session) as Box<dyn AgentSession>)
+        })
     }
 
     /// Asks the agent of `name` to forget the prompt at `at` of its conversation and all

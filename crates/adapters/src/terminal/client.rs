@@ -33,6 +33,9 @@ const FIRST_RETRY: Duration = Duration::from_millis(300);
 const LAST_RETRY: Duration = Duration::from_secs(5);
 /// The wait before looking for a service that was ended on purpose.
 const AFTER_SHUTDOWN: Duration = Duration::from_secs(10);
+/// Longer than a service takes to kill what a closed tab ran, agents included, for one
+/// that does not tell when it did.
+const OLD_CLOSING: Duration = Duration::from_secs(6);
 /// Longer than the service takes to start or answer.
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -64,6 +67,8 @@ pub(super) struct Client {
     /// It starts a chat with the model and effort asked for.
     agent_tuning: bool,
     profile_resume: bool,
+    /// It tells when a closed tab's processes are gone.
+    closed: bool,
     /// Each session keeps a profile of its own.
     session_profiles: bool,
     agent_mode: bool,
@@ -143,6 +148,7 @@ impl Client {
             agent_resume: false,
             agent_tuning: false,
             profile_resume: false,
+            closed: false,
             session_profiles: false,
             agent_mode: false,
             command_kinds: false,
@@ -267,6 +273,7 @@ impl Client {
         self.command_kinds = welcome["command_kinds"] == true;
         self.supports_ask_on_connect = welcome["ask_on_connect"] == true;
         self.shutdown = welcome["shutdown"] == true;
+        self.closed = welcome["closed"] == true;
         self.acp_profiles = welcome["acp_profiles"] == true;
         self.native_agents = welcome["native_agents"]
             .as_array()
@@ -506,6 +513,25 @@ impl Client {
             _ => {}
         }
         self.request(&command);
+        // Only what was sent ends: without a connection nothing is said.
+        if let Command::Close { tab } = command
+            && matches!(self.connection, Connection::Up { .. })
+            && !self.closed
+        {
+            self.tell_closed_later(tab);
+        }
+    }
+
+    fn tell_closed_later(&self, tab: u64) {
+        let outbox = self.outbox.clone();
+        thread::spawn(move || {
+            thread::sleep(OLD_CLOSING);
+            let mut outbox = outbox.lock().unwrap_or_else(PoisonError::into_inner);
+            outbox.updates.push(Update::Closed(tab));
+            if let Some(wake) = &outbox.wake {
+                wake();
+            }
+        });
     }
 
     fn received(&mut self, generation: u64, value: &Value) {

@@ -418,6 +418,23 @@ fn without_trust_the_hook_does_not_run_and_what_a_failure_left_can_be_removed() 
     );
 }
 
+/// The service says the processes of every tab it was asked to close are gone.
+fn told_closed(host: &Host) -> Step {
+    let host = host.clone();
+    step(move |v, _, cx| {
+        let tabs: Vec<u64> = (host.0.lock().unwrap().iter())
+            .filter_map(|c| match c {
+                Command::Close { tab } => Some(*tab),
+                _ => None,
+            })
+            .collect();
+        assert!(!tabs.is_empty(), "nothing was closed");
+        let closed = tabs.into_iter().map(Update::Closed);
+        host.1.lock().unwrap().extend(closed);
+        v.poll_terminals(cx);
+    })
+}
+
 fn ask_remove() -> Step {
     step(|v, _, cx| {
         let Some(Ok(rows)) = &sheet(v).rows else {
@@ -443,7 +460,8 @@ fn a_removal_is_asked_first_ends_its_terminals_and_is_dropped_when_something_cha
         let sent = host.0.lock().unwrap();
         sent.iter().any(|c| matches!(c, Command::Close { .. }))
     };
-    let (before, after) = (host.clone(), host.clone());
+    let (before, after, told) = (host.clone(), host.clone(), host.clone());
+    let early = removed.clone();
     run(
         repo,
         host,
@@ -465,7 +483,11 @@ fn a_removal_is_asked_first_ends_its_terminals_and_is_dropped_when_something_cha
             }),
             ask_remove(),
             step(|v, _, cx| v.remove_worktree(cx)),
-            step(|_, _, _| std::thread::sleep(ENDING)),
+            step(move |v, _, _| {
+                // The folder stays while the processes of its terminals may still run.
+                assert!(early.done().is_empty() && sheet(v).busy);
+            }),
+            told_closed(&told),
             step(move |v, _, _| {
                 assert_eq!(
                     removed.done(),
@@ -513,9 +535,11 @@ fn a_worktree_with_changes_is_not_even_asked_about_and_one_of_the_list_opens_its
 
 #[test]
 fn removing_the_one_it_was_opened_from_leaves_the_list_working() {
+    let host = Host::default();
+    let told = host.clone();
     run(
         Arc::new(Repo::default()),
-        Host::default(),
+        host,
         vec![
             step(|v, w, cx| {
                 let tree = tree("/w/web-worktrees/agent", "agent", false);
@@ -525,13 +549,69 @@ fn removing_the_one_it_was_opened_from_leaves_the_list_working() {
             }),
             ask_remove(),
             step(|v, _, cx| v.remove_worktree(cx)),
-            step(|_, _, _| std::thread::sleep(ENDING)),
+            told_closed(&told),
             step(|v, w, cx| {
                 assert_eq!(sheet(v).base, Path::new("/w/web"));
                 assert!(matches!(&sheet(v).rows, Some(Ok(rows)) if rows.len() == 1));
                 assert!(v.worktrees_key("escape", w, cx) && v.worktrees.open.is_none());
                 // Its terminal is gone: the keys go to the window.
                 assert!(v.focus.is_focused(w));
+            }),
+        ],
+    );
+}
+
+#[test]
+fn a_worktree_stays_until_its_closed_terminals_are_told_gone() {
+    let (repo, host) = (Arc::new(Repo::default()), Host::default());
+    let (first, again, offline, last) = (repo.clone(), repo.clone(), repo.clone(), repo.clone());
+    let (resent, told, link, back) = (host.clone(), host.clone(), host.clone(), host.clone());
+    let says = |host: Host, link: Link| {
+        step(move |v, _, cx| {
+            host.1.lock().unwrap().push(Update::Link(link));
+            v.poll_terminals(cx);
+        })
+    };
+    let remove = || step(|v, _, cx| v.remove_worktree(cx));
+    let wait = || step(|_, _, _| std::thread::sleep(ENDING));
+    run(
+        repo,
+        host,
+        vec![
+            step(|v, w, cx| v.open_worktrees(w, cx)),
+            ask_remove(),
+            remove(),
+            wait(),
+            step(move |v, _, _| {
+                assert!(first.done().is_empty() && !sheet(v).busy);
+                let why = sheet(v).error.as_ref().expect("the reason");
+                assert!(why.contains("confirm"), "{why}");
+                assert!(v.terminals.sessions.is_empty());
+            }),
+            // Without a listed terminal the next try waits all the same, and asks again.
+            ask_remove(),
+            remove(),
+            step(move |v, _, _| {
+                assert!(again.done().is_empty() && sheet(v).busy);
+                let sent = resent.0.lock().unwrap();
+                let closes = sent.iter().filter(|c| matches!(c, Command::Close { .. }));
+                assert_eq!(closes.count(), 2);
+            }),
+            wait(),
+            says(link, Link::Reconnecting),
+            ask_remove(),
+            remove(),
+            step(move |v, _, _| {
+                assert!(offline.done().is_empty() && !sheet(v).busy);
+                assert!(sheet(v).error.is_some());
+            }),
+            says(back, Link::Connected),
+            ask_remove(),
+            remove(),
+            told_closed(&told),
+            step(move |v, _, _| {
+                assert_eq!(last.done().len(), 1);
+                assert!(sheet(v).error.is_none() && !sheet(v).busy);
             }),
         ],
     );
@@ -547,9 +627,11 @@ fn what_fails_after_the_sheet_is_closed_is_told() {
     };
     let repo = failing();
     let done = repo.clone();
+    let host = Host::default();
+    let told = host.clone();
     run(
         repo,
-        Host::default(),
+        host,
         vec![
             step(|v, w, cx| v.open_worktrees(w, cx)),
             ask_remove(),
@@ -557,7 +639,7 @@ fn what_fails_after_the_sheet_is_closed_is_told() {
                 v.remove_worktree(cx);
                 v.close_worktrees(w, cx);
             }),
-            step(|_, _, _| std::thread::sleep(ENDING)),
+            told_closed(&told),
             step(move |v, _, _| {
                 // It was confirmed: closing the sheet does not take that back.
                 assert_eq!(done.done().len(), 1);

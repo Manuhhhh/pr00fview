@@ -131,6 +131,14 @@ impl Drop for Session {
     }
 }
 
+impl Session {
+    /// Upgrades while the process, or what it started, may still be running.
+    pub(crate) fn running(&self) -> std::sync::Weak<dyn std::any::Any + Send + Sync> {
+        let process: std::sync::Weak<Process> = Arc::downgrade(&self.process);
+        process
+    }
+}
+
 impl AgentSession for Session {
     fn prompt(&self, text: &str) {
         let _ = self.orders.try_send(Order::Prompt(text.into()));

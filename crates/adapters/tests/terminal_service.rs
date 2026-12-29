@@ -630,6 +630,42 @@ fn a_service_of_another_version_is_reported_and_left_alone() {
     assert!(sandbox.services().is_empty());
 }
 
+/// A service from before closed tabs were told still ends them, so the window waits for it.
+#[test]
+fn a_service_that_tells_no_closed_tabs_is_given_the_time_to_end_them() {
+    let sandbox = Sandbox::new();
+    let folder = sandbox.socket().parent().unwrap().to_path_buf();
+    fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
+    let listener = UnixListener::bind(sandbox.socket()).unwrap();
+    let older = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        read_reply(&mut stream);
+        frame(&mut stream, r#"{"welcome":2}"#);
+        let mut rest = Vec::new();
+        let _ = stream.read_to_end(&mut rest);
+    });
+    let (_, host) = sandbox.window("c");
+    // Not sent to anyone: nothing may say it ended.
+    host.send(Command::Close { tab: 9 });
+    host.send(Command::Connect);
+    let mut seen = Seen::default();
+    seen.until(&host, "the connection", |s| {
+        s.updates
+            .iter()
+            .any(|u| matches!(u, Update::Link(Link::Connected)))
+    });
+    let asked = Instant::now();
+    host.send(Command::Close { tab: 1 });
+    seen.until(&host, "the closed tab", |s| {
+        s.updates.iter().any(|u| matches!(u, Update::Closed(1)))
+    });
+    // Longer than the service takes to kill what ignores the hang-up, agents included.
+    assert!(asked.elapsed() > Duration::from_secs(4));
+    assert!(!seen.updates.iter().any(|u| matches!(u, Update::Closed(9))));
+    drop(host);
+    older.join().unwrap();
+}
+
 impl Seen {
     /// The last thing said about the agent of a tab.
     fn agent(&self, tab: u64) -> Option<Presence> {
