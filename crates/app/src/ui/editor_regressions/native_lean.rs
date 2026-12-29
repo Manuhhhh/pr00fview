@@ -1,4 +1,4 @@
-use super::gathered_panel::{later, many};
+use super::gathered_panel::many;
 use super::*;
 use pr00fview_core::{
     application::panel::Layout as PanelLayout,
