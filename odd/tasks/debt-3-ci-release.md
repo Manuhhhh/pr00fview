@@ -22,3 +22,4 @@ Branch `chore/debt-3` from `develop`. Inline, sequential (files overlap). ask-on
 - Base checks green before change: unittest (12), test-make.sh, test-extensions.mjs (17).
 - Checks after change: test-sign-release.sh, test-make.sh, unittest (13) green; `git archive` of a commit fills ci/source-commit. Not run: workflows on GitHub, package-windows.ps1 on Windows, `make appimage`, full `make ci`.
 - Risk: item 5 (CI, release).
+- Independent verifier: S1-S6 pass; two minor defects (published-release branch name, stale local main in docs) fixed and rechecked.
