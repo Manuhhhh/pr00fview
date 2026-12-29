@@ -1,7 +1,7 @@
 # Quality gates (`ci/quality.sh`)
 
-One script runs every quality gate, locally and in GitLab: toolchain preflight, the launcher
-check (`ci/test-flint.sh`), locked fetch, rustfmt check, clippy with warnings denied, and the
+One script runs every quality gate, locally and in GitLab: toolchain preflight, the launcher,
+Make, release version and extension checks, locked fetch, rustfmt check, clippy with warnings denied, and the
 workspace tests, which include the dependency-boundary architecture suite. GitLab runs it as the `quality` job in `.gitlab-ci.yml`.
 
 ## Quick path
@@ -18,6 +18,9 @@ workspace tests, which include the dependency-boundary architecture suite. GitLa
 | Step | Command | Catches |
 |------|---------|---------|
 | Preflight | `cargo fmt --version`, `cargo clippy --version` (`./flint clippy --version` with Flint), `pkg-config --exists …` | Missing components or native libraries, before any build |
+| Launcher and Make | `bash ci/test-flint.sh`, `bash ci/test-make.sh` | The `./flint` launcher and the Make targets |
+| Release version check | `python3 -m unittest discover -s tests` | `scripts/check_release_version.py` |
+| Extensions | `node --test ci/test-extensions.mjs` | The providers of `extensions/`, over recorded tool output |
 | Fetch | `cargo fetch --locked --target <host>` | `Cargo.lock` drift; a cache that is missing offline |
 | Format | `cargo fmt --all --check` | Formatting |
 | Clippy | `cargo clippy --workspace --all-targets --locked -- -D warnings` (`./flint clippy …` with Flint) | Lints in libs, tests and benches. No `allow` waivers are used |
@@ -53,6 +56,8 @@ GPUI and its `-sys` dependencies need these Debian packages. The preflight check
 | `libwayland-dev` | `wayland-client`, `wayland-cursor` | Wayland windowing |
 | `libx11-dev`, `libx11-xcb-dev`, `libxcb1-dev` | `x11`, `x11-xcb`, `xcb` | X11 windowing |
 | `pkg-config`, `build-essential` | (tools) | Probing and the C linker |
+
+The gate also needs `make`, Python 3.11 or newer and Node.js.
 
 The preflight runs only on Linux.
 

@@ -98,7 +98,14 @@ cp "$gate" ci/quality.sh
 cp flint rustc
 cp flint pkg-config
 echo 'echo launcher-checked' > ci/test-flint.sh
-bash ci/quality.sh | grep -x 'launcher-checked' >/dev/null
+cp flint python3
+cp flint node
+echo 'echo make-checked' > ci/test-make.sh
+bash ci/quality.sh >out
+for step in launcher-checked make-checked 'python3 <-m> <unittest> <discover> <-s> <tests>' \
+    'node <--test> <ci/test-extensions.mjs>'; do
+    grep -qxF "$step" out
+done
 tests() { bash ci/quality.sh | grep -x '[a-z]* <test>.*'; }
 [ "$(tests)" = 'cargo <test> <--workspace> <--locked>' ]
 [ "$(COMPILER=cargo tests)" = 'cargo <test> <--workspace> <--locked>' ]
