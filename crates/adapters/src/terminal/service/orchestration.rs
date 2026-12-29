@@ -833,7 +833,7 @@ impl Service {
                 continue;
             }
             if let Some(terminal) = self.terminals.get_mut(&to) {
-                terminal.typed_text(&text);
+                terminal.prompt.typed_text(&text);
             }
             self.messages.remove(index);
         }
@@ -861,7 +861,7 @@ impl Service {
             return false;
         }
         // Until the agent shows it or its turn starts, another line would land on this one.
-        terminal.draft = Some(Draft::Submitted);
+        terminal.prompt.submitted();
         terminal.typed = Instant::now();
         if terminal.emulator.follow_input() {
             self.redraw(name);

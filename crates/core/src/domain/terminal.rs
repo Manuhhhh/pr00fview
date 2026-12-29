@@ -1,4 +1,5 @@
 //! The list of terminals: names, folders, tabs, states, filtering and selection. Pure rules.
+pub mod prompt_state;
 
 use super::agent::Agent;
 use std::collections::{BTreeMap, BTreeSet};

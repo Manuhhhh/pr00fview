@@ -1,4 +1,5 @@
 use super::*;
+use pr00fview_core::domain::terminal::prompt_state::Draft;
 use std::sync::mpsc::Receiver;
 
 struct Fixture {
@@ -121,9 +122,13 @@ impl Fixture {
 
     fn untouched(&mut self) {
         let terminal = self.terminal();
-        assert!(terminal.draft.is_none());
-        assert_eq!(terminal.message.as_deref(), Some(""));
-        assert!(!terminal.escaped && !terminal.backslash && !terminal.doubtful);
+        assert!(terminal.prompt.draft().is_none());
+        assert_eq!(terminal.prompt.message(), Some(""));
+        assert!(
+            !terminal.prompt.escaped()
+                && !terminal.prompt.backslash()
+                && !terminal.prompt.doubtful()
+        );
     }
 }
 
@@ -140,10 +145,10 @@ fn a_dropped_key_changes_nothing_and_is_told_once_per_stall() {
 
     f.typed.recv().unwrap();
     f.key("a");
-    assert!(f.terminal().draft == Some(Draft::Unsent));
-    assert_eq!(f.terminal().message.as_deref(), Some("a"));
+    assert!(f.terminal().prompt.draft() == Some(Draft::Unsent));
+    assert_eq!(f.terminal().prompt.message(), Some("a"));
     f.key("b");
-    assert_eq!(f.terminal().message.as_deref(), Some("a"));
+    assert_eq!(f.terminal().prompt.message(), Some("a"));
     assert_eq!(f.failures().len(), 1);
 }
 
@@ -171,7 +176,7 @@ fn a_dropped_wheel_arrow_changes_nothing() {
 fn a_dropped_mouse_report_changes_nothing() {
     let mut f = fixture();
     f.terminal().emulator.feed(b"\x1b[?1000h\x1b[?1006h");
-    f.terminal().backslash = true;
+    f.terminal().prompt.typed_text("\\");
     f.fill();
     let click = Command::Mouse {
         button: pr00fview_core::ports::terminal::MouseButton::Left,
@@ -182,8 +187,8 @@ fn a_dropped_mouse_report_changes_nothing() {
     };
     let message = wire::encode_command(&click).unwrap();
     f.service.request(1, &message);
-    assert_eq!(f.terminal().message.as_deref(), Some(""));
-    assert!(!f.terminal().doubtful);
+    assert_eq!(f.terminal().prompt.message(), Some(""));
+    assert!(!f.terminal().prompt.doubtful());
     assert_eq!(f.failures().len(), 1);
 }
 
@@ -202,8 +207,8 @@ fn a_draft_that_could_not_be_erased_is_kept() {
     f.key("a");
     let name = f.name.clone();
     f.service.clear_draft(&name, "a");
-    assert!(f.terminal().draft == Some(Draft::Unsent));
-    assert_eq!(f.terminal().message.as_deref(), Some("a"));
+    assert!(f.terminal().prompt.draft() == Some(Draft::Unsent));
+    assert_eq!(f.terminal().prompt.message(), Some("a"));
 }
 
 #[test]
