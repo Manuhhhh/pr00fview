@@ -3,7 +3,7 @@ name: windows
 
 on:
   push:
-    branches: [feat/windows-support]
+    branches: [develop, "release/**", main]
   pull_request:
     branches: [develop]
     paths-ignore: ["**.md"]
