@@ -74,6 +74,7 @@ mod side_slide;
 mod slider;
 mod sound_modal;
 mod sounds;
+mod steps;
 #[cfg(test)]
 use modals::SAVE_CHOICE;
 use modals::{ModalKey, Pending};

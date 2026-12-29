@@ -1,5 +1,6 @@
 //! The menu bar: which entries each menu offers, when they act, and its keys.
 use super::settings::zpx;
+use super::steps::step_around;
 use crate::ui::keys;
 use crate::ui::theme::ink;
 use gpui::{
@@ -207,8 +208,8 @@ pub(super) fn menu_key(key: &str, modified: bool) -> MenuKey {
 
 /// The one `step` places away from `from`, wrapping around.
 fn beside<'a, T: PartialEq>(all: &'a [T], from: &T, step: isize) -> Option<&'a T> {
-    let at = all.iter().position(|one| one == from)? as isize;
-    all.get((at + step).rem_euclid(all.len() as isize) as usize)
+    let at = all.iter().position(|one| one == from)?;
+    all.get(step_around(at, step, all.len()))
 }
 
 /// One of the menus of the bar: of Pr00fview, or of the header of an extension.
@@ -220,14 +221,11 @@ pub(super) enum Title {
 
 /// The next entry that can act, wrapping around; `None` when none can.
 pub(super) fn step_entry(enabled: &[bool], from: Option<usize>, step: isize) -> Option<usize> {
-    let len = enabled.len() as isize;
-    let start = match from {
-        Some(at) => at as isize,
-        None if step > 0 => -1,
-        None => len,
-    };
-    (1..=len)
-        .map(|n| (start + n * step).rem_euclid(len) as usize)
+    let len = enabled.len();
+    // With nothing chosen, the first step lands on the first entry, or going back the last.
+    let start = from.unwrap_or(if step > 0 { len.saturating_sub(1) } else { 0 });
+    (1..=len as isize)
+        .map(|n| step_around(start, n * step, len))
         .find(|&i| enabled[i])
 }
 

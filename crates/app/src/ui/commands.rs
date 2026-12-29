@@ -16,8 +16,8 @@ use super::theme::ink;
 use super::{Context, ReviewView, localize, tr};
 use gpui::{
     Anchor, Animation, AnimationExt, AnyElement, Div, Focusable, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ScrollHandle, SharedString, Window, anchored, deferred, div, ease_in_out,
-    prelude::*, relative, rgb, rgba,
+    MouseMoveEvent, ScrollHandle, SharedString, Window, div, ease_in_out, prelude::*, relative,
+    rgb, rgba,
 };
 use pr00fview_core::domain::agent::AiFeature;
 use pr00fview_core::domain::commands::{Declaration, Kind, Outcome, accepts_args};
@@ -1259,16 +1259,7 @@ impl ReviewView {
                 cx.notify();
             }
         }));
-        div()
-            .absolute()
-            .bottom(relative(1.))
-            .left_0()
-            .child(deferred(
-                anchored()
-                    .anchor(Anchor::BottomLeft)
-                    .snap_to_window()
-                    .child(panel),
-            ))
+        popup(Anchor::BottomLeft, panel)
     }
 
     fn level_row(&self, level: Level, chosen: bool, cx: &mut Context<Self>) -> impl IntoElement {

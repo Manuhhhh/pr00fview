@@ -1,5 +1,7 @@
 //! The lists opened over the box and what choosing one of their rows does.
 use super::*;
+use crate::ui::steps::step_around;
+use crate::ui::style::popup;
 
 /// A list opened with a button or a command: it belongs to its tab and to what the box
 /// held then, so writing or changing tab closes it.
@@ -453,8 +455,8 @@ impl ReviewView {
         let effort = self.chat_opened(tab, &draft) == Some(Menu::Effort);
         let talks = &mut self.terminals.talks;
         match key {
-            "up" if rows > 0 => talks.chosen = ((chosen + rows - 1) % rows, draft),
-            "down" if rows > 0 => talks.chosen = ((chosen + 1) % rows, draft),
+            "up" if rows > 0 => talks.chosen = (step_around(chosen, -1, rows), draft),
+            "down" if rows > 0 => talks.chosen = (step_around(chosen, 1, rows), draft),
             // The effort slider stops at its ends.
             "left" | "right" if rows > 0 && open && effort => {
                 let next = match key {
@@ -734,12 +736,10 @@ impl ReviewView {
             .on_click(cx.listener(move |v, _, _, cx| v.chat_menu(menu, cx)));
         // The list floats over the button that opened it, kept inside the window.
         let list = list.map(|list| {
-            div().absolute().top_0().right_0().child(gpui::deferred(
-                gpui::anchored()
-                    .anchor(gpui::Anchor::BottomRight)
-                    .snap_to_window()
-                    .child(div().pb(zpx(6.)).child(list.occlude())),
-            ))
+            popup(
+                gpui::Anchor::BottomRight,
+                div().pb(zpx(6.)).child(list.occlude()),
+            )
         });
         div().relative().flex_none().child(button).children(list)
     }
