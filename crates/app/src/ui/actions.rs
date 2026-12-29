@@ -268,8 +268,12 @@ impl ReviewView {
         };
         // Its path is typed as it reads; one that cannot be is not offered.
         let local = root.join(FLINT);
-        // One gathered for another project is not this one's.
-        let flint = match self.ext.local_flint.as_ref() == Some(&local) {
+        // The disk is asked only until this project has been gathered.
+        let there = match &self.ext.local_flint {
+            Some((at, there)) if *at == local => *there,
+            _ => local.is_file(),
+        };
+        let flint = match there {
             true => local.to_str().map(quoted),
             false => Some(FLINT.to_owned()),
         };

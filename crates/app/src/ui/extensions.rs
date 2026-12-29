@@ -210,8 +210,8 @@ pub(super) struct Extensions {
     pub detections: HashMap<String, Vec<Detection>>,
     /// The packages with something to run, as of the last gather.
     pub programs: Programs,
-    /// The project's own Flint launcher, if the last gather found one.
-    pub local_flint: Option<PathBuf>,
+    /// Where the last gather looked for the project's own Flint launcher, and whether it was there.
+    pub local_flint: Option<(PathBuf, bool)>,
     /// Where each extension's commands run for the project as a whole.
     pub folders: HashMap<String, Vec<PathBuf>>,
     /// The file name endings of the commands that some file of the project has.

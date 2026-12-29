@@ -764,10 +764,20 @@ fn flint_alone_offers_its_commands_even_when_cargo_is_the_compiler() {
             assert_eq!(lines(v, cx), ["cargo run", "flint run"]);
             // The gathered launcher is typed, without looking at the disk again.
             let local = v.root.as_ref().unwrap().join("flint");
-            v.ext.local_flint = Some(local.clone());
+            v.ext.local_flint = Some((local.clone(), true));
             let typed = format!("{} run", crate::ui::terminals::quoted(local.to_str().unwrap()));
             assert_eq!(lines(v, cx), ["cargo run".to_string(), typed]);
             v.ext.local_flint = None;
+            // Before the gather the disk answers.
+            let folder =
+                std::env::temp_dir().join(format!("pr00fview-flint-{}", std::process::id()));
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("flint"), "").unwrap();
+            let root = v.root.replace(folder.clone());
+            let before = v.offered(cx).pop().unwrap().line;
+            assert!(before.ends_with("flint' run"), "{before}");
+            v.root = root;
+            std::fs::remove_dir_all(folder).unwrap();
             // Nor is a file needed.
             v.drop_draft(cx);
             assert!(v.editor.is_none());

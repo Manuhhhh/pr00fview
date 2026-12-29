@@ -825,7 +825,7 @@ impl ReviewView {
             };
             let folders = project_folders(&files, &detections);
             let local = root.join(super::extensions::FLINT);
-            let local_flint = local.is_file().then_some(local);
+            let local_flint = (local.clone(), local.is_file());
             let suffixes = present_suffixes(&external, &files);
             let listed = gathered
                 .categories()
@@ -848,7 +848,7 @@ impl ReviewView {
                 }
                 v.ext.detections = detections.into_iter().collect();
                 v.ext.programs = programs;
-                v.ext.local_flint = local_flint;
+                v.ext.local_flint = Some(local_flint);
                 v.ext.code_colors = colors;
                 v.ext.folders = folders;
                 v.ext.suffixes = suffixes;
