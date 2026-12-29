@@ -50,11 +50,12 @@ fn the_diff_follows_edits_by_itself_only_while_the_window_is_active() {
             let wait = async |ms| executor.timer(std::time::Duration::from_millis(ms)).await;
             let shown =
                 |cx: &gpui::AsyncApp| view.read_with(cx, |v, _| v.terminals.diff.files.clone());
-            wait(200).await;
+            let added = |cx: &mut App| view.read(cx).terminals.diff.files.first().map(|f| f.added);
+            until(cx, "the diff is shown", |cx| added(cx) == Some(1)).await;
             assert_eq!(shown(cx)[0].added, 1);
 
             *patch.0.lock().unwrap() = "+one\n+two\n";
-            wait(1500).await;
+            until(cx, "the outside change is read", |cx| added(cx) == Some(2)).await;
             let second = shown(cx);
             assert_eq!(second[0].added, 2);
 
@@ -95,11 +96,11 @@ fn returning_to_a_terminal_workspace_shows_its_diff_at_once() {
             v.show_terminal(first, cx);
         });
         cx.spawn(async move |cx| {
-            let executor = cx.background_executor().clone();
-            let wait = async |ms| executor.timer(std::time::Duration::from_millis(ms)).await;
-            wait(200).await;
+            let answered =
+                |cx: &mut App| matches!(view.read(cx).terminals.diff.status, Some(Ok(())));
+            until(cx, "Git answered for the first terminal", answered).await;
             view.update(cx, |v, cx| v.show_terminal(second, cx));
-            wait(200).await;
+            until(cx, "Git answered for the second terminal", answered).await;
             view.update(cx, |v, cx| {
                 v.show_terminal(first, cx);
                 // Before Git answers again.
@@ -141,12 +142,14 @@ fn switching_extensions_colors_the_diff_again() {
             v.show_terminal(first, cx);
         });
         cx.spawn(async move |cx| {
-            let executor = cx.background_executor().clone();
-            let wait = async |ms| executor.timer(std::time::Duration::from_millis(ms)).await;
-            wait(200).await;
-            let before = colored.load(std::sync::atomic::Ordering::SeqCst);
+            let count = || colored.load(std::sync::atomic::Ordering::SeqCst);
+            until(cx, "the diff is colored and shown", |cx| {
+                count() > 0 && !view.read(cx).terminals.diff.files.is_empty()
+            })
+            .await;
+            let before = count();
             view.update(cx, |v, cx| v.apply_activation(cx));
-            wait(200).await;
+            until(cx, "the diff is colored again", |_| count() > before).await;
             assert!(colored.load(std::sync::atomic::Ordering::SeqCst) > before);
             finished.set(true);
             cx.update(|cx| cx.quit());
@@ -199,8 +202,13 @@ fn what_a_ctrl_click_opens_is_underlined_under_the_pointer() {
             host
         });
         cx.spawn(async move |cx| {
-            let executor = cx.background_executor().clone();
-            executor.timer(std::time::Duration::from_millis(300)).await;
+            until(cx, "the files named on screen are found", |cx| {
+                view.update(cx, |v, _| {
+                    v.terminals.links.point(None);
+                    v.terminals.links.marked(0).len() == 2
+                })
+            })
+            .await;
             view.update(cx, |v, _| {
                 let links = &mut v.terminals.links;
                 // Colored without the pointer: not the file that is not there.

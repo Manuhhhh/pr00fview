@@ -1,4 +1,3 @@
-
 use super::super::extensions::integration_rows;
 use super::super::panel::notice_line;
 use super::gathered_panel::{labels, later, steps, tab, typing};
@@ -32,8 +31,15 @@ fn open_example(
             v.open_document(None, root.join(file), None, cx);
         });
         let scripted = view.clone();
-        later(cx, 600, move |cx| script(&scripted, cx));
-        stop_after(cx, quit, |_| {});
+        let watched = view.clone();
+        let loaded = move |cx: &mut App| {
+            let v = watched.read(cx);
+            opened(v) && !v.ext.pending && v.ext.local_flint.is_some()
+        };
+        when(cx, "the example is open and gathered", loaded, move |cx| {
+            script(&scripted, cx);
+            stop_after(cx, quit - 600, |_| {});
+        });
         cx.on_app_quit(move |_| {
             let _ = &view;
             async {}
@@ -229,16 +235,29 @@ fn choosing_a_row_opens_its_file_at_its_line() {
             v.pick_row(Category::Tests, 4, cx);
         });
         let view = view.clone();
-        later(cx, 400, move |cx| {
-            let v = view.read(cx);
-            let draft = v.editor.as_ref().expect("a file is open");
-            let (path, before) = (draft.path.clone(), draft.editor.read(cx).text().to_owned());
-            let editor = draft.editor.clone();
-            editor.update(cx, |e, cx| e.type_text("@@", cx));
-            let after = editor.read(cx).text().to_owned();
-            *report.borrow_mut() =
-                Some((path, before, after.lines().position(|l| l.contains("@@"))));
-        });
+        when(
+            cx,
+            "the row's file is open",
+            {
+                let seen = view.clone();
+                move |cx: &mut App| {
+                    let v = seen.read(cx);
+                    v.editor
+                        .as_ref()
+                        .is_some_and(|d| d.path.ends_with("src/dup.test.ts"))
+                }
+            },
+            move |cx| {
+                let v = view.read(cx);
+                let draft = v.editor.as_ref().expect("a file is open");
+                let (path, before) = (draft.path.clone(), draft.editor.read(cx).text().to_owned());
+                let editor = draft.editor.clone();
+                editor.update(cx, |e, cx| e.type_text("@@", cx));
+                let after = editor.read(cx).text().to_owned();
+                *report.borrow_mut() =
+                    Some((path, before, after.lines().position(|l| l.contains("@@"))));
+            },
+        );
     });
     let (path, before, marked) = seen.borrow_mut().take().expect("observed");
     assert_eq!(path, example.root().join("src/dup.test.ts"));
@@ -324,10 +343,21 @@ fn after_a_mode_change(example: &Example, mode: Mode) -> (Shown, Option<(Mode, V
     open_example(example, "src/counter.ts", 1800, move |view, cx| {
         view.update(cx, |v, cx| v.set_extension_mode("vitest", mode, cx));
         let view = view.clone();
-        later(cx, 500, move |cx| {
-            let v = view.read(cx);
-            *report.borrow_mut() = Some((shown(v), v.ext.settings.get("vitest").cloned()));
-        });
+        when(
+            cx,
+            "the mode change is saved and shown",
+            {
+                let seen = view.clone();
+                move |cx: &mut App| {
+                    let v = seen.read(cx);
+                    !v.ext.saving && shown(v).tests.is_empty() == (mode == Mode::Off)
+                }
+            },
+            move |cx| {
+                let v = view.read(cx);
+                *report.borrow_mut() = Some((shown(v), v.ext.settings.get("vitest").cloned()));
+            },
+        );
     });
     seen.borrow_mut().take().expect("observed")
 }
@@ -385,15 +415,29 @@ fn a_plain_ts_file_is_a_model_only_when_chosen_in_on_mode() {
             v.use_open_file("tla-ts", cx);
         });
         let view = view.clone();
-        later(cx, 600, move |cx| {
-            let v = view.read(cx);
-            let row = v
-                .rows(Category::Properties)
-                .iter()
-                .find(|d| d.identity.path.ends_with("counter.ts"))
-                .map(|d| (d.label.clone(), d.relation));
-            *report.borrow_mut() = Some((row, labels(v, Category::Properties), notice(v)));
-        });
+        when(
+            cx,
+            "the chosen file is read as a model",
+            {
+                let seen = view.clone();
+                move |cx: &mut App| {
+                    let v = seen.read(cx);
+                    !v.ext.saving
+                        && v.rows(Category::Properties)
+                            .iter()
+                            .any(|d| d.identity.path.ends_with("counter.ts"))
+                }
+            },
+            move |cx| {
+                let v = view.read(cx);
+                let row = v
+                    .rows(Category::Properties)
+                    .iter()
+                    .find(|d| d.identity.path.ends_with("counter.ts"))
+                    .map(|d| (d.label.clone(), d.relation));
+                *report.borrow_mut() = Some((row, labels(v, Category::Properties), notice(v)));
+            },
+        );
     });
     let (row, listed, line) = seen.borrow_mut().take().expect("observed");
     assert_eq!(

@@ -220,7 +220,10 @@ fn the_diffs_of_the_session_are_preloaded_refreshed_and_dropped_with_their_termi
             let wait = async |ms| executor.timer(std::time::Duration::from_millis(ms)).await;
             let asked = || prepared.load(std::sync::atomic::Ordering::SeqCst);
             // The worker's folder is read without ever being on screen.
-            wait(1500).await;
+            until(cx, "the folder of the worker is preloaded", |cx| {
+                view.read(cx).terminals.diff.keeps(&worker)
+            })
+            .await;
             let preloaded = asked();
             view.update(cx, |v, cx| {
                 v.show_terminal(spawned, cx);

@@ -43,11 +43,8 @@ fn an_extension_is_off_until_it_is_turned_on_here_or_everywhere() {
         });
         let view = cx.new(|cx| test_view(services, Path::new("/activation"), vec![], cx));
         // Quitting before the loop runs would leave it running.
-        let timer = cx
-            .background_executor()
-            .timer(std::time::Duration::from_millis(100));
         cx.spawn(async move |cx| {
-            timer.await;
+            until(cx, "the loop runs", |_| true).await;
             cx.update(move |cx| {
                 view.update(cx, |v, cx| {
                     assert!(!v.active("bun") && !v.native_contracts_enabled());
@@ -88,16 +85,17 @@ fn a_later_release_is_offered_then_restart_and_a_refused_one_stays_offered() {
         });
         let view = cx.new(|cx| test_view(services, Path::new("/updates"), vec![], cx));
         view.update(cx, |v, cx| v.check_update(cx));
-        let timer = cx
-            .background_executor()
-            .timer(std::time::Duration::from_millis(100));
         cx.spawn(async move |cx| {
-            timer.await;
+            until(cx, "the later release is offered", |cx| {
+                view.update(cx, |v, cx| v.update_button(cx).is_some())
+            })
+            .await;
             cx.update(|cx| view.update(cx, |v, cx| v.press_update(cx)));
-            let timer = cx
-                .background_executor()
-                .timer(std::time::Duration::from_millis(100));
-            timer.await;
+            until(cx, "the refused install is reported", |cx| {
+                let notice = view.read(cx).notice.as_ref();
+                notice.is_some_and(|n| n.contains("unsigned"))
+            })
+            .await;
             cx.update(move |cx| {
                 view.update(cx, |v, cx| {
                     assert!(v.update_button(cx).is_some());
@@ -137,9 +135,14 @@ fn the_ai_page_stores_each_switch_and_edits_the_instructions_within_their_limit(
         });
         view.update(cx, |v, cx| v.choose_category(Category::Ai, cx));
         let shown = view.clone();
-        let timer = cx.background_executor().timer(Duration::from_millis(400));
         cx.spawn(async move |cx| {
-            timer.await;
+            until(cx, "both instructions are read", |cx| {
+                shown.update(cx, |v, cx| {
+                    v.instructions_text(For::Workers, cx).is_some()
+                        && v.instructions_text(For::Orchestrators, cx).is_some()
+                })
+            })
+            .await;
             cx.update(|cx| {
                 shown.update(cx, |v, cx| {
                     assert_eq!(

@@ -1,6 +1,6 @@
 
 use super::super::extensions::External;
-use super::gathered_panel::{later, many};
+use super::gathered_panel::many;
 use super::*;
 use pr00fview_core::{
     application::panel::Layout as PanelLayout,
@@ -90,17 +90,36 @@ fn permission_takes_two_presses_and_revoking_or_off_removes_the_tab() {
             Box::new(|v, cx| v.set_extension_mode("demo", Mode::Auto, cx)),
             Box::new(|v, cx| v.set_permission("demo", false, cx)),
         ];
-        for (i, step) in steps.into_iter().enumerate() {
-            let (view, report) = (view.clone(), report.clone());
-            later(cx, 200 * (i as u64 + 1), move |cx| {
-                report.borrow_mut().push(state(view.read(cx)));
-                view.update(cx, step);
-            });
-        }
-        let finished = view.clone();
-        stop_after(cx, 1400, move |cx| {
-            report.borrow_mut().push(state(finished.read(cx)));
-        });
+        // What has to be on screen before each step, and after the last one.
+        type Ready = fn(&ReviewView) -> bool;
+        let ready: [Ready; 6] = [
+            |v| v.ext.local_flint.is_some(),
+            |v| v.ext.confirming.is_some(),
+            |v| v.panel_layout() == PanelLayout::List(Category::Tests),
+            |v| v.panel_layout() == PanelLayout::Editor,
+            |v| v.panel_layout() == PanelLayout::List(Category::Tests),
+            |v| v.panel_layout() == PanelLayout::Editor && state(v).1 == Some(false),
+        ];
+        let driven = view.clone();
+        cx.spawn(async move |cx| {
+            let mut steps = steps.into_iter();
+            for ready in ready {
+                until(cx, "the last step shows", |cx| {
+                    let v = driven.read(cx);
+                    !v.ext.saving && !v.ext.pending && ready(v)
+                })
+                .await;
+                cx.update(|cx| {
+                    report.borrow_mut().push(state(driven.read(cx)));
+                    match steps.next() {
+                        Some(step) => driven.update(cx, step),
+                        None => cx.quit(),
+                    }
+                });
+            }
+        })
+        .detach();
+        stop_after(cx, 30_000, |_| {});
         cx.on_app_quit(move |_| {
             let _ = &view;
             async {}

@@ -57,9 +57,11 @@ fn only_ai_starts_a_session_on_what_was_written_and_reads_files_over_it() {
                     v.intercept(&press("enter"), window, cx);
                 })
                 .unwrap();
-            cx.background_executor()
-                .timer(Duration::from_millis(100))
-                .await;
+            until(cx, "the first prompt is typed", |cx| {
+                let typed = |v: &mut ReviewView| !v.terminals.sessions.all().is_empty();
+                window.update(cx, |v, _, _| typed(v)).unwrap()
+            })
+            .await;
             window
                 .update(cx, |v, window, cx| {
                     assert_eq!(*PROMPTS.lock().unwrap(), [written]);
@@ -162,8 +164,6 @@ fn only_ai_keeps_in_the_box_what_no_session_was_started_on() {
         let open = cx.open_window(Default::default(), move |_, _| shown);
         cx.spawn(async move |cx| {
             let window = open.await.expect("window");
-            let executor = cx.background_executor().clone();
-            let pause = || executor.timer(Duration::from_millis(100));
             let type_in = |v: &mut ReviewView, text: &str, cx: &mut Context<ReviewView>| {
                 v.chat
                     .composer
@@ -180,7 +180,10 @@ fn only_ai_keeps_in_the_box_what_no_session_was_started_on() {
                     v.chat_send(window, cx);
                 })
                 .unwrap();
-            pause().await;
+            until(cx, "the missing folder is reported", |cx| {
+                window.update(cx, |v, _, _| v.notice.is_some()).unwrap()
+            })
+            .await;
             // The service is lost while the prompt is saved.
             window
                 .update(cx, |v, window, cx| {
@@ -192,7 +195,10 @@ fn only_ai_keeps_in_the_box_what_no_session_was_started_on() {
                     v.terminals.link = Link::Reconnecting;
                 })
                 .unwrap();
-            pause().await;
+            until(cx, "the lost service is reported", |cx| {
+                window.update(cx, |v, _, _| v.notice.is_some()).unwrap()
+            })
+            .await;
             // Text typed while the prompt is saved.
             window
                 .update(cx, |v, window, cx| {
@@ -204,7 +210,12 @@ fn only_ai_keeps_in_the_box_what_no_session_was_started_on() {
                     type_in(v, " and more", cx);
                 })
                 .unwrap();
-            pause().await;
+            until(cx, "the session is started", |cx| {
+                window
+                    .update(cx, |v, _, _| v.terminals.sessions.all().len() == 1)
+                    .unwrap()
+            })
+            .await;
             window
                 .update(cx, |v, _, cx| {
                     assert_eq!(v.terminals.sessions.all().len(), 1);

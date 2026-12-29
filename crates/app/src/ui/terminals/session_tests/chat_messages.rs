@@ -160,9 +160,11 @@ fn a_busy_agent_takes_queued_prompts_until_double_escape_or_send_now() {
             };
             answers.answer([Update::Conversation(tab, conversation)]);
             draw(cx);
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(100))
-                .await;
+            until(cx, "the tab has its prompt box", |cx| {
+                let has = |v: &mut ReviewView| v.terminals.talks.prompts.contains_key(&tab);
+                window.update(cx, |v, _, _| has(v)).unwrap()
+            })
+            .await;
             window
                 .update(cx, |v, _, cx| {
                     let input = v.terminals.talks.prompts[&tab].clone();
@@ -390,9 +392,19 @@ fn dragging_over_a_message_selects_it_and_it_can_be_copied() {
             draw(cx);
             answers.answer([Update::Conversation(tab, conversation)]);
             draw(cx);
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(100))
-                .await;
+            until(cx, "the prompt is painted", |cx| {
+                gpui::AnyWindowHandle::from(window)
+                    .update(cx, |_, w, cx| {
+                        w.refresh();
+                        w.draw(cx).clear(cx);
+                    })
+                    .unwrap();
+                let painted = window.update(cx, |v, _, _| {
+                    v.terminals.talks.scroll.bounds_for_item(0).is_some()
+                });
+                painted.unwrap()
+            })
+            .await;
             draw(cx);
             let bounds = window
                 .update(cx, |v, _, _| v.terminals.talks.scroll.bounds_for_item(0))

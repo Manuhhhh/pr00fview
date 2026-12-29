@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::ui::{navigation::Panel, preferences_view::Category, windows::WindowRef};
 use pr00fview_core::domain::panel::Mode;
@@ -94,7 +93,9 @@ fn an_own_extension_is_installed_from_its_folder_and_a_prompt_creates_one() {
             v.add_extension("/mine".into(), cx);
         });
         let after = view.clone();
-        super::gathered_panel::later(cx, 200, move |cx| {
+        let watched = view.clone();
+        let added = move |cx: &mut App| watched.read(cx).notice.is_some();
+        super::when(cx, "the added extension is reported", added, move |cx| {
             let notice = after.read(cx).notice.clone().unwrap_or_default();
             assert!(notice.contains("/installed/mine"), "{notice}");
         });
@@ -110,7 +111,6 @@ fn an_own_extension_is_installed_from_its_folder_and_a_prompt_creates_one() {
 
 #[test]
 fn a_link_shows_what_it_brings_and_only_then_installs_it() {
-    use super::gathered_panel::later;
     use crate::ui::{navigation::Field, own_extensions::Found};
     use pr00fview_core::domain::remote::{Offer, OfferedExtension};
     fn write(text: &str, v: &mut ReviewView, w: &mut Window, cx: &mut Context<ReviewView>) {
@@ -166,58 +166,67 @@ fn a_link_shows_what_it_brings_and_only_then_installs_it() {
         });
         cx.spawn(async move |cx| {
             let window = open.await.expect("window");
-            let at = move |cx: &mut App,
-                               millis,
-                               step: fn(
-                    &mut ReviewView,
-                    &mut Window,
-                    &mut Context<ReviewView>,
-                )| {
-                    later(cx, millis, move |cx| {
-                        window.update(cx, step).unwrap();
-                    });
-                };
-            cx.update(|cx| {
-                at(cx, 1, |v, w, cx| {
+let executor = cx.background_executor().clone();
+            let pause = |ms| executor.timer(Duration::from_millis(ms));
+window.update(cx, |v, w, cx| {
                     write("https://example.org/o/r", v, w, cx);
                     v.confirm_link(w, cx);
                     assert!(v.ext.linking.as_ref().unwrap().bad);
                     write("https://github.com/o/ne", v, w, cx);
-                });
-                // What is still being typed is not looked up.
-                at(cx, 100, |v, w, cx| {
+                }).unwrap();
+// What is still being typed is not looked up.
+pause(100).await;
+window.update(cx, |v, w, cx| {
                     assert!(matches!(found(v), Found::Loading));
                     v.confirm_link(w, cx);
                     assert!(v.ext.linking.is_some() && !v.ext.downloading);
                     write("https://github.com/o/gone", v, w, cx);
-                });
-                at(cx, 700, |v, w, cx| {
+                }).unwrap();
+until(cx, "the lookup fails", |cx| {
+    window.update(cx, |v, _, _| matches!(found(v), Found::Failed(_))).unwrap()
+})
+.await;
+window.update(cx, |v, w, cx| {
                     assert!(matches!(found(v), Found::Failed(why) if why == "nothing there"));
                     write("https://github.com/o/here", v, w, cx);
-                });
-                at(cx, 1400, |v, w, cx| {
+                }).unwrap();
+until(cx, "the offer is found", |cx| {
+    window.update(cx, |v, _, _| matches!(found(v), Found::Offer(..))).unwrap()
+})
+.await;
+window.update(cx, |v, w, cx| {
                     assert!(matches!(found(v), Found::Offer(..)));
                     // It is there already: nothing to install.
                     v.confirm_link(w, cx);
                     assert!(v.ext.linking.is_some() && !v.ext.downloading);
                     write("https://github.com/o/new", v, w, cx);
-                });
-                at(cx, 2100, |v, w, cx| {
+                }).unwrap();
+until(cx, "the new offer is found", |cx| {
+    window.update(cx, |v, _, _| matches!(found(v), Found::Offer(s, _) if s.offer.title == "Tools")).unwrap()
+})
+.await;
+window.update(cx, |v, w, cx| {
                     assert!(matches!(found(v), Found::Offer(s, _) if s.offer.title == "Tools"));
                     v.confirm_link(w, cx);
                     assert!(v.ext.linking.is_none() && v.ext.downloading);
-                });
-                at(cx, 2300, |v, w, cx| {
+                }).unwrap();
+until(cx, "the install ends", |cx| {
+    window.update(cx, |v, _, _| !v.ext.downloading && v.notice.is_some()).unwrap()
+})
+.await;
+window.update(cx, |v, w, cx| {
                     let said = v.notice.clone().unwrap_or_default();
                     assert!(
                         said.contains("/installed/one") && !v.ext.downloading,
                         "{said}"
                     );
                     write("https://github.com/o/closed", v, w, cx);
-                });
-                at(cx, 2400, |v, w, cx| v.close_link(w, cx));
-                stop_after(cx, 3000, |_| {});
-            });
+                }).unwrap();
+// Closed while it is still being typed: it is never looked up.
+pause(100).await;
+window.update(cx, |v, w, cx| v.close_link(w, cx)).unwrap();
+pause(600).await;
+cx.update(|cx| cx.quit());
         })
         .detach();
     });
@@ -234,7 +243,6 @@ fn a_link_shows_what_it_brings_and_only_then_installs_it() {
 
 #[test]
 fn a_later_release_is_offered_on_its_extension_and_gone_once_installed() {
-    use super::gathered_panel::later;
     use pr00fview_core::domain::remote::{NewerRelease, ReleaseCheck};
     let installed: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
     let asked = installed.clone();
@@ -289,34 +297,50 @@ fn a_later_release_is_offered_on_its_extension_and_gone_once_installed() {
             v.update_extensions(&newer, cx);
         };
         let first = view.clone();
-        later(cx, 200, move |cx| {
-            first.update(cx, |v, cx| {
-                let said = v.notice.clone().unwrap_or_default();
-                assert!(said.contains("o/r v1.1.0"), "{said}");
-                assert_eq!(offered(v), ["mine"]);
-                press(v, cx);
-                // Neither belongs to the project that is open.
-                v.enter_workspace(Some("other".into()), Vec::new(), cx);
-                assert_eq!(offered(v), ["mine"]);
-                assert!(v.ext.downloading);
+        cx.spawn(async move |cx| {
+            let said = |cx: &mut App, what: &str| {
+                let v = view.read(cx);
+                !v.ext.downloading && v.notice.as_ref().is_some_and(|n| n.contains(what))
+            };
+            until(cx, "the release is offered", |cx| said(cx, "o/r v1.1.0")).await;
+            cx.update(|cx| {
+                first.update(cx, |v, cx| {
+                    let said = v.notice.clone().unwrap_or_default();
+                    assert!(said.contains("o/r v1.1.0"), "{said}");
+                    assert_eq!(offered(v), ["mine"]);
+                    press(v, cx);
+                    // Neither belongs to the project that is open.
+                    v.enter_workspace(Some("other".into()), Vec::new(), cx);
+                    assert_eq!(offered(v), ["mine"]);
+                    assert!(v.ext.downloading);
+                })
             });
-        });
-        let second = view.clone();
-        later(cx, 400, move |cx| {
-            second.update(cx, |v, cx| {
-                let said = v.notice.clone().unwrap_or_default();
-                assert!(said.contains("no network"), "{said}");
-                assert_eq!(offered(v), ["mine"]);
-                press(v, cx);
+            until(cx, "the failed download is reported", |cx| {
+                said(cx, "no network")
+            })
+            .await;
+            cx.update(|cx| {
+                view.update(cx, |v, cx| {
+                    let said = v.notice.clone().unwrap_or_default();
+                    assert!(said.contains("no network"), "{said}");
+                    assert_eq!(offered(v), ["mine"]);
+                    press(v, cx);
+                })
             });
-        });
-        later(cx, 600, move |cx| {
-            let v = view.read(cx);
-            let said = v.notice.clone().unwrap_or_default();
-            assert!(said.contains("v1.1.0") && !v.ext.downloading, "{said}");
-            assert!(offered(v).is_empty());
-        });
-        stop_after(cx, 800, |_| {});
+            until(cx, "the release is installed", |cx| {
+                view.read(cx).ext.newer.is_empty() && said(cx, "v1.1.0")
+            })
+            .await;
+            cx.update(|cx| {
+                let v = view.read(cx);
+                let said = v.notice.clone().unwrap_or_default();
+                assert!(said.contains("v1.1.0") && !v.ext.downloading, "{said}");
+                assert!(offered(v).is_empty());
+                cx.quit();
+            });
+        })
+        .detach();
+        stop_after(cx, 30_000, |_| {});
     });
     assert_eq!(installed.lock().unwrap().len(), 2, "one download at a time");
 }
@@ -435,7 +459,9 @@ fn closing_the_side_bar_slides_and_then_settles() {
             assert!(v.side.sliding && !v.side.open);
         });
         let after = view.clone();
-        super::gathered_panel::later(cx, 500, move |cx| {
+        let watched = view.clone();
+        let still = move |cx: &mut App| !watched.read(cx).side.sliding;
+        super::when(cx, "the side stops sliding", still, move |cx| {
             assert!(!after.read(cx).side.sliding);
             finished.set(true);
         });

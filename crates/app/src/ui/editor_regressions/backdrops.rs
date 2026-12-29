@@ -39,9 +39,12 @@ fn chosen(path: &'static str) -> (Option<String>, Option<String>, Vec<bool>) {
         let root = PathBuf::from("backdrop-workspace");
         let view = cx.new(|cx| test_view(services, &root, vec![], cx));
         view.update(cx, |v, cx| v.choose_image(Face::Text, Path::new(path), cx));
-        let timer = cx.background_executor().timer(Duration::from_millis(300));
         cx.spawn(async move |cx| {
-            timer.await;
+            until(cx, "the chosen image is read", |cx| {
+                let loaded = &view.read(cx).nav.look.backdrops[0];
+                loaded.image.is_some() || loaded.error.is_some()
+            })
+            .await;
             cx.update(|cx| {
                 let v = view.read(cx);
                 let error = v.nav.look.backdrops[0].error.clone();
@@ -82,9 +85,11 @@ fn opening_a_workspace_keeps_the_background_images() {
             // Before the image has been read, as at startup.
             v.setup_navigation(cx);
         });
-        let timer = cx.background_executor().timer(Duration::from_millis(300));
         cx.spawn(async move |cx| {
-            timer.await;
+            until(cx, "the terminal image is read", |cx| {
+                view.read(cx).terminal_backdrop().is_some()
+            })
+            .await;
             cx.update(|cx| {
                 let read = view.read(cx).terminal_backdrop().is_some();
                 view.update(cx, |v, cx| v.setup_navigation(cx));

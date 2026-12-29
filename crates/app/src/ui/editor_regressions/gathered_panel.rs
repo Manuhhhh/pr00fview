@@ -1,4 +1,3 @@
-
 use super::*;
 use pr00fview_core::{
     application::panel::Layout as PanelLayout,
@@ -118,7 +117,7 @@ fn without_an_open_file_the_project_is_still_listed() {
             v.load_panel(cx);
         });
         let after = view.clone();
-        later(cx, 300, move |cx| {
+        once_gathered(cx, &view, 700, move |cx| {
             after.update(cx, |v, cx| {
                 let in_file = v.rows(Category::Tests).len();
                 v.choose_scope(Scope::Project, cx);
@@ -126,7 +125,6 @@ fn without_an_open_file_the_project_is_still_listed() {
                 *report.borrow_mut() = Some((v.current_category(), in_file, in_project));
             });
         });
-        stop_after(cx, 500, |_| {});
         cx.on_app_quit(move |_| {
             let _ = &view;
             async {}
@@ -259,8 +257,23 @@ pub(super) fn later(cx: &mut App, ms: u64, step: impl FnOnce(&mut App) + 'static
     .detach();
 }
 
-/// Opens `src/a.rs` with a draft and gathers. `script` runs at 500 ms; the app quits at
-/// `quit` ms, so follow-up steps scheduled with `later` must land before that.
+/// Runs `script` once the first gather has landed. Steps it schedules with `later` must land
+/// before `quit - 500` ms more, when the app quits.
+pub(super) fn once_gathered(
+    cx: &mut App,
+    view: &Entity<ReviewView>,
+    quit: u64,
+    script: impl FnOnce(&mut App) + 'static,
+) {
+    let watched = view.clone();
+    let landed = move |cx: &mut App| watched.read(cx).ext.local_flint.is_some();
+    when(cx, "the first gather lands", landed, move |cx| {
+        script(cx);
+        stop_after(cx, quit - 500, |_| {});
+    });
+}
+
+/// Opens `src/a.rs` with a draft and gathers, then runs `script`.
 fn scripted(
     providers: Vec<Box<dyn Provider>>,
     quit: u64,
@@ -274,8 +287,7 @@ fn scripted(
             v.load_panel(cx);
         });
         let scripted = view.clone();
-        later(cx, 500, move |cx| script(&scripted, cx));
-        stop_after(cx, quit, |_| {});
+        once_gathered(cx, &view, quit, move |cx| script(&scripted, cx));
         cx.on_app_quit(move |_| {
             let _ = &view;
             async {}
@@ -343,15 +355,29 @@ fn the_tab_choice_survives_opening_another_file() {
                 v.open_document(None, root.join("src/b.rs"), None, cx);
             });
             let view = view.clone();
-            later(cx, 400, move |cx| {
-                let v = view.read(cx);
-                report.borrow_mut().push((
-                    v.current_category(),
-                    v.editor
-                        .as_ref()
-                        .is_some_and(|d| d.path.ends_with("src/b.rs")),
-                ));
-            });
+            when(
+                cx,
+                "the other file is gathered",
+                {
+                    let seen = view.clone();
+                    move |cx: &mut App| {
+                        let v = seen.read(cx);
+                        v.editor
+                            .as_ref()
+                            .is_some_and(|d| d.path.ends_with("src/b.rs"))
+                            && !v.gathered.categories().is_empty()
+                    }
+                },
+                move |cx| {
+                    let v = view.read(cx);
+                    report.borrow_mut().push((
+                        v.current_category(),
+                        v.editor
+                            .as_ref()
+                            .is_some_and(|d| d.path.ends_with("src/b.rs")),
+                    ));
+                },
+            );
         },
     );
     assert_eq!(*seen.borrow(), vec![(Some(Category::Properties), true)]);
@@ -373,12 +399,32 @@ fn opening_another_file_drops_the_previous_declarations_until_the_new_answer() {
             });
             let (early, late) = (view.clone(), view.clone());
             let (a, b) = (report.clone(), report.clone());
-            later(cx, 100, move |cx| {
-                a.borrow_mut().push(early.read(cx).gathered.categories())
-            });
-            later(cx, 600, move |cx| {
-                b.borrow_mut().push(late.read(cx).gathered.categories())
-            });
+            when(
+                cx,
+                "the other file is open",
+                {
+                    let seen = view.clone();
+                    move |cx: &mut App| {
+                        let v = seen.read(cx);
+                        v.editor
+                            .as_ref()
+                            .is_some_and(|d| d.path.ends_with("src/b.rs"))
+                    }
+                },
+                move |cx| a.borrow_mut().push(early.read(cx).gathered.categories()),
+            );
+            when(
+                cx,
+                "the new answer lands",
+                {
+                    let seen = view.clone();
+                    move |cx: &mut App| {
+                        let v = seen.read(cx);
+                        !v.gathered.categories().is_empty()
+                    }
+                },
+                move |cx| b.borrow_mut().push(late.read(cx).gathered.categories()),
+            );
         },
     );
     assert_eq!(
@@ -566,10 +612,14 @@ pub(super) type Step = Box<dyn FnOnce(&Entity<ReviewView>, &mut App)>;
 
 /// Runs one step per app update, so the input's change events land between steps.
 pub(super) fn steps(cx: &mut App, view: &Entity<ReviewView>, list: Vec<Step>) {
-    for (i, step) in list.into_iter().enumerate() {
-        let view = view.clone();
-        later(cx, 60 * (i as u64 + 1), move |cx| step(&view, cx));
-    }
+    let view = view.clone();
+    cx.spawn(async move |cx| {
+        for step in list {
+            until(cx, "the step before is delivered", |_| true).await;
+            cx.update(|cx| step(&view, cx));
+        }
+    })
+    .detach();
 }
 
 pub(super) fn tab(category: Category) -> Step {
@@ -894,8 +944,7 @@ fn drive(
             v.load_panel(cx);
         });
         let scripted = view.clone();
-        later(cx, 500, move |cx| script(&scripted, cx));
-        stop_after(cx, quit, |_| {});
+        once_gathered(cx, &view, quit, move |cx| script(&scripted, cx));
         cx.on_app_quit(move |_| {
             let _ = &view;
             async {}
@@ -956,13 +1005,36 @@ fn switching_off_then_auto_takes_the_tab_away_and_brings_it_back() {
             report.borrow_mut().push(view.read(cx).panel_layout());
             view.update(cx, |v, cx| v.set_extension_mode("vitest", Mode::Off, cx));
             let (view, report) = (view.clone(), report.clone());
-            later(cx, 400, move |cx| {
-                report.borrow_mut().push(view.read(cx).panel_layout());
-                view.update(cx, |v, cx| v.set_extension_mode("vitest", Mode::Auto, cx));
-                later(cx, 500, move |cx| {
+            when(
+                cx,
+                "the tab is gone",
+                {
+                    let seen = view.clone();
+                    move |cx: &mut App| {
+                        let v = seen.read(cx);
+                        !v.ext.saving && v.panel_layout() == PanelLayout::Editor
+                    }
+                },
+                move |cx| {
                     report.borrow_mut().push(view.read(cx).panel_layout());
-                });
-            });
+                    view.update(cx, |v, cx| v.set_extension_mode("vitest", Mode::Auto, cx));
+                    when(
+                        cx,
+                        "the tab is back",
+                        {
+                            let seen = view.clone();
+                            move |cx: &mut App| {
+                                let v = seen.read(cx);
+                                !v.ext.saving
+                                    && v.panel_layout() == PanelLayout::List(Category::Tests)
+                            }
+                        },
+                        move |cx| {
+                            report.borrow_mut().push(view.read(cx).panel_layout());
+                        },
+                    );
+                },
+            );
         },
     );
     assert_eq!(
@@ -994,9 +1066,20 @@ fn a_manual_file_is_saved_with_the_mode_and_can_be_removed() {
                 v.use_open_file("vitest", cx);
             });
             let view = view.clone();
-            later(cx, 300, move |cx| {
-                view.update(cx, |v, cx| v.drop_manual_file("vitest", 0, cx));
-            });
+            when(
+                cx,
+                "the manual file is saved",
+                {
+                    let seen = view.clone();
+                    move |cx: &mut App| {
+                        let v = seen.read(cx);
+                        !v.ext.saving && !saves().is_empty()
+                    }
+                },
+                move |cx| {
+                    view.update(cx, |v, cx| v.drop_manual_file("vitest", 0, cx));
+                },
+            );
         },
     );
     let manual = vec![PathBuf::from("src/a.rs")];
@@ -1016,10 +1099,21 @@ fn a_failing_save_keeps_the_choice_and_shows_a_notice() {
         move |view, cx| {
             view.update(cx, |v, cx| v.set_extension_mode("vitest", Mode::Off, cx));
             let view = view.clone();
-            later(cx, 300, move |cx| {
-                let v = view.read(cx);
-                *report.borrow_mut() = Some((v.ext.settings["vitest"].0, v.notice.clone()));
-            });
+            when(
+                cx,
+                "the failed save is reported",
+                {
+                    let seen = view.clone();
+                    move |cx: &mut App| {
+                        let v = seen.read(cx);
+                        !v.ext.saving && v.notice.is_some()
+                    }
+                },
+                move |cx| {
+                    let v = view.read(cx);
+                    *report.borrow_mut() = Some((v.ext.settings["vitest"].0, v.notice.clone()));
+                },
+            );
         },
     );
     let (mode, notice) = seen.borrow_mut().take().expect("observed");
