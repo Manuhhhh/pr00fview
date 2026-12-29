@@ -1,6 +1,7 @@
 //! Rules over symbols, contracts and evidence. Pure: no I/O, no processes.
 pub mod actions;
 pub mod activation;
+pub mod activity;
 pub mod agent;
 pub mod buffer;
 pub mod clip;
@@ -44,5 +45,6 @@ pub mod task_list;
 pub mod terminal;
 pub mod terminal_overview;
 pub mod verdict;
+pub mod visibility;
 pub mod worktree;
 pub mod wrap;

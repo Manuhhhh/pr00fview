@@ -3,7 +3,10 @@ use super::*;
 use crate::ui::theme::ink;
 use crate::ui::theme::{self, Face};
 use gpui::list;
-use pr00fview_core::{application::review::UnreadLean, domain::symbols::Theorem};
+use pr00fview_core::{
+    application::review::UnreadLean,
+    domain::{symbols::Theorem, visibility::matches_query},
+};
 
 pub(super) struct Catalog {
     pub all: bool,
@@ -41,10 +44,6 @@ impl Default for Catalog {
     }
 }
 
-pub(super) fn matches(t: &Theorem, q: &str) -> bool {
-    q.is_empty() || t.name.to_lowercase().contains(q) || t.statement.to_lowercase().contains(q)
-}
-
 /// A declaration can mention several Rust functions. Only follow a unique link.
 pub(super) fn definition(review: &Review, theorem: &Theorem) -> Option<(usize, usize)> {
     let mut links = review
@@ -66,7 +65,8 @@ impl Catalog {
             .iter()
             .enumerate()
             .filter(|(_, item)| {
-                (self.all || Some(item.path.as_path()) == path) && matches(&item.theorem, query)
+                (self.all || Some(item.path.as_path()) == path)
+                    && matches_query(&item.theorem, query)
             })
             .map(|(i, _)| i)
             .collect();
