@@ -57,6 +57,7 @@ mod profiles_view;
 pub use profiles::{EditFailure, Edited};
 mod recheck;
 mod reloading;
+mod review_session;
 mod scrollbar;
 mod settings;
 mod side_slide;
@@ -118,6 +119,7 @@ use pr00fview_core::{
         verdict::Verdict,
     },
 };
+use review_session::ReviewSession;
 use style::*;
 
 /// The user's own folder, as `~` means it.
@@ -335,69 +337,6 @@ impl Activity {
         }
         *self = next;
         true
-    }
-}
-
-#[derive(Default)]
-struct Evidence {
-    verdicts: Vec<Verdict>,
-    run: Option<RunSummary>,
-    needs_run: bool,
-    /// The inputs on disk are being compared again: nothing is current until it ends.
-    checking: bool,
-}
-
-impl Evidence {
-    fn refresh(&mut self, verdicts: Vec<Verdict>) {
-        if !self.needs_run {
-            self.verdicts = verdicts;
-        }
-    }
-
-    fn invalidate_after_save(&mut self) {
-        self.needs_run = true;
-    }
-
-    fn record_run(&mut self, done: Verification) {
-        self.verdicts = done.verdicts;
-        self.run = Some(done.summary);
-        self.needs_run = false;
-        self.checking = false;
-    }
-
-    /// Mask the standing without changing the stored verdict, axioms or diagnostics.
-    fn visible(
-        &self,
-        activity: Activity,
-        dirty: bool,
-        review_outdated: bool,
-    ) -> Cow<'_, [Verdict]> {
-        let reason = if dirty {
-            tr("Hay cambios sin guardar", "Unsaved changes")
-        } else if review_outdated {
-            tr("La revisión no está actualizada", "Review is out of date")
-        } else if activity == Activity::Saving || self.needs_run {
-            tr(
-                "El guardado requiere volver a verificar",
-                "Verify again after saving",
-            )
-        } else if self.checking {
-            tr(
-                "Comprobando si cambiaron las entradas",
-                "Checking whether inputs changed",
-            )
-        } else {
-            return Cow::Borrowed(&self.verdicts);
-        };
-        let mut visible = self.verdicts.clone();
-        for verdict in &mut visible {
-            let detail = match verdict.detail() {
-                "" => reason,
-                kept => kept,
-            };
-            *verdict = verdict.stale(detail);
-        }
-        Cow::Owned(visible)
     }
 }
 
@@ -793,9 +732,8 @@ type Readings = Vec<Vec<Option<Summary>>>;
 struct ReviewView {
     update: update::Update,
     panel: pr00fview_core::application::panel::PanelState,
-    /// What the providers found for the open file, and the epoch that guards its arrival.
+    /// What the providers found for the open file.
     gathered: pr00fview_core::application::panel::Gathered,
-    gather_epoch: u64,
     ext: extensions::Extensions,
     lint: lint::Lint,
     lsp: lsp::Lsp,
@@ -822,8 +760,8 @@ struct ReviewView {
     current: Option<usize>,
     /// Message for the last workspace or file that could not be loaded.
     notice: Option<String>,
-    /// Bumped by every request so a slow answer cannot replace a newer one.
-    epoch: u64,
+    /// The epochs that drop late answers, and the evidence each change invalidates.
+    session: ReviewSession,
     review: Review,
     /// `review.source` split once per load, so a frame clones handles instead of text.
     lines: Vec<SharedString>,
@@ -833,24 +771,11 @@ struct ReviewView {
     statement_styles: Vec<Vec<Highlights>>,
     /// Key `c`: the colors of the installed theme, or the plain monochrome look.
     colors: bool,
-    evidence: Evidence,
-    /// Saved, invalidated evidence for other roots, retained until they are rechecked.
-    invalidated_evidence: HashMap<PathBuf, Evidence>,
     /// Review and visible evidence for the current frame.
     states: ReviewStates,
     activity: Activity,
-    /// A reload or compare-before-write could not confirm the displayed review.
-    review_outdated: bool,
     /// First missing verification input of the open workspace.
     missing: Option<String>,
-    /// Bumped when a workspace opens: a run or analysis of another one is dropped.
-    workspace: u64,
-    /// Bumped when a run finishes: an older refresh cannot replace its verdicts.
-    verdict_epoch: u64,
-    /// A `refresh` is under way, and another was asked meanwhile. At most one runs: each
-    /// walks the toolchain, and one overtaken by a later request is dropped.
-    rejudging: bool,
-    rejudge_again: bool,
     /// Reviews already loaded, by target index, for the file name colors.
     analysed: HashMap<usize, Review>,
     mono: &'static str,
@@ -883,8 +808,6 @@ struct ReviewView {
     folder_trusted: bool,
     /// Statement states of the open file, precomputed; render only reads them.
     statements: StatementsView,
-    /// Bumped by every statement check or accept so a slow answer cannot replace a newer one.
-    statements_epoch: u64,
     /// «Quitar todas las aceptaciones» was pressed once and waits for the confirming press.
     /// Any other action, key, file or workspace change or new check result clears it.
     confirm_clear: bool,
@@ -1534,9 +1457,8 @@ impl ReviewView {
         }
         self.confirm_clear = false;
         self.cancel_lint();
-        self.epoch += 1;
+        let epoch = self.session.begin_open();
         self.execution_opening(cx);
-        let epoch = self.epoch;
         let discover = self.services.discover.clone();
         let searched = root.clone();
         let availability = self.services.availability.clone();
@@ -1554,7 +1476,7 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let (found, missing, drafts, trusted) = found.await;
             this.update(cx, |this, cx| {
-                if this.epoch != epoch {
+                if this.session.open_epoch() != epoch {
                     return;
                 }
                 match found {
@@ -1616,18 +1538,8 @@ impl ReviewView {
     ) -> Option<PathBuf> {
         self.execution_opened(self.root != root);
         let previous = self.root.clone();
-        // Restore after parking the old evidence so even reopening this
-        // same root cannot clear its pending manual recheck.
-        let evidence = std::mem::take(&mut self.evidence);
-        if evidence.needs_run
-            && let Some(previous) = self.root.take()
-        {
-            self.invalidated_evidence.insert(previous, evidence);
-        }
-        self.evidence = root
-            .as_ref()
-            .and_then(|root| self.invalidated_evidence.remove(root))
-            .unwrap_or_default();
+        self.session
+            .enter_workspace(previous.as_deref(), root.as_deref());
         self.root = root;
         self.folder_trusted = false;
         // A question about the folder being left has no answer any more.
@@ -1636,15 +1548,11 @@ impl ReviewView {
         }
         self.targets = targets;
         self.missing = None;
-        self.workspace += 1;
-        // Late answers for the old project must not reach the new one.
-        self.gather_epoch += 1;
         self.gathered = Default::default();
         self.ext.leave_project();
         self.load_activation(cx);
         self.load_extension_prefs(cx);
         self.setup_navigation(cx);
-        self.verdict_epoch += 1;
         self.analysed.clear();
         self.notice = None;
         self.current = None;
@@ -1652,7 +1560,6 @@ impl ReviewView {
         self.stop_surfaces(cx);
         self.close_media(cx);
         self.review = empty_review();
-        self.review_outdated = false;
         // Never leave a previous root's draft editable in the new workspace.
         self.drop_draft(cx);
         self.windows.leave_project();
@@ -1669,11 +1576,11 @@ impl ReviewView {
         self.confirm_clear = false;
         self.cancel_lint();
         // An opening on its way must not bring a project back.
-        self.epoch += 1;
+        self.session.begin_open();
         self.execution_opening(cx);
         self.enter_workspace(None, Vec::new(), cx);
         self.notice = None;
-        self.statements_epoch += 1;
+        self.session.begin_statements();
         self.statements = StatementsView::NoWorkspace;
         self.selector.trees.clear();
         self.selector.here = None;
@@ -1707,15 +1614,14 @@ impl ReviewView {
         if self.activity == Activity::Saving {
             return;
         }
-        self.epoch += 1;
+        let epoch = self.session.begin_open();
         self.execution_opening(cx);
-        let epoch = self.epoch;
         let load = self.document_loader(index, &path, true);
         let loaded = cx.background_executor().spawn(async move { load() });
         cx.spawn(async move |this, cx| {
             let loaded = loaded.await;
             this.update(cx, |this, cx| {
-                if this.epoch != epoch {
+                if this.session.open_epoch() != epoch {
                     return;
                 }
                 this.execution_opened(false);
@@ -1804,36 +1710,23 @@ impl ReviewView {
     /// Compares the last run with the inputs on disk off the UI thread. Its verdicts are
     /// masked until the answer for the latest request arrives.
     fn rejudge(&mut self, cx: &mut Context<Self>) {
-        self.evidence.checking = true;
-        if self.rejudging {
-            self.rejudge_again = true;
-            return;
-        }
-        let Some(root) = self.root.clone() else {
-            self.evidence.checking = false;
+        let Some(ticket) = self.session.begin_rejudge(self.root.is_some()) else {
             return;
         };
-        self.rejudging = true;
+        let Some(root) = self.root.clone() else {
+            return;
+        };
         let refresh = self.services.refresh.clone();
-        let verdict_epoch = self.verdict_epoch;
         let task = cx
             .background_executor()
             .spawn(async move { refresh(&root) });
         cx.spawn(async move |this, cx| {
             let verdicts = task.await;
             this.update(cx, |this, cx| {
-                this.rejudging = false;
-                if std::mem::take(&mut this.rejudge_again) {
+                if this.session.finish_rejudge(ticket, verdicts) {
                     this.rejudge(cx);
                     return;
                 }
-                // A save, a run or another workspace since then has the last word.
-                if this.verdict_epoch == verdict_epoch
-                    && let Some(verdicts) = verdicts
-                {
-                    this.evidence.refresh(verdicts);
-                }
-                this.evidence.checking = false;
                 cx.notify();
             })
             .ok();
@@ -1889,7 +1782,7 @@ impl ReviewView {
     }
 
     fn show_review(&mut self, index: Option<usize>, review: Review) {
-        self.review_outdated = false;
+        self.session.set_review_outdated(false);
         if let Some(index) = index {
             self.analysed.insert(index, review.clone());
         }
@@ -1997,8 +1890,7 @@ impl ReviewView {
     /// Run when a review is shown, never per frame. The answer is dropped if anything newer
     /// was requested or another file or workspace is open by then.
     fn request_statements(&mut self, cx: &mut Context<Self>) {
-        self.statements_epoch += 1;
-        let epoch = self.statements_epoch;
+        let ticket = self.session.begin_statements();
         self.confirm_clear = false;
         self.statements = StatementsView::Pending;
         let (Some(index), Some(target)) = (self.current, self.target().cloned()) else {
@@ -2010,7 +1902,6 @@ impl ReviewView {
             self.refresh_visible();
             return;
         };
-        let workspace = self.workspace;
         let check = self.services.statements.check.clone();
         let task = cx
             .background_executor()
@@ -2018,10 +1909,7 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
-                if this.statements_epoch == epoch
-                    && this.workspace == workspace
-                    && this.current == Some(index)
-                {
+                if this.session.is_current_statements(ticket) && this.current == Some(index) {
                     this.statements = StatementsView::from_result(result);
                     this.refresh_visible();
                     cx.notify();
@@ -2050,9 +1938,9 @@ impl ReviewView {
         let check = ready.check.clone();
         let count = check.snapshot.len();
         // Supersede any check in flight and block a second accept until this one answers.
-        self.statements_epoch += 1;
+        self.session.begin_statements();
         self.statements = StatementsView::Pending;
-        let workspace = self.workspace;
+        let workspace = self.session.workspace();
         let accept = self.services.statements.accept.clone();
         let task = cx
             .background_executor()
@@ -2060,7 +1948,7 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
-                if this.workspace == workspace {
+                if this.session.workspace() == workspace {
                     this.notice = Some(match &result {
                         Ok(()) => accepted_notice(count),
                         Err(reason) => accept_failed_notice(reason),
@@ -2096,9 +1984,9 @@ impl ReviewView {
         };
         let check = ready.check.clone();
         // Supersede any check in flight and block a second accept until this one answers.
-        self.statements_epoch += 1;
+        self.session.begin_statements();
         self.statements = StatementsView::Pending;
-        let workspace = self.workspace;
+        let workspace = self.session.workspace();
         let accept_one = self.services.statements.accept_one.clone();
         let task = cx.background_executor().spawn({
             let name = name.clone();
@@ -2107,7 +1995,7 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
-                if this.workspace == workspace {
+                if this.session.workspace() == workspace {
                     this.notice = Some(match &result {
                         Ok(()) => accepted_one_notice(&name),
                         Err(reason) => accept_one_failed_notice(&name, reason),
@@ -2144,16 +2032,16 @@ impl ReviewView {
         };
         let check = ready.check.clone();
         self.confirm_clear = false;
-        self.statements_epoch += 1;
+        self.session.begin_statements();
         self.statements = StatementsView::Pending;
-        let workspace = self.workspace;
+        let workspace = self.session.workspace();
         let task = cx
             .background_executor()
             .spawn(async move { change(&root, &target, &check) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
-                if this.workspace == workspace {
+                if this.session.workspace() == workspace {
                     this.notice = Some(notice(&result));
                     if this.current == Some(index) {
                         this.request_statements(cx);
@@ -2224,9 +2112,9 @@ impl ReviewView {
             return;
         };
         // Supersede any check in flight and block a second undo until this one answers.
-        self.statements_epoch += 1;
+        self.session.begin_statements();
         self.statements = StatementsView::Pending;
-        let workspace = self.workspace;
+        let workspace = self.session.workspace();
         let undo = self.services.statements.undo.clone();
         let task = cx
             .background_executor()
@@ -2234,7 +2122,7 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
-                if this.workspace == workspace {
+                if this.session.workspace() == workspace {
                     this.notice = Some(match &result {
                         Ok(()) => undone_notice(),
                         Err(reason) => undo_failed_notice(reason),
@@ -2297,7 +2185,7 @@ impl ReviewView {
         let load = self.document_loader(index, &path, false);
         let look = self.document_loader(index, &path, false);
         // Invalidate pending opens. New opens wait until write and read-back finish.
-        self.epoch += 1;
+        self.session.begin_open();
         self.invalidate_execution();
         cx.notify();
         let root = self.root.clone();
@@ -2324,7 +2212,7 @@ impl ReviewView {
                         if on_screen
                             && matches!(e, SaveError::ChangedOnDisk | SaveError::Unreadable(_))
                         {
-                            this.review_outdated = true;
+                            this.session.set_review_outdated(true);
                         }
                         this.notice = Some(save_failed_notice(&path, &e));
                         if let Some(theirs) = theirs {
@@ -2342,8 +2230,7 @@ impl ReviewView {
                             this.lsp_saved(cx);
                         }
                         this.outdate_execution();
-                        this.evidence.invalidate_after_save();
-                        this.verdict_epoch += 1;
+                        this.session.invalidate_after_save();
                         if path.extension().is_some_and(|e| e == "lean") {
                             this.analysed.clear();
                         }
@@ -2363,7 +2250,7 @@ impl ReviewView {
                                 tr(SAVED_NOTICE, "Saved").into()
                             }
                             Err(e) => {
-                                this.review_outdated = true;
+                                this.session.set_review_outdated(true);
                                 reload_failed_notice(&path, &e)
                             }
                         });
@@ -2417,16 +2304,15 @@ impl ReviewView {
             return;
         }
         cx.notify();
-        let workspace = self.workspace;
+        let workspace = self.session.workspace();
         let verify = self.services.verify.clone();
         let task = cx.background_executor().spawn(async move { verify(&root) });
         cx.spawn(async move |this, cx| {
             let done = task.await;
             this.update(cx, |this, cx| {
                 this.activity = Activity::Idle;
-                if this.workspace == workspace {
-                    this.evidence.record_run(done);
-                    this.verdict_epoch += 1;
+                if this.session.workspace() == workspace {
+                    this.session.record_run(done);
                     this.analyse_unopened(cx);
                 }
                 cx.notify();
@@ -2449,8 +2335,7 @@ impl ReviewView {
         if pending.is_empty() {
             return;
         }
-        let workspace = self.workspace;
-        let epoch = self.verdict_epoch;
+        let ticket = self.session.verdict_ticket();
         let load = self.services.load.clone();
         let loaded = cx.background_executor().spawn(async move {
             pending
@@ -2461,7 +2346,7 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let loaded = loaded.await;
             this.update(cx, |this, cx| {
-                if this.workspace == workspace && this.verdict_epoch == epoch {
+                if this.session.is_current_verdicts(ticket) {
                     for (i, review) in loaded {
                         this.analysed.entry(i).or_insert(review);
                     }
@@ -2531,7 +2416,7 @@ impl ReviewView {
             cx.subscribe(&editor, |_, _, _: &editor::SummaryChanged, cx| cx.notify()),
             cx.subscribe(&editor, |this, _, _: &editor::TextChanged, cx| {
                 // An open requested before this edit must not overwrite a new draft.
-                this.epoch += 1;
+                this.session.begin_open();
                 this.schedule_highlight(cx);
                 this.git_text_changed(cx);
                 this.lsp_edited(cx);
@@ -2902,7 +2787,7 @@ impl ReviewView {
             return tr("Verificando…", "Verifying…").into();
         }
         let off = unavailable(self.root.is_some(), self.missing.as_deref());
-        match (&self.evidence.run, off) {
+        match (&self.session.evidence().run, off) {
             (None, Some(off)) => off,
             (run, off) => {
                 let tally = Tally::of(verdicts);
@@ -2967,12 +2852,15 @@ impl ReviewView {
                 self.notice.clone(), // Empty workspaces can also discard a draft.
                 |el, n| el.child(div().min_w_0().flex_shrink(1.).truncate().child(n)),
             )
-            .when(contracts && wide && self.evidence.run.is_some(), |el| {
-                el.child(div().flex_none().child(tr(
-                    SUFFICIENCY_NOTE,
-                    "A proved contract may still be insufficient",
-                )))
-            })
+            .when(
+                contracts && wide && self.session.evidence().run.is_some(),
+                |el| {
+                    el.child(div().flex_none().child(tr(
+                        SUFFICIENCY_NOTE,
+                        "A proved contract may still be insufficient",
+                    )))
+                },
+            )
             .child(div().flex_1())
             .child(self.footer_actions(cx))
             .when(lean && self.using_catalog() && self.has_theorems(), |el| {
@@ -3148,9 +3036,7 @@ impl Render for ReviewView {
         self.prepare_markdown(cx);
         self.prepare_media(window, cx);
         let dirty = self.draft_modified(cx);
-        let verdicts = self
-            .evidence
-            .visible(self.activity, dirty, self.review_outdated);
+        let verdicts = self.session.visible(self.activity, dirty);
         self.states = review_states(&self.review, &verdicts);
         let modal = self.discard.clone();
         div()
@@ -3434,7 +3320,6 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService, instance:
                         update: Default::default(),
                         panel: Default::default(),
                         gathered: Default::default(),
-                        gather_epoch: 0,
                         ext: Default::default(),
                         lint: Default::default(),
                         lsp: Default::default(),
@@ -3461,7 +3346,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService, instance:
                         targets: Vec::new(),
                         current: None,
                         notice: None,
-                        epoch: 0,
+                        session: Default::default(),
                         review: empty_review(),
                         lines: Vec::new(),
                         line_styles: Vec::new(),
@@ -3471,16 +3356,9 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService, instance:
                         surfaces: Default::default(),
                         markdown: Default::default(),
                         media: Default::default(),
-                        evidence: Evidence::default(),
-                        invalidated_evidence: HashMap::new(),
                         states: ReviewStates::default(),
                         activity: Activity::Idle,
-                        review_outdated: false,
                         missing: None,
-                        workspace: 0,
-                        verdict_epoch: 0,
-                        rejudging: false,
-                        rejudge_again: false,
                         analysed: HashMap::new(),
                         mono,
                         selected: 0,
@@ -3495,7 +3373,6 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService, instance:
                         contracts: ListState::new(0, ListAlignment::Top, zpx(300.)).measure_all(),
                         function_at: Vec::new(),
                         statements: StatementsView::default(),
-                        statements_epoch: 0,
                         confirm_clear: false,
                         modal_choice: 0,
                         windows: Default::default(),
@@ -3583,6 +3460,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService, instance:
 mod tests {
     use super::*;
     use pr00fview_core::domain::verdict::{Status, failed, grade};
+    use review_session::Evidence;
 
     #[test]
     fn saving_and_verification_exclude_one_another_until_completion() {

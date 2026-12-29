@@ -489,8 +489,8 @@ impl ReviewView {
             return self.other_files(at, cx);
         }
         let verdicts = self
-            .evidence
-            .visible(self.activity, self.draft_modified(cx), self.review_outdated)
+            .session
+            .visible(self.activity, self.draft_modified(cx))
             .into_owned();
         let filtered = !self.nav.query(Field::Files, cx).trim().is_empty();
         // Read on every frame, so it follows the content while the tree scrolls.

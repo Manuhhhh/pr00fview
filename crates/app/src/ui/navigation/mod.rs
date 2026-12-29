@@ -537,7 +537,7 @@ impl ReviewView {
         let Some(root) = self.root.clone() else {
             return;
         };
-        let ws = self.workspace;
+        let ws = self.session.workspace();
         let service = self.services.navigation.clone();
         let explorer = self.services.explorer.clone();
         let (all, open) = (settings::hidden_files(), self.nav.expanded.clone());
@@ -552,7 +552,7 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let (result, empty, left_out) = job.await;
             this.update(cx, |v, cx| {
-                if v.workspace != ws {
+                if v.session.workspace() != ws {
                     return;
                 }
                 v.nav.listed = result
@@ -586,7 +586,7 @@ impl ReviewView {
         let Some(root) = self.root.clone() else {
             return;
         };
-        let ws = self.workspace;
+        let ws = self.session.workspace();
         let service = self.services.navigation.clone();
         let explorer = self.services.explorer.clone();
         self.nav.listing = true;
@@ -607,7 +607,7 @@ impl ReviewView {
                     return;
                 };
                 let now = Some((files.clone(), empty.clone(), left_out.clone()));
-                if v.workspace != ws || v.nav.listed == now {
+                if v.session.workspace() != ws || v.nav.listed == now {
                     return;
                 }
                 v.nav.listed = now;
@@ -702,14 +702,16 @@ impl ReviewView {
             return;
         }
         self.nav.searching = true;
-        let ws = self.workspace;
+        let ws = self.session.workspace();
         let service = self.services.navigation.clone();
         let files = self.nav.files.clone();
         let timer = cx.background_executor().timer(Duration::from_millis(180));
         cx.spawn(async move |this, cx| {
             timer.await;
             if this
-                .read_with(cx, |v, _| v.workspace == ws && v.nav.search_epoch == epoch)
+                .read_with(cx, |v, _| {
+                    v.session.workspace() == ws && v.nav.search_epoch == epoch
+                })
                 .ok()
                 != Some(true)
             {
@@ -737,7 +739,7 @@ impl ReviewView {
                     Vec::new()
                 };
                 let current = this.update(cx, |v, cx| {
-                    let current = v.workspace == ws && v.nav.search_epoch == epoch;
+                    let current = v.session.workspace() == ws && v.nav.search_epoch == epoch;
                     if current && !found.is_empty() {
                         let (first, rows) = (v.nav.results.len(), v.nav.result_rows.len());
                         v.nav.results_list.splice(rows..rows, found.len());
@@ -754,7 +756,7 @@ impl ReviewView {
                 }
             }
             this.update(cx, |v, cx| {
-                if v.workspace == ws && v.nav.search_epoch == epoch {
+                if v.session.workspace() == ws && v.nav.search_epoch == epoch {
                     v.nav.searching = false;
                     cx.notify();
                 }
@@ -844,7 +846,7 @@ impl ReviewView {
     fn preview_file(&mut self, root: PathBuf, change: Change, patch: bool, cx: &mut Context<Self>) {
         self.nav.preview_epoch += 1;
         let epoch = self.nav.preview_epoch;
-        let ws = self.workspace;
+        let ws = self.session.workspace();
         let service = self.services.navigation.clone();
         self.nav.preview = Some(Preview {
             root: root.clone(),
@@ -875,7 +877,7 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let result = job.await;
             this.update(cx, |v, cx| {
-                if v.workspace != ws || v.nav.preview_epoch != epoch {
+                if v.session.workspace() != ws || v.nav.preview_epoch != epoch {
                     return;
                 }
                 let Some(p) = &mut v.nav.preview else { return };

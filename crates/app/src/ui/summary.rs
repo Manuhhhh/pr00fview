@@ -55,7 +55,7 @@ fn section(label: &'static str, ty: Option<&str>, body: Div) -> Div {
 
 impl ReviewView {
     pub(super) fn activate_theorem(&mut self, key: &Key, position: usize, cx: &mut Context<Self>) {
-        self.epoch += 1;
+        self.session.begin_open();
         if self.nav.catalog.preview.select(key.clone()) {
             self.remeasure_theorems();
         }
@@ -101,7 +101,7 @@ impl ReviewView {
         let text = draft.editor.read(cx).text().to_owned();
         let scan = self.services.functions;
         let name = linked.function.name.clone();
-        let epoch = self.epoch;
+        let epoch = self.session.open_epoch();
         let job = cx.background_executor().spawn(async move {
             let mut matches = scan(&text).into_iter().filter(|f| f.name == name);
             let first = matches.next()?;
@@ -110,7 +110,7 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             if let Some(line) = job.await {
                 this.update(cx, |v, cx| {
-                    if v.epoch == epoch {
+                    if v.session.open_epoch() == epoch {
                         v.reveal_line(Some(line), cx);
                         cx.notify();
                     }

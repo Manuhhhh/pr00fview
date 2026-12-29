@@ -132,7 +132,7 @@ impl ReviewView {
         git.unconfirmed = false;
         let seen = git.status.clone();
         let service = self.services.git_write.clone();
-        let ws = self.workspace;
+        let ws = self.session.workspace();
         let job = cx
             .background_executor()
             .spawn(async move { (service.publish(&root, &seen), seen.upstream) });
@@ -140,7 +140,7 @@ impl ReviewView {
             let (done, upstream) = job.await;
             this.update(cx, |v, cx| {
                 v.nav.git.publishing = false;
-                if v.workspace != ws {
+                if v.session.workspace() != ws {
                     return;
                 }
                 match done {
@@ -221,7 +221,7 @@ impl ReviewView {
         self.nav.git.epoch += 1;
         let seen = self.nav.git.status.clone();
         let service = self.services.git_write.clone();
-        let ws = self.workspace;
+        let ws = self.session.workspace();
         let commits = matches!(write, Write::Commit(_));
         let job = cx.background_executor().spawn(async move {
             match write {
@@ -240,7 +240,7 @@ impl ReviewView {
             let done = job.await;
             this.update(cx, |v, cx| {
                 v.activity = Activity::Idle;
-                if v.workspace != ws {
+                if v.session.workspace() != ws {
                     v.nav.git.writing = false;
                     return;
                 }

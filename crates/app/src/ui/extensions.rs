@@ -667,14 +667,18 @@ impl ReviewView {
         let Some(activations) = &self.services.activation else {
             return;
         };
-        let (load, root, ws) = (activations.load.clone(), self.root.clone(), self.workspace);
+        let (load, root, ws) = (
+            activations.load.clone(),
+            self.root.clone(),
+            self.session.workspace(),
+        );
         let job = cx
             .background_executor()
             .spawn(async move { load(root.as_deref()) });
         cx.spawn(async move |this, cx| {
             let (activation, problems) = job.await;
             this.update(cx, |v, cx| {
-                if v.workspace != ws {
+                if v.session.workspace() != ws {
                     return;
                 }
                 v.ext.activation = activation;
@@ -761,13 +765,13 @@ impl ReviewView {
             return;
         }
         self.ext.pending = true;
-        let ws = self.workspace;
+        let ws = self.session.workspace();
         let load = self.services.load_prefs.clone();
         let job = cx.background_executor().spawn(async move { load(&root) });
         cx.spawn(async move |this, cx| {
             let (prefs, problems) = job.await;
             this.update(cx, |v, cx| {
-                if v.workspace != ws {
+                if v.session.workspace() != ws {
                     return;
                 }
                 v.ext.settings = prefs;
@@ -853,11 +857,11 @@ impl ReviewView {
         let job = cx
             .background_executor()
             .spawn(async move { store(&root, &id, allow) });
-        let ws = self.workspace;
+        let ws = self.session.workspace();
         cx.spawn(async move |this, cx| {
             let result = job.await;
             this.update(cx, |v, cx| {
-                if v.workspace != ws {
+                if v.session.workspace() != ws {
                     return;
                 }
                 if let Err(e) = result {
@@ -1710,14 +1714,14 @@ impl ReviewView {
             self.services.external.missing.clone(),
             self.services.external.allowed.clone(),
         );
-        let ws = self.workspace;
+        let ws = self.session.workspace();
         let job = cx
             .background_executor()
             .spawn(async move { (missing(&root), allowed(&root)) });
         cx.spawn(async move |this, cx| {
             let (missing, allowed) = job.await;
             this.update(cx, |v, cx| {
-                if v.workspace == ws {
+                if v.session.workspace() == ws {
                     v.ext.missing = missing;
                     v.ext.allowed = allowed;
                     v.start_headers(cx);

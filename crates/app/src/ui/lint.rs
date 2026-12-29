@@ -132,7 +132,7 @@ impl ReviewView {
         };
         self.cancel_lint();
         self.lint.cancel = Arc::default();
-        let (ticket, workspace) = (self.lint.ticket, self.workspace);
+        let (ticket, workspace) = (self.lint.ticket, self.session.workspace());
         self.lint.report = Some(Report {
             workspace,
             path,
@@ -176,7 +176,7 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let (findings, errors) = job.await;
             this.update(cx, |v, cx| {
-                if v.lint.ticket != ticket || v.workspace != workspace {
+                if v.lint.ticket != ticket || v.session.workspace() != workspace {
                     return;
                 }
                 if let Some(report) = &mut v.lint.report {
@@ -195,7 +195,7 @@ impl ReviewView {
     /// The run about the file in the editor, in this workspace.
     fn lint_report(&self, path: &Path) -> Option<&Report> {
         let report = self.lint.report.as_ref()?;
-        (report.path == path && report.workspace == self.workspace).then_some(report)
+        (report.path == path && report.workspace == self.session.workspace()).then_some(report)
     }
 
     /// Adds the findings to the margin, one mark per line, the most serious one. A line that

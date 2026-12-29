@@ -138,7 +138,7 @@ impl ReviewView {
     }
 
     fn execution_idle(&self) -> bool {
-        self.activity == Activity::Idle && self.execution.opening != Some(self.epoch)
+        self.activity == Activity::Idle && self.execution.opening != Some(self.session.open_epoch())
     }
 
     fn may_run_file(&self, category: Category, file: &Identity) -> bool {
@@ -341,13 +341,13 @@ impl ReviewView {
 
     /// A file asked for has not arrived yet.
     pub(super) fn open_pending(&self) -> bool {
-        self.execution.opening == Some(self.epoch)
+        self.execution.opening == Some(self.session.open_epoch())
     }
 
     pub(super) fn execution_opening(&mut self, cx: &mut Context<Self>) {
         self.cancel_execution(None);
         self.invalidate_execution();
-        self.execution.opening = Some(self.epoch);
+        self.execution.opening = Some(self.session.open_epoch());
         cx.notify();
     }
 
@@ -404,7 +404,7 @@ impl ReviewView {
         if self.execution.reports.is_empty()
             || self.execution.checking
             || self.activity != Activity::Idle
-            || self.execution.opening == Some(self.epoch)
+            || self.execution.opening == Some(self.session.open_epoch())
             || self.ext.pending
         {
             return;

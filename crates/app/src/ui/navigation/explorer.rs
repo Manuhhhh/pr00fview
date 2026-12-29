@@ -685,8 +685,7 @@ impl ReviewView {
             Err(why) if awaited => return self.naming_error(why, cx),
             Err(_) => return,
         };
-        self.evidence.invalidate_after_save();
-        self.verdict_epoch += 1;
+        self.session.invalidate_after_save();
         let request = Request::Create(path, false);
         self.announce(announcement(&request, None), false, cx);
         if awaited {
@@ -927,10 +926,10 @@ impl ReviewView {
             return;
         }
         self.confirm_clear = false;
-        self.epoch += 1;
+        self.session.begin_open();
         self.invalidate_execution();
         self.outdate_execution();
-        let ws = self.workspace;
+        let ws = self.session.workspace();
         let explorer = self.services.explorer.clone();
         let navigation = self.services.navigation.clone();
         let discover = self.services.discover.clone();
@@ -953,7 +952,7 @@ impl ReviewView {
             this.update(cx, |v, cx| {
                 // A project change waits for this, so the answer is always for it.
                 v.activity = Activity::Idle;
-                if v.workspace != ws {
+                if v.session.workspace() != ws {
                     return;
                 }
                 if let Some(targets) = targets {
@@ -995,8 +994,7 @@ impl ReviewView {
     }
 
     fn applied(&mut self, request: Request, done: Option<Done>, cx: &mut Context<Self>) {
-        self.evidence.invalidate_after_save();
-        self.verdict_epoch += 1;
+        self.session.invalidate_after_save();
         self.announce(announcement(&request, done.as_ref()), false, cx);
         // The name input goes away: the tree takes its keyboard.
         if self.nav.explorer.naming.is_some() {
@@ -1156,7 +1154,7 @@ impl ReviewView {
         let Some(root) = self.root.clone() else {
             return;
         };
-        let ws = self.workspace;
+        let ws = self.session.workspace();
         let explorer = self.services.explorer.clone();
         let job = cx
             .background_executor()
@@ -1164,7 +1162,7 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let folder = job.await;
             this.update(cx, |v, cx| {
-                if v.workspace != ws {
+                if v.session.workspace() != ws {
                     return;
                 }
                 match folder {

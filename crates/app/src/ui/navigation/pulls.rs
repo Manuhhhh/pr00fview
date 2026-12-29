@@ -204,7 +204,7 @@ impl ReviewView {
         pulls.limit = pulls.limit.max(STEP) + if more { STEP } else { 0 };
         pulls.epoch += 1;
         pulls.loading = true;
-        let (ws, epoch, limit) = (self.workspace, pulls.epoch, pulls.limit);
+        let (ws, epoch, limit) = (self.session.workspace(), pulls.epoch, pulls.limit);
         let provider = self.services.pulls.clone();
         let job = cx.background_executor().spawn(async move {
             let repository = provider.repository(&root)?;
@@ -214,7 +214,7 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let read = job.await;
             this.update(cx, |v, cx| {
-                if v.workspace != ws || v.nav.git.pulls.epoch != epoch {
+                if v.session.workspace() != ws || v.nav.git.pulls.epoch != epoch {
                     return;
                 }
                 let pulls = &mut v.nav.git.pulls;
@@ -265,7 +265,7 @@ impl ReviewView {
             PrFilter::Closed,
         ];
         for filter in all.into_iter().filter(|f| *f != chosen) {
-            let (ws, root) = (self.workspace, root.clone());
+            let (ws, root) = (self.session.workspace(), root.clone());
             let provider = self.services.pulls.clone();
             let job = cx.background_executor().spawn(async move {
                 let repository = provider.repository(&root)?;
@@ -281,7 +281,7 @@ impl ReviewView {
                     // One chosen meanwhile is being read on its own.
                     let held =
                         pulls.filter == filter || pulls.others.iter().any(|(f, _)| *f == filter);
-                    if v.workspace == ws && !held {
+                    if v.session.workspace() == ws && !held {
                         let listed = Listed {
                             repository,
                             pulls: listing.pulls,
@@ -339,12 +339,12 @@ impl ReviewView {
         }
         (form.preview, form.preparing, form.asked) = (None, true, base);
         pulls.form_epoch += 1;
-        let (ws, epoch) = (self.workspace, pulls.form_epoch);
+        let (ws, epoch) = (self.session.workspace(), pulls.form_epoch);
         let timer = cx.background_executor().timer(DEBOUNCE);
         cx.spawn(async move |this, cx| {
             timer.await;
             this.update(cx, |v, cx| {
-                if v.workspace == ws && v.nav.git.pulls.form_epoch == epoch {
+                if v.session.workspace() == ws && v.nav.git.pulls.form_epoch == epoch {
                     v.prepare_pull(cx);
                 }
             })
@@ -366,7 +366,7 @@ impl ReviewView {
         };
         (form.preparing, form.asked) = (true, base.clone());
         pulls.form_epoch += 1;
-        let (ws, epoch) = (self.workspace, pulls.form_epoch);
+        let (ws, epoch) = (self.session.workspace(), pulls.form_epoch);
         let (git, write) = (self.services.git.clone(), self.services.git_write.clone());
         let provider = self.services.pulls.clone();
         let job = cx
@@ -375,7 +375,7 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let preview = job.await;
             this.update(cx, |v, cx| {
-                if v.workspace == ws && v.nav.git.pulls.form_epoch == epoch {
+                if v.session.workspace() == ws && v.nav.git.pulls.form_epoch == epoch {
                     v.pull_prepared(preview, cx);
                 }
             })
@@ -451,7 +451,7 @@ impl ReviewView {
         (*busy, *failed) = (true, None);
         let seen = preview.seen.clone();
         let service = self.services.git_write.clone();
-        let ws = self.workspace;
+        let ws = self.session.workspace();
         let job = cx
             .background_executor()
             .spawn(async move { service.create_branch(&root, &seen, &name) });
@@ -459,7 +459,7 @@ impl ReviewView {
             let done = job.await;
             this.update(cx, |v, cx| {
                 v.activity = Activity::Idle;
-                if v.workspace != ws {
+                if v.session.workspace() != ws {
                     return;
                 }
                 if done.is_ok() {
@@ -491,7 +491,7 @@ impl ReviewView {
             return;
         };
         let service = self.services.git_write.clone();
-        let ws = self.workspace;
+        let ws = self.session.workspace();
         let job = cx.background_executor().spawn(async move {
             // One that is gone must not keep the others from arriving.
             let failed: Vec<_> = branches
@@ -503,7 +503,7 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let failed = job.await;
             this.update(cx, |v, cx| {
-                if v.workspace == ws {
+                if v.session.workspace() == ws {
                     after(v, failed.map(why), cx);
                     cx.notify();
                 }
@@ -576,14 +576,14 @@ impl ReviewView {
         (git.pulls.submitting, git.publishing) = (true, true);
         let write = self.services.git_write.clone();
         let provider = self.services.pulls.clone();
-        let ws = self.workspace;
+        let ws = self.session.workspace();
         let job = cx
             .background_executor()
             .spawn(async move { submit(&*write, &*provider, &root, &preview, &request) });
         cx.spawn(async move |this, cx| {
             let done = job.await;
             this.update(cx, |v, cx| {
-                if v.workspace != ws {
+                if v.session.workspace() != ws {
                     return;
                 }
                 (v.nav.git.pulls.submitting, v.nav.git.publishing) = (false, false);
@@ -650,7 +650,7 @@ impl ReviewView {
         };
         self.nav.git.history.cancel_opening();
         self.nav.git.pulls.unavailable = None;
-        let (ws, ticket) = (self.workspace, self.nav.git.history.opening());
+        let (ws, ticket) = (self.session.workspace(), self.nav.git.history.opening());
         let service = self.services.git.clone();
         let job = cx
             .background_executor()
@@ -658,7 +658,7 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let found = job.await;
             this.update(cx, |v, cx| {
-                if v.workspace != ws || v.nav.git.history.opening() != ticket {
+                if v.session.workspace() != ws || v.nav.git.history.opening() != ticket {
                     return;
                 }
                 match found {

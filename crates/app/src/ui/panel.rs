@@ -745,9 +745,7 @@ impl ReviewView {
     /// Asks the providers about the open file off the GPUI thread. An answer that arrives
     /// after another file, a save or another project began is dropped.
     pub(super) fn load_panel(&mut self, cx: &mut Context<Self>) {
-        self.gather_epoch += 1;
-        let epoch = self.gather_epoch;
-        let ws = self.workspace;
+        let ticket = self.session.begin_gather();
         let providers = self.services.providers.clone();
         let highlight = self.services.highlight.clone();
         let external = self.services.external.clone();
@@ -857,7 +855,7 @@ impl ReviewView {
                 local_flint,
             ) = job.await;
             this.update(cx, |v, cx| {
-                if ws != v.workspace || v.gather_epoch != epoch {
+                if !v.session.is_current_gather(ticket) {
                     return;
                 }
                 v.ext.detections = detections.into_iter().collect();

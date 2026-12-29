@@ -139,7 +139,7 @@ impl ReviewView {
                 .filter(|p| listed(p));
             path.into_iter().map(Path::to_owned).collect()
         };
-        let ws = self.workspace;
+        let ws = self.session.workspace();
         let cat = &mut self.nav.catalog;
         cat.epoch += 1;
         let epoch = cat.epoch;
@@ -187,7 +187,7 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let (items, unread, skipped) = job.await;
             this.update(cx, |v, cx| {
-                if ws != v.workspace || v.nav.catalog.epoch != epoch {
+                if ws != v.session.workspace() || v.nav.catalog.epoch != epoch {
                     return;
                 }
                 v.nav.catalog.items = items;
@@ -266,7 +266,7 @@ impl ReviewView {
             }
         }
         // Resolve ambiguity before offering to discard anything.
-        let epoch = self.epoch;
+        let epoch = self.session.open_epoch();
         let load = self.services.load_first.clone();
         let job = cx.background_executor().spawn(async move {
             let mut destination = None;
@@ -285,7 +285,7 @@ impl ReviewView {
                 return;
             };
             this.update(cx, |v, cx| {
-                if v.epoch != epoch {
+                if v.session.open_epoch() != epoch {
                     return;
                 }
                 if v.current == Some(index) {

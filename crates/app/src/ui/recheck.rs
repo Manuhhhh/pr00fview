@@ -125,7 +125,7 @@ impl ReviewView {
         let persisted = draft.editor.read(cx).persisted().to_owned();
         let index = self.current;
         let load = self.document_loader(index, &path, false);
-        let epoch = self.epoch;
+        let epoch = self.session.open_epoch();
         self.invalidate_execution();
         self.rejudge(cx);
         let task = cx.background_executor().spawn(async move { load() });
@@ -133,7 +133,7 @@ impl ReviewView {
             let loaded = task.await;
             this.update(cx, |this, cx| {
                 // Another file was opened or the draft was edited meanwhile.
-                if this.epoch != epoch {
+                if this.session.open_epoch() != epoch {
                     return;
                 }
                 let dirty = this.draft_modified(cx);
@@ -152,7 +152,7 @@ impl ReviewView {
                     }
                     Ok(_) if dirty => {
                         this.outdate_execution();
-                        this.review_outdated = true;
+                        this.session.set_review_outdated(true);
                         this.notice = Some(localize!(
                             "{} cambió en el disco. Tu borrador se conserva.",
                             "{} changed on disk. Your draft is kept.",
@@ -178,14 +178,14 @@ impl ReviewView {
                         this.request_statements(cx);
                         this.load_panel(cx);
                         this.refresh_visible();
-                        this.review_outdated = false;
+                        this.session.set_review_outdated(false);
                         this.notice = None;
                         if this.nav.has_lean && !this.nav.catalog.all && this.using_catalog() {
                             this.load_catalog(cx);
                         }
                     }
                     Err(e) => {
-                        this.review_outdated = true;
+                        this.session.set_review_outdated(true);
                         this.notice = Some(reload_failed_notice(&path, &e));
                     }
                 }
