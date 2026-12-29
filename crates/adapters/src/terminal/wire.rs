@@ -369,6 +369,7 @@ pub fn encode_update(update: &Update) -> Option<Value> {
         Update::Confirm { tab, text } => json!({"is": "confirm", "tab": tab, "text": text}),
         Update::Relayed(tab) => json!({"is": "relayed", "tab": tab}),
         Update::Dismiss(tab) => json!({"is": "dismiss", "tab": tab}),
+        Update::Closed(tab) => json!({"is": "closed", "tab": tab}),
         Update::Snapshot(records) => {
             let records: Vec<Value> = records
                 .iter()
@@ -465,6 +466,7 @@ pub fn decode_update(value: &Value) -> Option<Update> {
         },
         "relayed" => Update::Relayed(number(&value["tab"])?),
         "dismiss" => Update::Dismiss(number(&value["tab"])?),
+        "closed" => Update::Closed(number(&value["tab"])?),
         "processes" => Update::Processes(
             value["tabs"]
                 .as_array()?

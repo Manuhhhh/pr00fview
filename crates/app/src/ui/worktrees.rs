@@ -7,12 +7,13 @@ use pr00fview_core::{
     domain::agent::AiFeature,
     ports::worktree::{CreateError, Left, Loss, Plan, RemoveError, Worktree},
 };
-use std::time::Duration;
+use std::{collections::HashSet, sync::mpsc, time::Duration};
 
 /// Nobody is typing any more.
 const TYPING: Duration = Duration::from_millis(150);
-/// What the programs of a closed terminal get to end before their folder goes.
-const ENDING: Duration = Duration::from_millis(800);
+/// How long the service has to say that the programs of the closed terminals ended, longer
+/// than it gives them before it kills them.
+const ENDING: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 8 });
 
 #[derive(Default)]
 pub(super) struct Worktrees {
@@ -22,6 +23,28 @@ pub(super) struct Worktrees {
     /// What a creation left when its sheet was closed already, and why it failed: the next
     /// sheet of that folder offers to remove it.
     unseen: Option<(PathBuf, String, Left)>,
+    /// Removals waiting for the programs of their closed terminals to end.
+    ending: Vec<Ending>,
+}
+
+struct Ending {
+    tabs: HashSet<u64>,
+    gone: mpsc::Sender<()>,
+}
+
+impl Worktrees {
+    /// The service said that nothing of `tab` runs anymore.
+    pub(super) fn tab_closed(&mut self, tab: u64) {
+        self.ending.retain_mut(|ending| {
+            ending.tabs.remove(&tab);
+            let waits = !ending.tabs.is_empty();
+            if !waits {
+                // Nobody listens once the removal gave up.
+                let _ = ending.gone.send(());
+            }
+            waits
+        });
+    }
 }
 
 /// One worktree of the list.
@@ -648,10 +671,16 @@ impl ReviewView {
                     let why = RemoveError::Git(why.into());
                     v.worktree_removed(&folder, Err(why), here, cx);
                 } else {
-                    let wait = match sessions.is_empty() {
-                        true => Duration::ZERO,
-                        false => ENDING,
-                    };
+                    let tabs: HashSet<u64> = sessions
+                        .iter()
+                        .filter_map(|(id, _)| v.terminals.sessions.get(*id))
+                        .flat_map(|s| s.tabs.iter().map(|t| t.id))
+                        .collect();
+                    let ended = (!tabs.is_empty()).then(|| {
+                        let (gone, ended) = mpsc::channel();
+                        v.worktrees.ending.push(Ending { tabs, gone });
+                        ended
+                    });
                     for (id, _) in sessions {
                         v.close_terminal(id, cx);
                     }
@@ -659,7 +688,15 @@ impl ReviewView {
                     v.work_worktrees(
                         number,
                         move |services| {
-                            std::thread::sleep(wait);
+                            if let Some(ended) = ended
+                                && ended.recv_timeout(ENDING).is_err()
+                            {
+                                let why = tr(
+                                    "Sus terminales no confirmaron que terminaron, así que la carpeta se conservó",
+                                    "Its terminals did not confirm that they ended, so the folder was kept",
+                                );
+                                return Err(RemoveError::Git(why.into()));
+                            }
                             services.worktrees.remove(&from, &folder, &loss)
                         },
                         move |v, done, here, cx| {

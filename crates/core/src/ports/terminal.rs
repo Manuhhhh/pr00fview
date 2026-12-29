@@ -419,6 +419,9 @@ pub enum Update {
     /// What became of the notes sent with this `id`.
     Notes(u64, Result<(), Undelivered>),
     Failed(Fault),
+    /// The processes of the terminal or agent that `Command::Close` closed have ended or
+    /// been killed. A service from before it was added never sends it.
+    Closed(u64),
     ShutDown,
 }
 

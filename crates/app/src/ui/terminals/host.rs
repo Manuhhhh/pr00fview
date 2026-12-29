@@ -130,6 +130,7 @@ impl ReviewView {
             Update::Confirm { tab, text } => self.ask_to_worker(tab, text, false, cx),
             Update::Relayed(tab) => self.relayed(tab, cx),
             Update::Dismiss(tab) => self.dismiss_worker(tab, cx),
+            Update::Closed(tab) => self.worktrees.tab_closed(tab),
             // A row changes where it is: nothing takes the focus or answers for the user.
             Update::Agent(tab, presence) => {
                 let before = match presence {

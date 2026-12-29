@@ -24,12 +24,13 @@ use pr00fview_core::{
 };
 use serde_json::Value;
 use std::{
+    any::Any,
     collections::{HashMap, VecDeque},
     io::{self, Read, Write},
     net::Shutdown,
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex, PoisonError,
+        Arc, Condvar, Mutex, PoisonError, Weak,
         mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel},
     },
     thread,
@@ -311,6 +312,12 @@ struct Service {
     agents: HashMap<Name, integrated::Integrated>,
     /// Sessions still running, and when to kill the ones that were hung up.
     processes: HashMap<u64, (pty::Leader, Option<Instant>)>,
+    /// The tabs of the hung up sessions among `processes`.
+    hung_up: HashMap<u64, Name>,
+    /// Integrated agents whose processes may still run.
+    agent_processes: Vec<(Name, Weak<dyn Any + Send + Sync>)>,
+    /// Closed tabs whose windows are still to be told that nothing of them runs.
+    awaited: Vec<Name>,
     serial: u64,
     idle_since: Instant,
     probed: Instant,
@@ -649,6 +656,8 @@ impl Service {
                 self.close(&name);
                 remembered::forget_worker(&name);
                 remembered::forget_session_profile(&name);
+                self.awaited.push(name);
+                self.tell_closed();
             }
             Command::Show(tab) => {
                 client.shown = tab;
@@ -1142,6 +1151,7 @@ impl Service {
         if let Some((leader, deadline)) = self.processes.get_mut(&terminal.serial) {
             pty::hang_up(leader);
             *deadline = Some(Instant::now() + HANG_UP);
+            self.hung_up.insert(terminal.serial, name.clone());
         }
         self.redraw(name);
     }
@@ -1445,6 +1455,24 @@ impl Service {
         }
     }
 
+    /// Tells the windows of each closed tab once its processes ended or were killed.
+    fn tell_closed(&mut self) {
+        self.hung_up
+            .retain(|serial, _| self.processes.contains_key(serial));
+        self.agent_processes
+            .retain(|(_, process)| process.strong_count() > 0);
+        let (running, gone) = std::mem::take(&mut self.awaited)
+            .into_iter()
+            .partition(|name| {
+                self.hung_up.values().any(|held| held == name)
+                    || self.agent_processes.iter().any(|(held, _)| held == name)
+            });
+        self.awaited = running;
+        for (list, tab) in Vec::<Name>::into_iter(gone) {
+            self.announce(&list, &Update::Closed(tab));
+        }
+    }
+
     fn handle(&mut self, work: Work) {
         match work {
             Work::Connected(id, stream) => self.connected(id, stream),
@@ -1476,6 +1504,7 @@ impl Service {
             }
             !due
         });
+        self.tell_closed();
         for terminal in self.terminals.values_mut() {
             if terminal
                 .emulator
@@ -1567,7 +1596,8 @@ impl Service {
         let idle = (!self.busy()).then(|| self.idle_since + grace);
         let probe = self.watched().next().map(|_| self.probed + PROBE);
         // Nothing tells when the last group of an agent is gone, so it is looked at.
-        let command = (self.commands.running() || acp::ending()).then(|| now + commands::LOOK);
+        let command = (self.commands.running() || acp::ending() || !self.awaited.is_empty())
+            .then(|| now + commands::LOOK);
         [
             kill,
             frame,
@@ -1637,6 +1667,9 @@ pub fn serve(env: Env, grace: Duration) -> io::Result<()> {
         terminals: HashMap::new(),
         agents: HashMap::new(),
         processes: HashMap::new(),
+        hung_up: HashMap::new(),
+        agent_processes: Vec::new(),
+        awaited: Vec::new(),
         serial: 0,
         idle_since: Instant::now(),
         probed: Instant::now(),

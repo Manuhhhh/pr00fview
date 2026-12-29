@@ -27,6 +27,9 @@ fn fixture() -> Fixture {
         terminals: HashMap::new(),
         agents: HashMap::new(),
         processes: HashMap::new(),
+        hung_up: HashMap::new(),
+        agent_processes: Vec::new(),
+        awaited: Vec::new(),
         serial: 0,
         idle_since: Instant::now(),
         probed: Instant::now(),
@@ -94,6 +97,26 @@ impl Fixture {
                 failures.push(event.to_string());
             }
         }
+    }
+
+    /// Whether the window was told the closed tab is gone, since the last call.
+    fn told_closed(&mut self) -> bool {
+        self.service.send(1, &Update::ShutDown);
+        let end = wire::encode_update(&Update::ShutDown).unwrap();
+        let closed = wire::encode_update(&Update::Closed(1)).unwrap();
+        let mut told = false;
+        loop {
+            let event = wire::read_frame(&mut self.window).unwrap();
+            if event == end {
+                return told;
+            }
+            told |= event == closed;
+        }
+    }
+
+    fn close_tab(&mut self) {
+        let close = wire::encode_command(&Command::Close { tab: 1 }).unwrap();
+        self.service.request(1, &close);
     }
 
     fn untouched(&mut self) {
@@ -222,5 +245,71 @@ fn dropping_a_stuck_window_ends_the_thread_that_writes_to_it() {
             "the writer thread is still blocked"
         );
         thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_closed_terminal_is_told_gone_only_once_its_processes_were_killed() {
+    let mut fixture = fixture();
+    fixture.close_tab();
+    fixture.service.tick();
+    assert!(!fixture.told_closed());
+
+    thread::sleep(HANG_UP);
+    fixture.service.tick();
+    assert!(fixture.told_closed());
+    fixture.service.tick();
+    assert!(!fixture.told_closed());
+}
+
+#[test]
+fn closing_again_a_terminal_whose_processes_still_run_waits_for_them() {
+    let mut fixture = fixture();
+    fixture.service.close(&fixture.name.clone());
+    fixture.close_tab();
+    assert!(!fixture.told_closed());
+
+    thread::sleep(HANG_UP);
+    fixture.service.tick();
+    assert!(fixture.told_closed());
+}
+
+#[test]
+fn closing_a_tab_that_holds_nothing_is_told_at_once() {
+    let mut fixture = fixture();
+    fixture.service.close(&fixture.name.clone());
+    thread::sleep(HANG_UP);
+    fixture.service.tick();
+    fixture.close_tab();
+    assert!(fixture.told_closed());
+}
+
+#[test]
+fn a_closed_agent_is_told_gone_only_once_its_processes_were_ended() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut fixture = fixture();
+    fixture.service.close(&fixture.name.clone());
+    let folder = fixture._folder.path().to_owned();
+    let program = folder.join(Agent::ClaudeCode.command());
+    std::fs::write(&program, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", folder.display());
+    fixture.service.env.insert("PATH".into(), path.into());
+    let agent = fixture
+        .service
+        .spawn_agent(&fixture.name.clone(), Agent::ClaudeCode, &folder, &[], None)
+        .unwrap();
+
+    // Closing drops the session, as closing its tab does.
+    drop(agent);
+    fixture.close_tab();
+    assert!(!fixture.told_closed());
+
+    let end = Instant::now() + Duration::from_secs(10);
+    while !fixture.told_closed() {
+        assert!(Instant::now() < end, "never told");
+        thread::sleep(Duration::from_millis(100));
+        fixture.service.tick();
     }
 }
