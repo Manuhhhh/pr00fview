@@ -111,7 +111,6 @@ fn an_own_extension_is_installed_from_its_folder_and_a_prompt_creates_one() {
 
 #[test]
 fn a_link_shows_what_it_brings_and_only_then_installs_it() {
-    use super::gathered_panel::later;
     use crate::ui::{navigation::Field, own_extensions::Found};
     use pr00fview_core::domain::remote::{Offer, OfferedExtension};
     fn write(text: &str, v: &mut ReviewView, w: &mut Window, cx: &mut Context<ReviewView>) {
@@ -167,58 +166,67 @@ fn a_link_shows_what_it_brings_and_only_then_installs_it() {
         });
         cx.spawn(async move |cx| {
             let window = open.await.expect("window");
-            let at = move |cx: &mut App,
-                               millis,
-                               step: fn(
-                    &mut ReviewView,
-                    &mut Window,
-                    &mut Context<ReviewView>,
-                )| {
-                    later(cx, millis, move |cx| {
-                        window.update(cx, step).unwrap();
-                    });
-                };
-            cx.update(|cx| {
-                at(cx, 1, |v, w, cx| {
+let executor = cx.background_executor().clone();
+            let pause = |ms| executor.timer(Duration::from_millis(ms));
+window.update(cx, |v, w, cx| {
                     write("https://example.org/o/r", v, w, cx);
                     v.confirm_link(w, cx);
                     assert!(v.ext.linking.as_ref().unwrap().bad);
                     write("https://github.com/o/ne", v, w, cx);
-                });
-                // What is still being typed is not looked up.
-                at(cx, 100, |v, w, cx| {
+                }).unwrap();
+// What is still being typed is not looked up.
+pause(100).await;
+window.update(cx, |v, w, cx| {
                     assert!(matches!(found(v), Found::Loading));
                     v.confirm_link(w, cx);
                     assert!(v.ext.linking.is_some() && !v.ext.downloading);
                     write("https://github.com/o/gone", v, w, cx);
-                });
-                at(cx, 700, |v, w, cx| {
+                }).unwrap();
+until(cx, "the lookup fails", |cx| {
+    window.update(cx, |v, _, _| matches!(found(v), Found::Failed(_))).unwrap()
+})
+.await;
+window.update(cx, |v, w, cx| {
                     assert!(matches!(found(v), Found::Failed(why) if why == "nothing there"));
                     write("https://github.com/o/here", v, w, cx);
-                });
-                at(cx, 1400, |v, w, cx| {
+                }).unwrap();
+until(cx, "the offer is found", |cx| {
+    window.update(cx, |v, _, _| matches!(found(v), Found::Offer(..))).unwrap()
+})
+.await;
+window.update(cx, |v, w, cx| {
                     assert!(matches!(found(v), Found::Offer(..)));
                     // It is there already: nothing to install.
                     v.confirm_link(w, cx);
                     assert!(v.ext.linking.is_some() && !v.ext.downloading);
                     write("https://github.com/o/new", v, w, cx);
-                });
-                at(cx, 2100, |v, w, cx| {
+                }).unwrap();
+until(cx, "the new offer is found", |cx| {
+    window.update(cx, |v, _, _| matches!(found(v), Found::Offer(s, _) if s.offer.title == "Tools")).unwrap()
+})
+.await;
+window.update(cx, |v, w, cx| {
                     assert!(matches!(found(v), Found::Offer(s, _) if s.offer.title == "Tools"));
                     v.confirm_link(w, cx);
                     assert!(v.ext.linking.is_none() && v.ext.downloading);
-                });
-                at(cx, 2300, |v, w, cx| {
+                }).unwrap();
+until(cx, "the install ends", |cx| {
+    window.update(cx, |v, _, _| !v.ext.downloading && v.notice.is_some()).unwrap()
+})
+.await;
+window.update(cx, |v, w, cx| {
                     let said = v.notice.clone().unwrap_or_default();
                     assert!(
                         said.contains("/installed/one") && !v.ext.downloading,
                         "{said}"
                     );
                     write("https://github.com/o/closed", v, w, cx);
-                });
-                at(cx, 2400, |v, w, cx| v.close_link(w, cx));
-                stop_after(cx, 3000, |_| {});
-            });
+                }).unwrap();
+// Closed while it is still being typed: it is never looked up.
+pause(100).await;
+window.update(cx, |v, w, cx| v.close_link(w, cx)).unwrap();
+pause(600).await;
+cx.update(|cx| cx.quit());
         })
         .detach();
     });
