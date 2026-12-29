@@ -562,21 +562,56 @@ fn removing_the_one_it_was_opened_from_leaves_the_list_working() {
 }
 
 #[test]
-fn a_worktree_stays_when_its_terminals_are_not_told_gone_in_time() {
-    let repo = Arc::new(Repo::default());
-    let kept = repo.clone();
+fn a_worktree_stays_until_its_closed_terminals_are_told_gone() {
+    let (repo, host) = (Arc::new(Repo::default()), Host::default());
+    let (first, again, offline, last) = (repo.clone(), repo.clone(), repo.clone(), repo.clone());
+    let (resent, told, link, back) = (host.clone(), host.clone(), host.clone(), host.clone());
+    let says = |host: Host, link: Link| {
+        step(move |v, _, cx| {
+            host.1.lock().unwrap().push(Update::Link(link));
+            v.poll_terminals(cx);
+        })
+    };
+    let remove = || step(|v, _, cx| v.remove_worktree(cx));
+    let wait = || step(|_, _, _| std::thread::sleep(ENDING));
     run(
         repo,
-        Host::default(),
+        host,
         vec![
             step(|v, w, cx| v.open_worktrees(w, cx)),
             ask_remove(),
-            step(|v, _, cx| v.remove_worktree(cx)),
-            step(|_, _, _| std::thread::sleep(ENDING)),
+            remove(),
+            wait(),
             step(move |v, _, _| {
-                assert!(kept.done().is_empty() && !sheet(v).busy);
+                assert!(first.done().is_empty() && !sheet(v).busy);
                 let why = sheet(v).error.as_ref().expect("the reason");
                 assert!(why.contains("confirm"), "{why}");
+                assert!(v.terminals.sessions.is_empty());
+            }),
+            // Without a listed terminal the next try waits all the same, and asks again.
+            ask_remove(),
+            remove(),
+            step(move |v, _, _| {
+                assert!(again.done().is_empty() && sheet(v).busy);
+                let sent = resent.0.lock().unwrap();
+                let closes = sent.iter().filter(|c| matches!(c, Command::Close { .. }));
+                assert_eq!(closes.count(), 2);
+            }),
+            wait(),
+            says(link, Link::Reconnecting),
+            ask_remove(),
+            remove(),
+            step(move |v, _, _| {
+                assert!(offline.done().is_empty() && !sheet(v).busy);
+                assert!(sheet(v).error.is_some());
+            }),
+            says(back, Link::Connected),
+            ask_remove(),
+            remove(),
+            told_closed(&told),
+            step(move |v, _, _| {
+                assert_eq!(last.done().len(), 1);
+                assert!(sheet(v).error.is_none() && !sheet(v).busy);
             }),
         ],
     );

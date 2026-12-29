@@ -67,7 +67,7 @@ pub fn welcome() -> Value {
     json!({"welcome": VERSION, "acp": true, "acp_profiles": true, "native_agents": native,
            "agent_restart": true, "agent_resume": true, "agent_tuning": true, "profile_resume": true,
            "session_profiles": true,
-           "agent_mode": true, "command_kinds": true, "command_args": true, "command_once": true, "command_forget": true, "ask_on_connect": true, "shutdown": true})
+           "agent_mode": true, "command_kinds": true, "command_args": true, "command_once": true, "command_forget": true, "ask_on_connect": true, "shutdown": true, "closed": true})
 }
 
 fn number<T: TryFrom<u64>>(value: &Value) -> Option<T> {
