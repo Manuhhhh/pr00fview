@@ -4,7 +4,7 @@
 # dependency-boundary architecture suite).
 #
 # Usage (from any directory):
-#   bash ci/quality.sh                          # online, as in GitLab CI
+#   bash ci/quality.sh                          # online, as in GitHub Actions
 #   CARGO_NET_OFFLINE=true bash ci/quality.sh   # offline; needs a warm cargo cache
 #   COMPILER=flint bash ci/quality.sh           # linted and tested with Flint, as `make ci` does
 #

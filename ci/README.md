@@ -1,8 +1,8 @@
 # Quality gates (`ci/quality.sh`)
 
-One script runs every quality gate, locally and in GitLab: toolchain preflight, the launcher,
+One script runs every quality gate, locally and in GitHub Actions: toolchain preflight, the launcher,
 Make, release version and extension checks, locked fetch, rustfmt check, clippy with warnings denied, and the
-workspace tests, which include the dependency-boundary architecture suite. GitLab runs it as the `quality` job in `.gitlab-ci.yml`.
+workspace tests, which include the dependency-boundary architecture suite. GitHub runs it from `.github/workflows/linux.yml`.
 
 ## Quick path
 
@@ -61,35 +61,20 @@ The gate also needs `make`, Python 3.11 or newer and Node.js.
 
 The preflight runs only on Linux.
 
-## GitLab integration
+## GitHub Actions
 
-| Item | Value |
-|------|-------|
-| File | `.gitlab-ci.yml` |
-| Job | `quality`, stage `test` (no global `stages:` key) |
-| Image | `rust:1.100.1` (official image; keep it in step with `rust-toolchain.toml`) |
-| Pipelines | Merge request events, and pushes to the default branch |
-| Duplicates | A push to a branch with an open MR starts one pipeline (the MR one) |
-| Cache | `.cargo-home/registry/` and `.cargo-home/git/`, keyed by `Cargo.lock` |
-| Before script | Installs the native packages, then `rustup component add rustfmt clippy` (a no-op when present) |
+`.github/workflows/linux.yml` runs `bash ci/quality.sh` on `ubuntu-latest` for pushes to
+`develop`, `release/**` and `main`, for pull requests into `develop`, and by hand. On
+`release/**` it also runs the [release version gate](../docs/release.md).
 
-The workflow rules and the job rules are the same two conditions. Each job also carries
-explicit rules, so it never falls back to implicit defaults.
-
-### Adding the SemVer job later
-
-Both branches introduce `.gitlab-ci.yml`. When integrating `feat/release-semver`, keep this workflow and `quality`, then retain `release-semver` as a separate job in the same `test` stage with its own rule for MRs targeting `release`. Confirm that both jobs run on those MRs. A successful quality check alone does not enforce SemVer.
-
-## Limits
-
-- **Not run on a GitLab runner yet.** The YAML was checked by parsing it and by a local simulation of the rules. The `rust:1.100.1` tag and the apt package names are not verified on a runner. The first pipeline is the real check.
-- **Linux only.** The preflight skips native checks on other systems, and the CI image is Debian.
-  Windows has a workflow of its own, below.
+It tests with Cargo and the pinned toolchain, which is what builds the published files. Daily
+work tests with Flint (`make ci`), a newer nightly. **Before packaging a release, push its
+branch and wait for this workflow and the Windows one to pass.**
 
 ## Windows
 
 `.github/workflows/windows.yml` runs clippy and the workspace tests on GitHub's `windows-latest`,
-for pull requests into `develop`. It does not build or test the installer. Tests that need Unix (modes, `sh` scripts, sockets) are compiled only there, and
+for pushes to `develop`, `release/**` and `main`, and pull requests into `develop`. It does not build or test the installer. Tests that need Unix (modes, `sh` scripts, sockets) are compiled only there, and
 `*_windows.rs` hold their counterparts.
 
 ## Release files
@@ -103,22 +88,19 @@ for pull requests into `develop`. It does not build or test the installer. Tests
 
 Collect the files of both systems in one folder before the last step. It refuses files of two
 versions. The updater accepts only what those signed sums list.
-- **Cold builds.** `target/` is not cached (about 6 GB locally). Each pipeline compiles GPUI from scratch, so that is most of the time. Warm local runs take a few seconds.
+
+## Limits
+
+- **Cold builds.** `target/` is not cached (about 6 GB locally). Each workflow run compiles GPUI from scratch, so that is most of the time. Warm local runs take a few seconds.
 - **Offline needs a warm cache.** `CARGO_NET_OFFLINE=true` works only when the registry is already populated. The script installs nothing.
-- **Lints follow the image.** A newer clippy can add lints, which then fail the gate until fixed. Pin the image tag to control this.
+- **Lints follow the toolchain.** A newer clippy can add lints, which then fail the gate until fixed. `rust-toolchain.toml` pins the version Cargo uses.
 - **Dependency scope.** Lockfile and architecture checks do not audit known vulnerabilities or licenses.
 - **Dependency warnings are not failures.** The `proc-macro-error2` future-incompatibility notice comes from a dependency and is not denied.
 - **Ignored tests do not run.** The fixture test in `crates/adapters/tests/verify.rs` is marked `#[ignore]` and needs `PR00FVIEW_FIXTURE_ROOT` (the liquid-sim checkout). Run it by hand when the checkout is available.
-- **No other pipeline sources.** Manual, scheduled and tag pipelines do not run the job.
+- **The native packages are checked for Debian and Ubuntu only.** The preflight skips native checks on other systems.
 
 ## Checklist
 
 - [ ] `CARGO_NET_OFFLINE=true bash ci/quality.sh` exits 0 from the repo root.
 - [ ] Commit `Cargo.lock` when a manifest change alters dependency resolution. `--locked` rejects a stale lockfile, not every manifest edit.
 - [ ] A new core dependency fails the architecture suite.
-- [ ] The `quality` job runs for merge requests and default-branch pushes only.
-
-## Next step
-
-Push the branch with an MR and open the first pipeline. Check the apt step, the image pull and the
-cold-build time, then compare them with the local timings above.
