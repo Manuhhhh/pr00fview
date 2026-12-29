@@ -3,6 +3,15 @@ use crate::ui::theme::ink;
 use pr00fview_core::domain::activation::{Activation, Scope};
 use pr00fview_core::domain::keymap::Command;
 use pr00fview_core::domain::terminal::CloseAnswer;
+use pr00fview_core::domain::{
+    activity::{Activity, may_start},
+    visibility::{
+        StatementFilter, filter_applies, listed_functions, rehomed_selection, theorem_listed,
+    },
+};
+// The UI tests still pin these through the view's own names.
+#[cfg(test)]
+use pr00fview_core::domain::visibility::{nearest_visible, theorem_shown, visible_functions};
 mod actions;
 mod ai;
 mod aligned;
@@ -117,7 +126,6 @@ use pr00fview_core::{
     },
     domain::{
         highlight::{LineSpans, fit, language_name},
-        link::Linked,
         standing::{Coverage, FunctionState, Standing, Tally},
         statement::StatementState,
         verdict::Verdict,
@@ -323,25 +331,6 @@ enum View {
     Both,
     /// The panel alone (key 3), whichever tab it shows: Lean theorems or a provider list.
     Lean,
-}
-
-/// Save, Lean verification and provider execution never overlap, including read-back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Activity {
-    Idle,
-    Saving,
-    Verifying,
-    Executing,
-}
-
-impl Activity {
-    fn start(&mut self, next: Self) -> bool {
-        if *self != Self::Idle {
-            return false;
-        }
-        *self = next;
-        true
-    }
 }
 
 /// What the accepted statements say about the open file. A dimension of its own: it never
@@ -971,16 +960,6 @@ fn neighbor(index: usize, count: usize, step: isize) -> Option<usize> {
     index.checked_add_signed(step).filter(|&i| i < count)
 }
 
-/// Which theorems the Lean list shows. It only acts when the statements check is ready and
-/// never persists between sessions.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum StatementFilter {
-    #[default]
-    All,
-    /// Only theorems whose statement is not the accepted one.
-    Pending,
-}
-
 fn filter_label(filter: StatementFilter) -> &'static str {
     match filter {
         StatementFilter::All => tr("Todos", "All"),
@@ -989,44 +968,6 @@ fn filter_label(filter: StatementFilter) -> &'static str {
 }
 
 const EMPTY_FILTERED: &str = "Nada pendiente de aceptar";
-
-/// With the filter on, a theorem is hidden only when it is known to be unchanged. A theorem
-/// the check has no state for is never hidden.
-fn theorem_shown(filtered: bool, state: Option<StatementState>) -> bool {
-    !(filtered && state == Some(StatementState::Unchanged))
-}
-
-/// Indices of the functions the Lean list shows, in order. `states` is the name → state map of
-/// a ready check, or `None` when there is none (pending, failed, no workspace): then every
-/// function is visible whatever the filter says. Under `Pending` a function is visible iff one
-/// of its linked theorems is not `Unchanged`; functions with no contract are hidden.
-fn visible_functions(
-    filter: StatementFilter,
-    linked: &[Linked],
-    states: Option<&HashMap<String, StatementState>>,
-) -> Vec<usize> {
-    match (filter, states) {
-        (StatementFilter::Pending, Some(states)) => linked
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| {
-                l.contracts
-                    .iter()
-                    .any(|c| theorem_shown(true, states.get(&c.name).copied()))
-            })
-            .map(|(i, _)| i)
-            .collect(),
-        _ => (0..linked.len()).collect(),
-    }
-}
-
-/// The visible function closest to `selected`; the earlier one on a tie. `None` if none is visible.
-fn nearest_visible(visible: &[usize], selected: usize) -> Option<usize> {
-    visible
-        .iter()
-        .copied()
-        .min_by_key(|&f| (f.abs_diff(selected), f))
-}
 
 /// The visible function one step from `selected`. A hidden `selected` (clicked in the Rust
 /// pane) steps to the closest visible function on that side.
@@ -1072,11 +1013,6 @@ fn selection_text(
 /// Contracts exist only where Lean specs were found; a plain Rust folder is just an editor.
 fn has_contracts(targets: &[Target]) -> bool {
     targets.iter().any(|t| !t.lean.is_empty())
-}
-
-/// A run starts only with all its inputs, when neither a save nor a run is in progress.
-fn may_start(has_root: bool, missing: Option<&str>, activity: Activity) -> bool {
-    has_root && missing.is_none() && activity == Activity::Idle
 }
 
 /// Why verification is not offered, if it is not.
@@ -1602,8 +1538,12 @@ impl ReviewView {
     }
 
     fn matches_theorem(&self, contract: &pr00fview_core::domain::symbols::Theorem) -> bool {
-        theorem_shown(self.filtered, self.statements.state_of(&contract.name))
-            && catalog::matches(contract, &self.nav.theorem_query)
+        theorem_listed(
+            self.filtered,
+            self.statements.state_of(&contract.name),
+            contract,
+            &self.nav.theorem_query,
+        )
     }
 
     /// Recomputes `visible` from the filter, the review and the statements result, and makes
@@ -1615,18 +1555,15 @@ impl ReviewView {
             StatementsView::Ready(ready) => Some(&ready.states),
             _ => None,
         };
-        let filtered = self.statement_filter == StatementFilter::Pending && states.is_some();
-        let mut visible = visible_functions(self.statement_filter, &self.review.linked, states);
+        let filtered = filter_applies(self.statement_filter, states.is_some());
+        let visible = listed_functions(
+            self.statement_filter,
+            &self.review.linked,
+            states,
+            &self.nav.theorem_query,
+        );
         let changed = filtered != self.filtered;
         self.filtered = filtered;
-        if !self.nav.theorem_query.is_empty() {
-            visible.retain(|&index| {
-                self.review.linked[index]
-                    .contracts
-                    .iter()
-                    .any(|t| self.matches_theorem(t))
-            });
-        }
         let old = std::mem::replace(&mut self.visible, visible);
         if changed {
             self.contracts.reset(self.visible.len());
@@ -1639,10 +1576,8 @@ impl ReviewView {
             self.contracts
                 .splice(kept..old.len(), self.visible.len() - kept);
         }
-        if (self.filtered || !self.nav.theorem_query.is_empty())
-            && !self.visible.contains(&self.selected)
-            && let Some(nearest) = nearest_visible(&self.visible, self.selected)
-        {
+        let narrowed = self.filtered || !self.nav.theorem_query.is_empty();
+        if let Some(nearest) = rehomed_selection(narrowed, &self.visible, self.selected) {
             self.selected = nearest;
         }
     }
