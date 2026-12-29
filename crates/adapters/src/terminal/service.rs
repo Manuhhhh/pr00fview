@@ -165,6 +165,8 @@ struct Terminal {
     /// An Enter may have sent nothing, so only a new turn takes it: an `@` may have opened
     /// a completion, or an edit may have left the cursor after a `\`.
     doubtful: bool,
+    /// Input was dropped since its program last took some, and the windows were told.
+    stalled: bool,
 }
 
 impl Terminal {
@@ -297,6 +299,8 @@ mod commands;
 mod integrated;
 mod orchestration;
 mod remembered;
+#[cfg(all(test, unix))]
+mod tests;
 
 struct Service {
     env: Env,
@@ -415,7 +419,10 @@ impl Service {
         let mut outbox = client.mail.0.lock().unwrap_or_else(PoisonError::into_inner);
         if outbox.events.len() >= PENDING_EVENTS {
             drop(outbox);
-            self.clients.remove(&id);
+            // It stopped reading: without this its writer stays blocked for good.
+            if let Some(stuck) = self.clients.remove(&id) {
+                let _ = stuck.stream.shutdown(Shutdown::Both);
+            }
             return;
         }
         outbox.events.push_back(event);
@@ -730,15 +737,16 @@ impl Service {
                 alt,
                 control,
             } => {
-                self.input(shown, |terminal| {
-                    let report = terminal
+                let sent = self.input(shown.clone(), |terminal| {
+                    terminal
                         .emulator
-                        .mouse_report(button, action, at, alt, control)?;
+                        .mouse_report(button, action, at, alt, control)
+                });
+                if sent && let Some(terminal) = shown.and_then(|n| self.terminals.get_mut(&n)) {
                     // The program can move the insertion point without a key press.
                     terminal.message = None;
                     terminal.doubtful |= terminal.backslash;
-                    Some(report)
-                });
+                }
             }
             Command::Copy => {
                 if let Some(text) = shown
@@ -995,6 +1003,7 @@ impl Service {
             escaped: false,
             backslash: false,
             doubtful: false,
+            stalled: false,
         })
     }
 
@@ -1137,32 +1146,59 @@ impl Service {
         self.redraw(name);
     }
 
-    fn input(&mut self, name: Option<Name>, bytes: impl FnOnce(&mut Terminal) -> Option<Vec<u8>>) {
+    /// Queues `bytes` for the program of a terminal. False when they were dropped, which the
+    /// windows are told once until it takes input again.
+    fn queue_input(&mut self, name: &Name, bytes: Vec<u8>) -> bool {
+        let Some(terminal) = self.terminals.get_mut(name) else {
+            return false;
+        };
+        let sent = terminal.input.try_send(bytes).is_ok();
+        let told = std::mem::replace(&mut terminal.stalled, !sent);
+        if !sent && !told {
+            let why = "Terminal input was dropped: its program is not taking it. Send it again.";
+            let failed = Update::Failed(Fault::Service(why.into()));
+            self.announce(&name.0, &failed);
+        }
+        sent
+    }
+
+    /// Sends what the user did to a terminal. False when nothing reached its queue: state that
+    /// follows from the input must then stay as it was.
+    fn input(
+        &mut self,
+        name: Option<Name>,
+        bytes: impl FnOnce(&mut Terminal) -> Option<Vec<u8>>,
+    ) -> bool {
         let Some(name) = name else {
-            return;
+            return false;
         };
         let Some(terminal) = self.terminals.get_mut(&name) else {
-            return;
+            return false;
         };
         if terminal.state != TabState::Live {
-            return;
+            return false;
         }
-        if let Some(bytes) = bytes(terminal)
-            && terminal.input.try_send(bytes).is_ok()
-        {
-            terminal.typed = Instant::now();
-            // A command may be over before the next look, and is told as one all the same.
-            if terminal.free.take().is_some() {
-                self.announce(&name.0, &Update::Free(name.1, None));
-            }
-            let Some(terminal) = self.terminals.get_mut(&name) else {
-                return;
-            };
+        let Some(bytes) = bytes(terminal) else {
+            return false;
+        };
+        if !self.queue_input(&name, bytes) {
+            return false;
+        }
+        let Some(terminal) = self.terminals.get_mut(&name) else {
+            return false;
+        };
+        terminal.typed = Instant::now();
+        // A command may be over before the next look, and is told as one all the same.
+        if terminal.free.take().is_some() {
+            self.announce(&name.0, &Update::Free(name.1, None));
+        }
+        if let Some(terminal) = self.terminals.get_mut(&name)
             // Sending an unchanged screen now would make the echo wait for the next frame.
-            if terminal.emulator.follow_input() {
-                self.redraw(&name);
-            }
+            && terminal.emulator.follow_input()
+        {
+            self.redraw(&name);
         }
+        true
     }
 
     /// The pointer passing over a program is not the user writing: the prompt, the history
@@ -1215,17 +1251,19 @@ impl Service {
         {
             return;
         }
+        let mut erased = true;
         for key in ["e", "u"] {
             let press = KeyPress {
                 key: key.into(),
                 control: true,
                 ..KeyPress::default()
             };
-            self.input(Some(name.clone()), |terminal| {
-                encode_key(&press, terminal.emulator.app_cursor())
-            });
+            erased = erased
+                && self.input(Some(name.clone()), |terminal| {
+                    encode_key(&press, terminal.emulator.app_cursor())
+                });
         }
-        if let Some(terminal) = self.terminals.get_mut(name) {
+        if erased && let Some(terminal) = self.terminals.get_mut(name) {
             terminal.draft = None;
             terminal.message = Some(String::new());
         }
@@ -1239,6 +1277,12 @@ impl Service {
     }
 
     fn key(&mut self, name: Option<Name>, press: &KeyPress) {
+        let sent = self.input(name.clone(), |terminal| {
+            encode_key(press, terminal.emulator.app_cursor())
+        });
+        if !sent {
+            return;
+        }
         // With a modifier, Enter only breaks the line.
         let plain = !(press.shift || press.alt || press.control);
         if let Some(terminal) = name.as_ref().and_then(|n| self.terminals.get_mut(n)) {
@@ -1274,14 +1318,17 @@ impl Service {
                 terminal.typed_text(text);
             }
         }
-        self.input(name, |terminal| {
-            encode_key(press, terminal.emulator.app_cursor())
-        });
     }
 
     fn paste(&mut self, id: u64, name: Option<Name>, text: &str) {
         if text.len() > MAX_PASTE {
             self.send(id, &Update::Failed(Fault::PasteTooLarge));
+            return;
+        }
+        let sent = self.input(name.clone(), |terminal| {
+            Some(encode_paste(text, terminal.emulator.bracketed_paste()))
+        });
+        if !sent {
             return;
         }
         self.wrote(name.as_ref(), Draft::Unsent);
@@ -1294,9 +1341,6 @@ impl Service {
                 }
             }
         }
-        self.input(name, |terminal| {
-            Some(encode_paste(text, terminal.emulator.bracketed_paste()))
-        });
     }
 
     fn scroll(&mut self, name: Option<Name>, lines: i32) {
@@ -1315,6 +1359,7 @@ impl Service {
             return;
         };
         let steps = lines.unsigned_abs().min(10) as usize;
+        let mut arrows = false;
         let bytes = if terminal.state != TabState::Live {
             None
         } else if let Some(report) = terminal.emulator.wheel_report(lines > 0, at) {
@@ -1324,17 +1369,22 @@ impl Service {
                 key: if lines > 0 { "up" } else { "down" }.into(),
                 ..KeyPress::default()
             };
-            // Arrows may bring back an old prompt, though not downwards from an empty one.
-            if lines > 0 || terminal.draft.is_some() {
-                terminal.wrote(Draft::Unsent);
-            }
+            arrows = true;
             encode_key(&press, terminal.emulator.app_cursor()).map(|arrow| arrow.repeat(steps))
         } else {
             None
         };
         match bytes {
             Some(bytes) => {
-                if terminal.input.try_send(bytes).is_ok() {
+                if let Some(name) = name
+                    && self.queue_input(&name, bytes)
+                    && let Some(terminal) = self.terminals.get_mut(&name)
+                {
+                    // Arrows may bring back an old prompt, though not downwards from an
+                    // empty one.
+                    if arrows && (lines > 0 || terminal.draft.is_some()) {
+                        terminal.wrote(Draft::Unsent);
+                    }
                     terminal.message = None;
                     terminal.typed = Instant::now();
                 }
@@ -1361,8 +1411,11 @@ impl Service {
         let reports = terminal.emulator.feed(bytes);
         let replies = terminal.emulator.take_replies();
         if !replies.is_empty() {
-            let _ = terminal.input.try_send(replies);
+            self.queue_input(&name, replies);
         }
+        let Some(terminal) = self.terminals.get_mut(&name) else {
+            return;
+        };
         let reported = !reports.is_empty();
         if reported {
             // Names whose reports these are before keeping them.
