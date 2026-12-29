@@ -346,6 +346,42 @@ fn a_program_left_holding_the_output_neither_hangs_the_run_nor_proves_anything()
 }
 
 #[test]
+fn output_over_the_limit_is_an_error_and_never_proves_anything() {
+    let limit = verify_core::supervisor::OUTPUT_LIMIT;
+    let evidence = depends(STANDARD);
+    for body in [
+        // The evidence comes first, so a truncated output would still hold it.
+        format!("echo \"{evidence}\"\nhead -c {limit} /dev/zero\n"),
+        format!("echo \"{evidence}\"\nhead -c {} /dev/zero >&2\n", limit + 1),
+        // Never ends, and does not die when nothing reads it.
+        format!("trap '' PIPE\necho \"{evidence}\"\nwhile :; do echo more 2>/dev/null; done\n"),
+    ] {
+        let fx = Fixture::with(LEAN, &body);
+        let started = Instant::now();
+        let run = verify::check_blocking_with(fx.root(), Some(Duration::from_secs(8)));
+        assert!(started.elapsed() < Duration::from_secs(6), "{body}");
+        assert_eq!(run.verdicts[0].status(), Status::Failed, "{body}");
+        let error = run.diagnostics.error.expect("truncation is reported");
+        assert!(error.contains("more output than"), "{error}");
+    }
+}
+
+#[test]
+fn output_at_the_limit_is_kept_whole() {
+    let limit = verify_core::supervisor::OUTPUT_LIMIT;
+    let evidence = depends(STANDARD);
+    let rest = limit - evidence.len() - 1;
+    let fx = Fixture::with(
+        LEAN,
+        &format!("echo \"{evidence}\"\nhead -c {rest} /dev/zero\n"),
+    );
+    let run = verify::check_blocking(fx.root());
+    assert_eq!(run.diagnostics.error, None);
+    assert_eq!(run.diagnostics.stdout.len(), limit);
+    assert_eq!(run.verdicts[0].status(), Status::Proved);
+}
+
+#[test]
 fn generous_timeout_does_not_change_a_passing_run() {
     let fx = passing(&depends(STANDARD));
     let run = verify::check_blocking_with(fx.root(), Some(Duration::from_secs(60)));

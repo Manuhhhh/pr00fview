@@ -1,7 +1,7 @@
 //! What Pr00fview and `wsl.sh` tell each other. The script does its work inside Linux; here
 //! its answer is read, and one that is not whole is never the result of a check.
 use std::{
-    io::{Read, Write},
+    io::{self, Read, Write},
     path::Path,
     process::{Command, Stdio},
     sync::mpsc::{self, RecvTimeoutError},
@@ -11,12 +11,15 @@ use std::{
 
 use pr00fview_core::domain::verdict::Diagnostics;
 
-use crate::verify::CHECK_SCRIPT;
+use crate::{supervisor::OUTPUT_LIMIT, verify::CHECK_SCRIPT};
 
 const SCRIPT: &str = include_str!("wsl.sh");
 
 /// How long the script gets to kill the check and to clean after it is told to stop.
 const STOP_GRACE: Duration = Duration::from_secs(3);
+
+/// The longest whole answer: its first line and both outputs.
+const ANSWER_LIMIT: usize = 2 * OUTPUT_LIMIT + 128;
 
 /// Where a folder of Windows is for WSL.
 #[derive(Debug, PartialEq, Eq)]
@@ -84,9 +87,9 @@ pub(super) fn run(
         let _ = stopped.recv();
     });
     let (answer, answered) = mpsc::channel();
-    let errors = thread::spawn(move || read(stderr));
+    let errors = thread::spawn(move || read(stderr, OUTPUT_LIMIT));
     thread::spawn(move || {
-        let output = read(stdout);
+        let output = read(stdout, ANSWER_LIMIT);
         let _ = answer.send((output, errors.join().unwrap_or_default()));
     });
     let told = match timeout {
@@ -115,10 +118,12 @@ pub(super) fn run(
     }
 }
 
-fn read(pipe: Option<impl Read>) -> Vec<u8> {
+/// Keeps at most `limit` bytes. The rest is read too, so the script can end.
+fn read(pipe: Option<impl Read>, limit: usize) -> Vec<u8> {
     let mut bytes = Vec::new();
     if let Some(mut pipe) = pipe {
-        let _ = pipe.read_to_end(&mut bytes);
+        let _ = pipe.by_ref().take(limit as u64).read_to_end(&mut bytes);
+        let _ = io::copy(&mut pipe, &mut io::sink());
     }
     bytes
 }
@@ -150,6 +155,12 @@ fn parse(output: &[u8]) -> Option<Result<Diagnostics, String>> {
         return None;
     };
     let (stdout, stderr) = (stdout.parse::<usize>().ok()?, stderr.parse::<usize>().ok()?);
+    // The sizes tell that it was cut, however much of it was kept.
+    if stdout.max(stderr) > OUTPUT_LIMIT {
+        return Some(Err(format!(
+            "{CHECK_SCRIPT} printed more output than the {OUTPUT_LIMIT} bytes that are kept"
+        )));
+    }
     let written = &output[end + 1..];
     if written.len() != stdout.checked_add(stderr)? {
         return None;
@@ -350,6 +361,17 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(15));
         let done = check("setsid sleep 15 >/dev/null 2>&1 &\necho evidence", None).unwrap();
         assert_eq!((done.exit_code, &*done.stdout), (Some(0), "evidence\n"));
+    }
+
+    #[test]
+    fn output_over_the_limit_is_never_the_result_of_a_check() {
+        for to in ["", ">&2"] {
+            let body = format!("head -c {} /dev/zero {to}", OUTPUT_LIMIT + 1);
+            let error = check(&body, None).unwrap_err();
+            assert!(error.contains("more output than"), "{error:.200}");
+        }
+        let whole = check(&format!("head -c {OUTPUT_LIMIT} /dev/zero"), None).unwrap();
+        assert_eq!(whole.stdout.len(), OUTPUT_LIMIT);
     }
 
     #[test]
