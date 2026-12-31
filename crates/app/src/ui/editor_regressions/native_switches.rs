@@ -110,7 +110,7 @@ fn an_own_extension_is_installed_from_its_folder_and_a_prompt_creates_one() {
 }
 
 #[test]
-fn a_link_shows_what_it_brings_and_only_then_installs_it() {
+fn an_extension_link_shows_what_it_brings_and_only_then_installs_it() {
     use crate::ui::{navigation::Field, own_extensions::Found};
     use pr00fview_core::domain::remote::{Offer, OfferedExtension};
     fn write(text: &str, v: &mut ReviewView, w: &mut Window, cx: &mut Context<ReviewView>) {
@@ -122,6 +122,9 @@ fn a_link_shows_what_it_brings_and_only_then_installs_it() {
         &v.ext.linking.as_ref().expect("the window is open").found
     }
     let calls: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let (release, wait) = std::sync::mpsc::channel();
+    let wait = std::sync::Mutex::new(wait);
+    let (started, pending) = std::sync::mpsc::channel();
     let log = calls.clone();
     gpui_platform::headless().run(move |cx| {
         let mut services = services_with(
@@ -141,6 +144,15 @@ fn a_link_shows_what_it_brings_and_only_then_installs_it() {
             let (log, name) = (log.clone(), link.repository.clone());
             log.lock().unwrap().push(format!("fetch {name}"));
             let folder = name.strip_prefix("o/").unwrap_or_default().to_owned();
+            let delayed = (folder == "delayed").then(|| {
+                let token = Arc::new(());
+                started.send(Arc::downgrade(&token)).unwrap();
+                wait.lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap();
+                token
+            });
             if folder == "gone" {
                 return Err(io::Error::other("nothing there"));
             }
@@ -156,6 +168,7 @@ fn a_link_shows_what_it_brings_and_only_then_installs_it() {
                 ..Offer::default()
             };
             let install = move || {
+                let _keep_alive = &delayed;
                 log.lock().unwrap().push(format!("install {name}"));
                 Ok(vec!["/installed/one".into()])
             };
@@ -226,6 +239,28 @@ window.update(cx, |v, w, cx| {
 pause(100).await;
 window.update(cx, |v, w, cx| v.close_link(w, cx)).unwrap();
 pause(600).await;
+window.update(cx, |v, w, cx| write("https://github.com/o/delayed", v, w, cx)).unwrap();
+let mut token = None;
+until(cx, "the delayed fetch starts", |_| {
+    token = pending.try_recv().ok();
+    token.is_some()
+}).await;
+let token = token.unwrap();
+window.update(cx, |v, w, cx| {
+    v.close_link(w, cx);
+    v.ask_extension_link(w, cx);
+}).unwrap();
+release.send(()).unwrap();
+// Wait until the old offer is either discarded or displayed.
+until(cx, "the delayed fetch returns", |cx| {
+    token.upgrade().is_none() ||
+        window.update(cx, |v, _, _| matches!(found(v), Found::Offer(..))).unwrap()
+}).await;
+window.update(cx, |v, w, cx| {
+    assert!(matches!(found(v), Found::Nothing));
+    v.confirm_link(w, cx);
+    assert!(!v.ext.downloading && v.ext.linking.is_some());
+}).unwrap();
 cx.update(|cx| cx.quit());
         })
         .detach();
@@ -236,7 +271,8 @@ cx.update(|cx| cx.quit());
             "fetch o/gone",
             "fetch o/here",
             "fetch o/new",
-            "install o/new"
+            "install o/new",
+            "fetch o/delayed"
         ]
     );
 }
