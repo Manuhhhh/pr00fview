@@ -532,6 +532,9 @@ An extension of your own adds commands with an `actions.json` in its folder, ins
 
 `kind` is `run`, `check`, `test`, `lint` or `debug`; `{file}` is the open file, quoted; `contains` offers a command only for a file holding that text. `{cargo}` is the project's compiler, `cargo` or Flint. `"in_package": true`, used by the built-in ones, offers a command only inside a package the extension detected and runs it in that folder; leave it out of an extension that only has data files, which detects none, or the command never appears. `"project": true` keeps a command from ever being offered for the open file. Commands run from the workspace folder, with your permissions and no sandbox, so those of an installed extension are always listed before one runs. Each is one line of at most 300 characters, up to 32 per file. Install with `pr00fview --install <folder>` and switch it on in Extensions.
 
+If present, `contains` must be a string and `in_package` and `project` must be booleans.
+A wrong type in any action invalidates the entire `actions.json` file.
+
 The lower part of the sidebar lists **sessions**, as many as you want per project. Each holds its own terminals, which run your shell and keep running after you close Pr00fview. A session row counts, at its lower right, the terminals whose agent is still working, beside a turning mark, and says **Waiting for response** while any of them waits for you, which comes before anything else, or else **Done** once one has finished.
 
 ### The terminal service
@@ -1102,13 +1105,15 @@ providers. They are the way to run them on Windows and also work on Linux and ma
 Then **Allow…** them in **Settings → Extensions**. Leave the built-in Vitest or TLA-ts disabled in
 that project, or its files are listed twice.
 
-- **Vitest run**: ✓ or × for each test with a literal name. When an error happens outside the
+- **Vitest run**: ✓ or × for each test with a literal name. A failed file in an otherwise
+  successful report invalidates the report. When an error happens outside the
   tests, none counts as passed. One that passes only when tried again (`retry`) gets a ✓ and a
   warning with how it failed before.
 - **TLA-ts run**: the invariants are listed under **Tests**. One gets a ✓ when TLA-ts explored every
   state and says that it checked that invariant. A violated one gets a × with the steps to it, and the
-  others stay without a result, because TLA-ts stops there. The model is checked in place, not in
-  a copy. On Windows it needs TLA-ts 0.0.25 or later: 0.0.24 cannot read files there.
+  others stay without a result, because TLA-ts stops there. The tool checks the model in place.
+  If the model file differs when the check ends, no invariant gets a result, even when the
+  tool found a violation. On Windows it needs TLA-ts 0.0.25 or later: 0.0.24 cannot read files there.
 
 `node --test ci/test-extensions.mjs` tests both against recorded output of the tools.
 
@@ -1119,11 +1124,17 @@ folder with `pr00fview-extension.json` and an executable:
 
     pr00fview --install extensions/node-test
 
+The Node example matches test events by the value of the quoted name. It decodes
+escaped quotes, backslashes and two-digit hexadecimal escapes. It skips names
+with unsupported escapes.
+
 Installing copies the folder into `$CONFIG/pr00fview/providers/<id>/` and runs
 nothing. An open Pr00fview lists it within a few seconds; use **Settings → Extensions** to **Allow…** it
 and confirm, once per project. **From then on it runs, with your permissions,
 when you open files. It is not a sandbox.** It stays allowed when
-you update it, until you press **Revoke**. To remove it, delete its folder.
+you update it, until you press **Revoke**. If the extension list reloads while you
+are confirming a new permission, press **Allow…** again and confirm the program
+now shown. To remove it, delete its folder.
 
 The manifest (version 1) has `manifest`, `protocol`, `id`, `name`, `category`
 (`tests` or `properties`), `detect.file_suffixes` and `command` (an executable
@@ -1139,7 +1150,8 @@ and one response on stdout:
     {"protocol":1,"declarations":[{"path":"a.test.mjs","key":"suite > case",
      "label":"case","line":3,"links":["src/a.mjs"]}],"warnings":[]}
 
-`{"protocol":1,"error":"…"}` reports a failure. `text` is the saved file, `path`
+`{"protocol":1,"error":"…"}` reports a failure. Omit `error` on success. If present,
+it must be a string. A malformed error invalidates the entire reply. `text` is the saved file, `path`
 must be one that was sent and `links` is optional. A read has 10 seconds and 4 MiB
 of sources; any malformed entry rejects the whole answer.
 
@@ -1534,6 +1546,8 @@ It works for every kind of extension. When the repository, or the folder of the 
 installed; otherwise, every extension directly inside it is, up to 32. If one is refused, for example because it is
 already installed, none is. Git downloads the latest release or, when the repository has none, the last commit of its
 default branch, to a temporary folder. A link with a branch or tag (one whose name has no `/`) gets that one instead.
+Release downloads require the exact Git tag. If a branch and a tag share a name,
+an explicit link to that name selects the branch and receives no release updates.
 Private repositories need Git to have access to them already, and count as having no releases.
 **Nothing downloaded runs when it is installed**, and a program still needs **Allow…**, once in each project. Nothing
 checks who wrote it: read an extension before allowing it.
@@ -1543,7 +1557,9 @@ when you press **Check for updates**, the circular arrow above the list. An exte
 v1.2.0**, which replaces every extension you installed from that repository, or none if one fails. Nothing is updated by
 itself, and what you allowed stays allowed. Extensions installed from a folder, from a link to a branch,
 or before this existed are not followed: delete their folder and install them from the link of the repository. One whose
-files you changed is not replaced. `extension-releases.json`, beside the `extensions` folder of your configuration,
+files you changed is not replaced. Pr00fview checks for local edits again when replacing the
+folders and rolls back the update if it detects one. An older offer cannot downgrade an
+installed release. `extension-releases.json`, beside the `extensions` folder of your configuration,
 keeps where each one came from.
 
 To publish yours, put each extension in its own folder of the repository, or a single one at its top level. A program
