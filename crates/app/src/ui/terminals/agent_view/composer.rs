@@ -527,7 +527,12 @@ impl ReviewView {
             .and_then(|s| s.cwd.file_name())
             .map(|name| name.to_string_lossy().into_owned());
         let conversation = self.chat_talk().map(|talk| talk.1);
-        let claude = self.terminals.sessions.integrated_agent(tab) == Some(Agent::ClaudeCode);
+        let can_compact = self
+            .terminals
+            .sessions
+            .integrated_agent(tab)
+            .zip(conversation.as_deref())
+            .is_some_and(|(agent, chat)| compact::supports(agent, chat));
         let usage = conversation.as_ref().and_then(|c| c.usage).map(used);
         let buttons = conversation.as_ref().and_then(|c| {
             let model = c.model_in_use()?;
@@ -637,7 +642,7 @@ impl ReviewView {
                     .px(zpx(4.))
                     .children(folder.map(|f| note(f, ink::muted())))
                     .children(status.map(|s| note(s, ink::amber())))
-                    .children((claude && phase == Some(Phase::Ready)).then(|| {
+                    .children((can_compact && phase == Some(Phase::Ready)).then(|| {
                         let asks = self.asks_to_compact(tab);
                         div()
                             .id("agent-compact")

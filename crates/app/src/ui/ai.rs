@@ -1,5 +1,4 @@
-//! Settings of what agents may do through Pr00fview. The window only stores the choices:
-//! the service and `pr00fview --agents` are what obey them.
+//! Agent settings and preferences for integrated chats.
 use super::editor::{Editor, TextChanged};
 use super::settings::zpx;
 use super::style::{agent_icon, icon, row, switch};
@@ -13,7 +12,25 @@ use std::cell::{Cell, RefCell};
 
 thread_local! {
     /// The stored choices. Read and written on the GPUI thread only.
+    static THRESHOLD: Cell<Option<u8>> = const { Cell::new(None) };
     static STORED: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+pub(super) const AUTOCOMPACT: &str = "autocompact";
+pub(super) const PERCENTAGES: [u8; 4] = [70, 80, 90, 95];
+
+pub(super) fn set_autocompact(stored: &str) {
+    THRESHOLD.set(
+        stored
+            .trim()
+            .parse()
+            .ok()
+            .filter(|p| PERCENTAGES.contains(p)),
+    );
+}
+
+pub(super) fn autocompact() -> Option<u8> {
+    THRESHOLD.get()
 }
 
 /// Name under which the agent a new session starts is stored, by its command.
@@ -462,6 +479,19 @@ mod tests {
     use crate::ui::editor_regressions::plain_view;
     use gpui::{AppContext, Bounds, Pixels, Render, Window, px};
     use std::{path::Path, rc::Rc};
+
+    #[test]
+    fn autocompact_is_off_unless_a_supported_percentage_was_saved() {
+        assert_eq!(autocompact(), None);
+        for percent in PERCENTAGES {
+            set_autocompact(&percent.to_string());
+            assert_eq!(autocompact(), Some(percent));
+        }
+        for stored in ["0", "", "invalid", "101", "80%"] {
+            set_autocompact(stored);
+            assert_eq!(autocompact(), None);
+        }
+    }
 
     struct Narrow {
         view: Entity<ReviewView>,

@@ -584,3 +584,81 @@ fn the_sessions_of_the_open_project_are_listed_first() {
         }
     });
 }
+
+#[test]
+fn autocompact_sends_one_exact_prompt_after_a_turn() {
+    use pr00fview_core::domain::session::Usage;
+    gpui_platform::headless().run(move |cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let open = cx.open_window(Default::default(), move |_, cx| {
+            cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx))
+        });
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("window");
+            window
+                .update(cx, |v, w, cx| {
+                    let host = FakeHost::default();
+                    v.adopt_terminals(SavedList::default(), Box::new(host.clone()), cx);
+                    crate::ui::load_preferences(|name| match name {
+                        "default-agent" => Ok("claude-acp".into()),
+                        "autocompact" => Ok("80".into()),
+                        _ => Err(io::ErrorKind::NotFound.into()),
+                    });
+                    let id = v.add_terminal(cx);
+                    let tab = v.terminals.sessions.get(id).unwrap().active_tab().id;
+                    v.open_terminal(id, w, cx);
+                    host.answer([
+                        Update::Link(Link::Connected),
+                        Update::State(tab, TabState::Live),
+                    ]);
+                    v.poll_terminals(cx);
+                    host.asked();
+                    let mut chat = Conversation {
+                        phase: Phase::Ready,
+                        usage: Some(Usage {
+                            context: 80,
+                            window: 100,
+                            ..Usage::default()
+                        }),
+                        ..Conversation::default()
+                    };
+                    host.answer([Update::Conversation(tab, Arc::new(chat.clone()))]);
+                    v.poll_terminals(cx);
+                    assert!(host.asked().is_empty());
+                    for prompt in ["hello", "/compact"] {
+                        assert!(chat.prompt(prompt));
+                        let working = Arc::new(chat.clone());
+                        chat.phase = Phase::Ready;
+                        chat.ran = true;
+                        let ready = Arc::new(chat.clone());
+                        for snapshot in [
+                            working.clone(),
+                            ready.clone(),
+                            ready.clone(),
+                            working,
+                            ready,
+                        ] {
+                            host.answer([Update::Conversation(tab, snapshot)]);
+                            v.poll_terminals(cx);
+                        }
+                    }
+                    assert_eq!(
+                        host.asked(),
+                        [Command::Agent(AgentCommand::Prompt {
+                            tab,
+                            text: "/compact".into()
+                        })]
+                    );
+                    crate::ui::load_preferences(|_| Err(io::ErrorKind::NotFound.into()));
+                })
+                .unwrap();
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}
