@@ -265,6 +265,30 @@ done"#,
 }
 
 #[test]
+fn a_panel_that_closes_input_wakes_the_ui_even_with_output_open() {
+    let (_home, session, woken) = started(
+        r#"read -r opened
+exec 0<&-
+echo '{"type":"render","place":"side","blocks":[]}'
+exec sleep 10"#,
+    );
+    woken.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(session.poll().len(), 1);
+    session
+        .send(Event {
+            place: Place::Side,
+            revision: 1,
+            id: "refresh".into(),
+            action: Action::Press,
+            fields: BTreeMap::new(),
+        })
+        .unwrap();
+    woken.recv_timeout(Duration::from_secs(2)).unwrap();
+    let problem = session.problem().unwrap();
+    assert!(problem.contains("could not write"), "{problem}");
+}
+
+#[test]
 fn a_panel_that_ends_or_sends_something_else_is_reported() {
     assert!(problem("echo 'no server' >&2; exit 3").contains("no server"));
     for (sent, why) in [

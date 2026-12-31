@@ -245,11 +245,16 @@ impl Session {
             opened["features"] = json!(["frame", "drag", "scroll", "reset"]);
         }
         session.outbox.try_send(line_of(&opened)).ok();
+        let (output_ended, ended) = mpsc::sync_channel(1);
+        let writer = session.shared.clone();
         thread::Builder::new()
             .spawn(move || {
                 for line in queued {
-                    if input.write_all(&line).and_then(|()| input.flush()).is_err() {
-                        // The reader tells why it ended.
+                    if let Err(error) = input.write_all(&line).and_then(|()| input.flush()) {
+                        // If the process exited, let the reader report its final diagnostics.
+                        if ended.recv_timeout(GRACE).is_err() {
+                            writer.fail(&format!("could not write to panel: {error}"));
+                        }
                         break;
                     }
                 }
@@ -294,6 +299,7 @@ impl Session {
                         Err(why) => break format!("invalid message: {why}"),
                     }
                 };
+                output_ended.send(()).ok();
                 said_all.recv_timeout(GRACE).ok();
                 reader.fail(&why);
             })
