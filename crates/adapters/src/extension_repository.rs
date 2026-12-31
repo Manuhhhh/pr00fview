@@ -46,27 +46,31 @@ pub struct Download {
 /// Downloads what `link` names, which is the latest release when it names no branch or tag and
 /// there is one. Installs nothing. Blocks.
 pub fn fetch(link: &ExtensionLink) -> io::Result<Download> {
-    // A link to a branch asks for that branch, not for releases: it has none to follow.
-    let (reference, followed) = match &link.reference {
-        None => (extension_releases::latest(&link.repository)?, true),
-        Some(name) => (Some(name.clone()), update::version(name).is_some()),
+    let latest = match &link.reference {
+        None => extension_releases::latest(&link.repository)?,
+        Some(_) => None,
     };
-    let link = ExtensionLink {
-        reference,
-        ..link.clone()
-    };
-    let mut found = fetch_from(&address(&link.repository), PROTOCOLS, link)?;
-    found.followed = followed;
-    Ok(found)
+    fetch_selected(&address(&link.repository), PROTOCOLS, link.clone(), latest)
 }
 
-fn fetch_from(url: &str, protocols: &str, link: ExtensionLink) -> io::Result<Download> {
+fn fetch_selected(
+    url: &str,
+    protocols: &str,
+    mut link: ExtensionLink,
+    latest: Option<String>,
+) -> io::Result<Download> {
     let staging = tempfile::tempdir()?;
-    let root = download(url, protocols, &link, staging.path())?;
+    let (root, followed) = if let Some(tag) = latest {
+        let root = download_release(url, protocols, &link.repository, &tag, staging.path())?;
+        link.reference = Some(tag);
+        (root, true)
+    } else {
+        download(url, protocols, &link, staging.path())?
+    };
     let extensions = extensions(&inside(&root, &link, &link.folder)?)?;
     Ok(Download {
         link,
-        followed: false,
+        followed,
         root,
         extensions,
         _staging: staging,
@@ -225,34 +229,98 @@ pub(crate) fn inside(root: &Path, link: &ExtensionLink, folder: &str) -> io::Res
         .ok_or_else(|| refuse(format!("{} has no folder {folder}", link.repository)))
 }
 
-/// Leaves the files of the last commit of what `link` names in a folder of `staging`, without
-/// the data of Git, and returns its real path.
-pub(crate) fn download(
+/// Fetch only the published tag. Git clone --branch prefers a branch of the same name.
+pub(crate) fn download_release(
+    url: &str,
+    protocols: &str,
+    repository: &str,
+    tag: &str,
+    staging: &Path,
+) -> io::Result<PathBuf> {
+    let to = destination(repository, staging);
+    run_git(
+        git(protocols)
+            .args(["init", "--quiet", "--template="])
+            .arg(&to),
+    )?;
+    run_git(
+        git(protocols)
+            .current_dir(&to)
+            .args([
+                "fetch",
+                "--quiet",
+                "--depth",
+                "1",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "--",
+                url,
+            ])
+            .arg(format!("refs/tags/{tag}")),
+    )?;
+    run_git(git(protocols).current_dir(&to).args([
+        "checkout",
+        "--quiet",
+        "--detach",
+        "FETCH_HEAD",
+    ]))?;
+    finish(&to)
+}
+
+fn destination(repository: &str, staging: &Path) -> PathBuf {
+    // An extension of data is installed under the name of its folder.
+    staging.join(repository.rsplit('/').next().unwrap_or_default())
+}
+
+fn download(
     url: &str,
     protocols: &str,
     link: &ExtensionLink,
     staging: &Path,
-) -> io::Result<PathBuf> {
-    // An extension of data is installed under the name of its folder.
-    let name = link.repository.rsplit('/').next().unwrap_or_default();
-    let to = staging.join(name);
+) -> io::Result<(PathBuf, bool)> {
+    let to = destination(&link.repository, staging);
+    run_git(
+        git(protocols)
+            .args(["clone", "--quiet", "--depth", "1", "--no-tags"])
+            .args(["--no-recurse-submodules", "--template="])
+            .args(link.reference.iter().map(|name| format!("--branch={name}")))
+            .arg("--")
+            .arg(url)
+            .arg(&to),
+    )?;
+    // An explicit branch stays on that branch, even if its name looks like a version.
+    // Cloning a tag leaves HEAD detached.
+    let followed = match &link.reference {
+        None => true,
+        Some(name) => {
+            update::version(name).is_some()
+                && !fs::read_to_string(to.join(".git/HEAD"))?.starts_with("ref:")
+        }
+    };
+    Ok((finish(&to)?, followed))
+}
+
+fn finish(to: &Path) -> io::Result<PathBuf> {
+    fs::remove_dir_all(to.join(".git"))?;
+    fs::canonicalize(to)
+}
+
+fn git(protocols: &str) -> std::process::Command {
     let mut git = platform::program("git");
     git.args(["-c", "core.hooksPath=/dev/null"])
         // The files as they were published, whatever the system writes at the end of a line.
         .args(["-c", "core.autocrlf=false"])
         .args(platform::GIT_OPTIONS)
-        .args(["clone", "--quiet", "--depth", "1", "--no-tags"])
-        .args(["--no-recurse-submodules", "--template="])
-        .args(link.reference.iter().map(|name| format!("--branch={name}")))
-        .arg("--")
-        .arg(url)
-        .arg(&to)
         // Nothing can answer a prompt here.
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
         .env("GIT_ALLOW_PROTOCOL", protocols)
         .env("GIT_LFS_SKIP_SMUDGE", "1");
-    let out = bounded(&mut git, None, LIMIT)
+    git
+}
+
+fn run_git(git: &mut std::process::Command) -> io::Result<()> {
+    let out = bounded(git, None, LIMIT)
         .map_err(|error| match error.kind() {
             io::ErrorKind::NotFound => {
                 io::Error::new(error.kind(), "git is needed to install from a link")
@@ -271,8 +339,7 @@ pub(crate) fn download(
         }
         return Err(io::Error::other(cause(&said).to_owned()));
     }
-    fs::remove_dir_all(to.join(".git"))?;
-    fs::canonicalize(to)
+    Ok(())
 }
 
 /// What went wrong in what Git said: its last lines may only be advice.
@@ -345,6 +412,10 @@ pub(crate) mod tests {
             reference: reference.map(str::to_owned),
             folder: folder.into(),
         }
+    }
+
+    fn fetch_from(url: &str, protocols: &str, link: ExtensionLink) -> io::Result<Download> {
+        fetch_selected(url, protocols, link, None)
     }
 
     /// Installs into `to` as the app does, and returns the names of what was installed.
@@ -461,6 +532,35 @@ pub(crate) mod tests {
         assert_eq!(found.title, "one");
         let error = offer(&[("bad/pr00fview-extension.json", "{}")], "").unwrap_err();
         assert!(error.to_string().starts_with("bad: "), "{error}");
+    }
+
+    #[test]
+    fn a_version_named_branch_is_explicit_and_is_not_followed_as_a_release() {
+        let from = repository(&[("icons.json", ICONS)]);
+        let root = from.path();
+        git(root, &["branch", "v1.0.0"]);
+        write(root, &[("tag.svg", "tag")]);
+        commit(root);
+        git(root, &["tag", "v1.0.0"]);
+        let explicit =
+            || fetch_from(root.to_str().unwrap(), "file", link(Some("v1.0.0"), "")).unwrap();
+        let latest = fetch_selected(
+            root.to_str().unwrap(),
+            "file",
+            link(None, ""),
+            Some("v1.0.0".into()),
+        )
+        .unwrap();
+        assert!(latest.root.join("tag.svg").exists());
+        assert!(latest.followed);
+        assert_eq!(latest.link.reference.as_deref(), Some("v1.0.0"));
+        let branch = explicit();
+        assert!(!branch.root.join("tag.svg").exists());
+        assert!(!branch.followed);
+        git(root, &["branch", "-D", "v1.0.0"]);
+        let tag = explicit();
+        assert!(tag.root.join("tag.svg").exists());
+        assert!(tag.followed);
     }
 
     #[test]

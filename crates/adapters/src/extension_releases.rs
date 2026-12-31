@@ -10,13 +10,14 @@ use pr00fview_core::domain::remote::{ExtensionLink, NewerRelease, ReleaseCheck, 
 use serde_json::{Map, Value, json};
 
 use crate::{
-    extension_repository::{PROTOCOLS, Placed, address, download, inside, refuse},
+    extension_repository::{PROTOCOLS, Placed, address, download_release, inside, refuse},
     external, highlight, preferences,
     sha256::Sha256,
     update,
 };
 
 /// An installed extension that came from a repository.
+#[derive(PartialEq)]
 struct Origin {
     installed: PathBuf,
     repository: String,
@@ -217,16 +218,35 @@ pub fn install(newer: &NewerRelease) -> io::Result<()> {
 }
 
 fn install_from(url: &str, protocols: &str, file: &Path, newer: &NewerRelease) -> io::Result<()> {
+    let (origins, swaps) = prepare(url, protocols, file, newer)?;
+    apply(file, &origins, swaps)
+}
+
+fn prepare(
+    url: &str,
+    protocols: &str,
+    file: &Path,
+    newer: &NewerRelease,
+) -> io::Result<(Vec<Origin>, Vec<Swap>)> {
     let mut origins = read(file)?;
-    let wanted =
-        |o: &Origin| o.repository == newer.repository && newer.installed.contains(&o.installed);
-    for origin in origins.iter().filter(|o| wanted(o)) {
-        if digest(&origin.installed)? != origin.digest {
+    for path in &newer.installed {
+        let Some(origin) = origins
+            .iter()
+            .find(|o| o.installed == *path && o.repository == newer.repository)
+        else {
             return Err(refuse(format!(
-                "{} was changed on this machine; delete it to install the new release",
-                origin.installed.display()
+                "{} is no longer installed from this repository",
+                path.display()
+            )));
+        };
+        if !replaces(&newer.tag, origin.release.as_deref()) {
+            return Err(refuse(format!(
+                "{} is no longer an update for {}",
+                newer.tag,
+                path.display()
             )));
         }
+        unchanged(path, path, &origin.digest)?;
     }
     let staging = tempfile::tempdir()?;
     let link = ExtensionLink {
@@ -234,18 +254,30 @@ fn install_from(url: &str, protocols: &str, file: &Path, newer: &NewerRelease) -
         reference: Some(newer.tag.clone()),
         folder: String::new(),
     };
-    let root = download(url, protocols, &link, staging.path())?;
+    let root = download_release(url, protocols, &link.repository, &newer.tag, staging.path())?;
+    // Another update may have finished while the release was downloading.
+    if read(file)? != origins {
+        return Err(refuse(
+            "the installed extensions changed during download; check for updates again".into(),
+        ));
+    }
+    let wanted =
+        |o: &Origin| o.repository == newer.repository && newer.installed.contains(&o.installed);
     let mut swaps = Vec::new();
     for origin in origins.iter_mut().filter(|o| wanted(o)) {
-        let swap = Swap::prepare(&inside(&root, &link, &origin.folder)?, &origin.installed)?;
+        let swap = Swap::prepare(&inside(&root, &link, &origin.folder)?, origin)?;
         origin.release = Some(newer.tag.clone());
         origin.digest = digest(&swap.new)?;
         swaps.push(swap);
     }
+    Ok((origins, swaps))
+}
+
+fn apply(file: &Path, origins: &[Origin], swaps: Vec<Swap>) -> io::Result<()> {
     let done = swaps
         .iter()
         .try_for_each(Swap::exchange)
-        .and_then(|()| write(file, &origins));
+        .and_then(|()| write(file, origins));
     let Err(error) = done else {
         return Ok(());
     };
@@ -260,6 +292,16 @@ fn install_from(url: &str, protocols: &str, file: &Path, newer: &NewerRelease) -
     Err(io::Error::new(error.kind(), why))
 }
 
+fn unchanged(folder: &Path, installed: &Path, expected: &str) -> io::Result<()> {
+    if digest(folder)? != expected {
+        return Err(refuse(format!(
+            "{} was changed on this machine; delete it to install the new release",
+            installed.display()
+        )));
+    }
+    Ok(())
+}
+
 /// An extension about to take the place of another one.
 struct Swap {
     /// Beside the folder of the extensions, which is watched: there a rename is enough, and what
@@ -267,11 +309,13 @@ struct Swap {
     folder: tempfile::TempDir,
     new: PathBuf,
     old: PathBuf,
+    expected: String,
     installed: PathBuf,
 }
 
 impl Swap {
-    fn prepare(source: &Path, installed: &Path) -> io::Result<Self> {
+    fn prepare(source: &Path, origin: &Origin) -> io::Result<Self> {
+        let installed = &origin.installed;
         let above = installed.parent().and_then(Path::parent);
         let folder = tempfile::tempdir_in(above.ok_or(io::ErrorKind::InvalidInput)?)?;
         let program = |folder: &Path| folder.join(external::MANIFEST).exists();
@@ -287,6 +331,7 @@ impl Swap {
             )));
         }
         Ok(Self {
+            expected: origin.digest.clone(),
             old: folder.path().join("old"),
             folder,
             new,
@@ -296,6 +341,8 @@ impl Swap {
 
     fn exchange(&self) -> io::Result<()> {
         fs::rename(&self.installed, &self.old)?;
+        // Check the actual original moved aside, including edits during the download.
+        unchanged(&self.old, &self.installed, &self.expected)?;
         fs::rename(&self.new, &self.installed)
     }
 
@@ -404,6 +451,67 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_after_preparation_restores_both_originals() {
+        let machine = Machine::new(&[("one/a.svg", "a"), ("two/b.svg", "b")]);
+        let file = machine.list();
+        let before = fs::read(&file).unwrap();
+        let newer = machine.check("v1.1.0").remove(0);
+        let (origins, swaps) = prepare(
+            machine.remote.path().to_str().unwrap(),
+            "file",
+            &file,
+            &newer,
+        )
+        .unwrap();
+        let local = swaps[1].installed.join("mine.svg");
+        fs::write(&local, "mine").unwrap();
+        let error = apply(&file, &origins, swaps).unwrap_err();
+        assert!(
+            error.to_string().contains("changed on this machine"),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(local).unwrap(), "mine");
+        assert!(machine.has("one/icons.json") && machine.has("two/icons.json"));
+        assert!(!machine.has("one/a.svg") && !machine.has("two/b.svg"));
+        assert_eq!(fs::read(file).unwrap(), before);
+        assert!(machine.is_clean());
+    }
+
+    #[test]
+    fn a_saved_offer_cannot_downgrade_a_newer_installation() {
+        let machine = Machine::new(&[("one/a.svg", "a")]);
+        let saved = machine.check("v1.1.0").remove(0);
+        let remote = machine.remote.path();
+        put(remote, &[("two/b.svg", "b")]);
+        commit(remote);
+        git(remote, &["tag", "v1.2.0"]);
+        let install = |offer: &NewerRelease| {
+            install_from(remote.to_str().unwrap(), "file", &machine.list(), offer)
+        };
+        install(&machine.check("v1.2.0").remove(0)).unwrap();
+        let before = fs::read(machine.list()).unwrap();
+        assert!(install(&saved).is_err());
+        assert!(machine.has("one/a.svg") && machine.has("two/b.svg"));
+        assert_eq!(fs::read(machine.list()).unwrap(), before);
+        assert!(machine.is_clean());
+    }
+
+    #[test]
+    fn a_release_requires_the_tag_even_when_a_branch_has_its_name() {
+        let machine = Machine::new(&[("one/tag.svg", "tag")]);
+        let remote = machine.remote.path();
+        git(remote, &["tag", "-d", "v1.1.0"]);
+        git(remote, &["branch", "v1.1.0", "v1.0.0"]);
+        let before = fs::read(machine.list()).unwrap();
+        assert!(machine.update().is_err());
+        assert_eq!(fs::read(machine.list()).unwrap(), before);
+        git(remote, &["tag", "v1.1.0"]);
+        machine.update().unwrap();
+        assert!(machine.has("one/tag.svg"));
+        assert!(machine.check("v1.1.0").is_empty());
+    }
+
+    #[test]
     fn a_release_without_one_of_them_changes_none() {
         let machine = Machine::new(&[("one/a.svg", "a")]);
         git(machine.remote.path(), &["rm", "-rq", "two"]);
@@ -419,7 +527,9 @@ mod tests {
     fn what_was_exchanged_goes_back_when_another_cannot_be() {
         let machine = Machine::new(&[("one/a.svg", "a")]);
         let source = machine.remote.path().join("one");
-        let swap = Swap::prepare(&source, &machine.place().join("one")).unwrap();
+        let origins = read(&machine.list()).unwrap();
+        let origin = origins.iter().find(|o| o.folder == "one").unwrap();
+        let swap = Swap::prepare(&source, origin).unwrap();
         swap.exchange().unwrap();
         assert!(machine.has("one/a.svg"));
         swap.restore().unwrap();
