@@ -128,6 +128,7 @@ impl ReviewView {
                         .id(("clear", field as usize))
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(ink::selected())))
+                        .active(|s| s.bg(rgb(ink::hover_strong())))
                         .on_click(cx.listener(move |v, _, _, cx| v.nav.clear(field, cx)))
                         .child(icon(Icon::Close, ink::text())),
                 )
@@ -198,6 +199,7 @@ impl ReviewView {
                         .when(active, |el| el.bg(rgb(ink::selected())))
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(ink::hover())))
+                        .active(|s| s.bg(rgb(ink::hover_strong())))
                         .tooltip(move |_, cx| cx.new(|_| Hint(label)).into())
                         .on_click(
                             cx.listener(move |v, _, window, cx| v.toggle_panel(panel, window, cx)),
@@ -234,6 +236,7 @@ impl ReviewView {
             .justify_center()
             .cursor_pointer()
             .hover(|s| s.bg(rgb(ink::selected())))
+            .active(|s| s.bg(rgb(ink::hover_strong())))
             .tooltip(|_, cx| cx.new(|_| Hint(tr("Proyectos", "Projects"))).into())
             .when(active, |el| el.bg(rgb(ink::selected())))
             .on_click(cx.listener(|v, _, w, cx| v.toggle_panel(Panel::Projects, w, cx)))
@@ -249,6 +252,7 @@ impl ReviewView {
             .justify_center()
             .cursor_pointer()
             .hover(|s| s.bg(rgb(ink::selected())))
+            .active(|s| s.bg(rgb(ink::hover_strong())))
             .tooltip(|_, cx| cx.new(|_| Hint(tr("Sesiones", "Sessions"))).into())
             .when(active, |el| el.bg(rgb(ink::selected())))
             .on_click(cx.listener(|v, _, w, cx| v.toggle_panel(Panel::Terminals, w, cx)))
@@ -263,6 +267,7 @@ impl ReviewView {
             .justify_center()
             .cursor_pointer()
             .hover(|s| s.bg(rgb(ink::selected())))
+            .active(|s| s.bg(rgb(ink::hover_strong())))
             .tooltip(|_, cx| cx.new(|_| Hint(tr("Configuración", "Settings"))).into())
             .when(self.nav.shows(Panel::Settings), |el| {
                 el.bg(rgb(ink::selected()))
@@ -396,6 +401,7 @@ impl ReviewView {
                                     .rounded(zpx(4.))
                                     .cursor_pointer()
                                     .hover(|s| s.bg(rgb(ink::selected())))
+                                    .active(|s| s.bg(rgb(ink::hover_strong())))
                                     .when(panel == Panel::Extensions, |el| {
                                         el.tooltip(|_, cx| {
                                             let hint =

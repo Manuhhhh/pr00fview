@@ -350,8 +350,8 @@ impl ReviewView {
 
 type Follow = Arc<dyn Fn(&str, &mut Window, &mut App)>;
 
-/// The blocks of a text that is not a file, such as what an agent said. Its web links open;
-/// nothing else of it is followed or loaded.
+/// The blocks of a text that is not a file, such as what an agent said. Web links open here.
+/// The selectable chat text handles file links and leaves embedded images unloaded.
 pub(super) fn message(
     view: &ReviewView,
     at: usize,

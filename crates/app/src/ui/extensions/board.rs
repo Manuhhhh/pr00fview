@@ -1,5 +1,5 @@
 //! The three lists of the side panel (disabled, project, global), moving an extension
-//! between them by dragging or with a right click, and the switch of its card.
+//! between them by dragging or clicking, and the switch of its card.
 use std::time::Instant;
 
 use gpui::{
@@ -23,6 +23,25 @@ fn scope_label(scope: Scope) -> &'static str {
         Scope::Off => tr("Desactivadas", "Disabled"),
         Scope::Project => tr("Proyecto", "Project"),
         Scope::Global => tr("Global", "Global"),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Choice {
+    Move(Scope),
+    Hide,
+    Configure,
+}
+
+pub(super) struct ScopeMenu {
+    id: String,
+    at: Point<Pixels>,
+    focused: Option<Choice>,
+}
+
+impl super::Extensions {
+    pub(in crate::ui) fn scope_menu_open(&self) -> bool {
+        self.menu.is_some()
     }
 }
 
@@ -400,6 +419,7 @@ impl ReviewView {
                                 .rounded(zpx(4.))
                                 .cursor_pointer()
                                 .hover(|s| s.bg(rgb(ink::selected())))
+                                .active(|s| s.bg(rgb(ink::hover_strong())))
                                 .tooltip(move |_, cx| cx.new(|_| Hint(tip)).into())
                                 .on_click(
                                     cx.listener(move |v, _, _, cx| v.toggle_expanded(scope, cx)),
@@ -424,6 +444,18 @@ impl ReviewView {
             .min_h_0()
             .flex()
             .flex_col()
+            .child(
+                div()
+                    .flex_none()
+                    .px(zpx(10.))
+                    .pb(zpx(6.))
+                    .text_size(zpx(12.))
+                    .text_color(rgb(ink::muted()))
+                    .child(tr(
+                        "Clic para ver opciones · Arrastrá para mover",
+                        "Click for options · Drag to move",
+                    )),
+            )
             .children(lists)
             .when(self.ext.shrunk.moving(now), |el| el.child(next_frame()))
             .children(self.scope_menu(cx))
@@ -438,18 +470,77 @@ impl ReviewView {
         cx.notify();
     }
 
+    /// Enter in the search field opens the first match in the same order as the lists.
+    pub(in crate::ui) fn first_extension(&mut self, cx: &mut Context<Self>) {
+        if self.services.activation.is_none() {
+            return;
+        }
+        let first = self
+            .filtered_extensions(cx)
+            .into_iter()
+            .min_by_key(|entry| {
+                let scope = self.bucket(entry);
+                SCOPES.iter().position(|s| *s == scope)
+            });
+        if let Some(entry) = first {
+            self.select_extension(entry.id, self.ext.select.bounds().bottom_left(), cx);
+        }
+    }
+
+    pub(in crate::ui) fn select_extension(
+        &mut self,
+        id: String,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.ext.menu = Some(ScopeMenu {
+            id,
+            at,
+            focused: None,
+        });
+        cx.notify();
+    }
+
     fn movable_entry(&self, entry: Listed, cx: &mut Context<Self>) -> Stateful<Div> {
         let ids = self.scoped_ids(&entry);
         let (id, name) = (entry.id.clone(), SharedString::from(entry.name.clone()));
         let pressed = id.clone();
+        let clicked = id.clone();
+        let selected = self.ext.menu.as_ref().is_some_and(|m| m.id == id);
+        let hint = if ids.is_some() {
+            tr(
+                "Clic para elegir dónde activarla. También podés arrastrarla a otra lista.",
+                "Click to choose where to enable it or drag to another list",
+            )
+        } else {
+            tr(
+                "Siempre activa. Clic para ver opciones",
+                "Always on. Click for options",
+            )
+        };
         div()
             .id(SharedString::from(format!("movable-{id}")))
             .flex_none()
+            .role(gpui::Role::Button)
+            .aria_label(name.clone())
+            .aria_description(hint)
+            .aria_expanded(selected)
+            .cursor_pointer()
+            .border_l_2()
+            .border_color(gpui::transparent_black())
+            .when(selected, |el| {
+                el.bg(rgb(ink::selected())).border_color(rgb(ink::blue()))
+            })
+            .when(!selected, |el| el.hover(|s| s.bg(rgb(ink::hover()))))
+            .active(|s| s.bg(rgb(ink::active())))
+            .tooltip(move |_, cx| cx.new(|_| Hint(hint)).into())
+            .on_click(cx.listener(move |v, e: &gpui::ClickEvent, _, cx| {
+                v.select_extension(clicked.clone(), e.position(), cx);
+            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |v, e: &MouseDownEvent, _, cx| {
-                    v.ext.menu = Some((pressed.clone(), e.position));
-                    cx.notify();
+                    v.select_extension(pressed.clone(), e.position, cx);
                 }),
             )
             .when_some(ids, |el, ids| {
@@ -470,19 +561,17 @@ impl ReviewView {
             .child(self.listed_entry(entry, false, cx))
     }
 
-    /// The menu of a right click: where to put the extension.
-    fn scope_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let (id, at): (String, Point<Pixels>) = self.ext.menu.clone()?;
-        let entry = self
-            .listed_extensions("")
+    fn menu_extension(&self) -> Option<Listed> {
+        let menu = self.ext.menu.as_ref()?;
+        self.listed_extensions("")
             .into_iter()
-            .find(|e| e.id == id)?;
-        let current = self.bucket(&entry);
-        let mut panel = menu_panel("scope-menu").on_mouse_down_out(cx.listener(|v, _, _, cx| {
-            v.ext.menu = None;
-            cx.notify();
-        }));
-        if let Some(ids) = self.scoped_ids(&entry) {
+            .find(|e| e.id == menu.id)
+    }
+
+    fn scope_choices(&self, entry: &Listed) -> Vec<(Choice, &'static str, &'static str, bool)> {
+        let mut items = Vec::new();
+        if self.scoped_ids(entry).is_some() {
+            let current = self.standing(entry);
             let labels = [
                 ("scope-global", tr("Activar en todos", "Enable everywhere")),
                 (
@@ -492,38 +581,200 @@ impl ReviewView {
                 ("scope-off", tr("Desactivar", "Disable")),
             ];
             for (scope, (name, label)) in SCOPES.into_iter().zip(labels) {
-                let offered = scope != current && (scope != Scope::Project || self.root.is_some());
-                let mark = if scope == current { "✓ " } else { "" };
-                let ids = ids.clone();
-                panel = panel.child(menu_entry(name, format!("{mark}{label}"), offered).when(
-                    offered,
-                    |el| {
-                        el.on_click(cx.listener(move |v, _, _, cx| {
-                            v.ext.menu = None;
-                            v.place(ids.clone(), scope, cx);
-                        }))
-                    },
-                ));
+                if scope != Scope::Project || self.root.is_some() {
+                    items.push((Choice::Move(scope), name, label, scope == current));
+                }
             }
         }
-        let hidden = id.clone();
-        panel = panel.child(
-            menu_entry("scope-hide", tr("Ocultar", "Hide"), true).on_click(cx.listener(
-                move |v, _, _, cx| {
-                    v.ext.menu = None;
-                    v.toggle_unlisted(&hidden, cx);
-                },
-            )),
-        );
-        panel = panel.child(
-            menu_entry("scope-configure", tr("Configurar…", "Configure…"), true).on_click(
-                cx.listener(move |v, _, w, cx| {
-                    v.ext.menu = None;
-                    v.configure_extension(id.clone(), w, cx);
-                }),
-            ),
-        );
-        Some(context_menu(at, panel))
+        items.push((Choice::Hide, "scope-hide", tr("Ocultar", "Hide"), false));
+        items.push((
+            Choice::Configure,
+            "scope-configure",
+            tr("Configurar…", "Configure…"),
+            false,
+        ));
+        items
+    }
+
+    fn choose_extension(
+        &mut self,
+        entry: &Listed,
+        choice: Choice,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ext.menu = None;
+        match choice {
+            Choice::Move(scope) => {
+                if let Some(ids) = self.scoped_ids(entry) {
+                    self.place(ids, scope, cx);
+                }
+            }
+            Choice::Hide => self.toggle_unlisted(&entry.id, cx),
+            Choice::Configure => self.configure_extension(entry.id.clone(), w, cx),
+        }
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn scope_menu_key(
+        &mut self,
+        key: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.menu_extension() else {
+            self.ext.menu = None;
+            cx.notify();
+            return;
+        };
+        let choices = self.scope_choices(&entry);
+        let mut enabled = choices
+            .into_iter()
+            .filter_map(|(choice, _, _, current)| (!current).then_some(choice));
+        let Some(menu) = &mut self.ext.menu else {
+            return;
+        };
+        match key {
+            "escape" => self.ext.menu = None,
+            "up" | "down" => {
+                let mut order: Vec<_> = enabled.collect();
+                if key == "up" {
+                    order.reverse();
+                }
+                let next = order
+                    .iter()
+                    .position(|c| Some(*c) == menu.focused)
+                    .map_or(0, |i| i + 1);
+                menu.focused = order.get(next).or(order.first()).copied();
+            }
+            "enter" => {
+                if let Some(choice) = menu.focused.filter(|c| enabled.any(|a| a == *c)) {
+                    self.choose_extension(&entry, choice, w, cx);
+                }
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    fn scope_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let menu = self.ext.menu.as_ref()?;
+        let entry = self.menu_extension()?;
+        let logo = match brand_mark(&entry.id) {
+            Some(mark) => mark.into_any_element(),
+            None => sized_icon(Icon::Extensions, ink::muted(), 1.25),
+        };
+        let header = row()
+            .px(zpx(12.))
+            .py(zpx(10.))
+            .gap(zpx(9.))
+            .rounded_t(zpx(5.))
+            .bg(rgb(ink::raised()))
+            .border_b_1()
+            .border_color(rgb(ink::line()))
+            .child(div().flex_none().child(logo))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(zpx(14.))
+                    .text_color(rgb(ink::white()))
+                    .font_weight(FontWeight::BOLD)
+                    .child(entry.name.clone()),
+            );
+        let mut panel = menu_panel("scope-menu")
+            .pt_0()
+            .w(zpx(248.))
+            .role(gpui::Role::Menu)
+            .aria_label(entry.name.clone())
+            .on_mouse_down_out(cx.listener(|v, _, _, cx| {
+                v.ext.menu = None;
+                cx.notify();
+            }))
+            .child(header);
+        let choices = self.scope_choices(&entry);
+        let has_scopes = choices.iter().any(|item| matches!(item.0, Choice::Move(_)));
+        if has_scopes {
+            panel = panel.child(
+                div()
+                    .px(zpx(14.))
+                    .pt(zpx(10.))
+                    .pb(zpx(4.))
+                    .text_size(zpx(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(ink::muted()))
+                    .child(tr("ACTIVACIÓN", "ACTIVATION")),
+            );
+        } else {
+            panel = panel.child(
+                row()
+                    .px(zpx(14.))
+                    .py(zpx(8.))
+                    .gap(zpx(8.))
+                    .text_color(rgb(ink::muted()))
+                    .child(icon(Icon::Lock, ink::muted()))
+                    .child(tr("Siempre activa", "Always on")),
+            );
+        }
+        for (choice, name, label, current) in choices {
+            if choice == Choice::Hide {
+                panel = panel.child(
+                    div()
+                        .my(zpx(4.))
+                        .mx(zpx(12.))
+                        .h(zpx(1.))
+                        .bg(rgb(ink::line())),
+                );
+            }
+            let item = row()
+                .id(name)
+                .mx(zpx(5.))
+                .px(zpx(9.))
+                .py(zpx(6.))
+                .gap(zpx(8.))
+                .rounded(zpx(4.))
+                .text_color(rgb(ink::white()))
+                .aria_label(label);
+            let item = match choice {
+                Choice::Move(_) => item
+                    .role(gpui::Role::MenuItemRadio)
+                    .aria_toggled(if current {
+                        gpui::Toggled::True
+                    } else {
+                        gpui::Toggled::False
+                    })
+                    .child(div().flex_1().child(label))
+                    .when(current, |el| {
+                        el.bg(rgb(ink::selected()))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(icon(Icon::Check, ink::blue()))
+                    }),
+                Choice::Hide | Choice::Configure => {
+                    let mark = if choice == Choice::Hide {
+                        Icon::EyeOff
+                    } else {
+                        Icon::Settings
+                    };
+                    item.role(gpui::Role::MenuItem)
+                        .child(icon(mark, ink::muted()))
+                        .child(label)
+                }
+            };
+            panel = panel.child(
+                item.when(menu.focused == Some(choice), |el| el.bg(rgb(ink::active())))
+                    .when(!current, |el| {
+                        el.cursor_pointer()
+                            .hover(|s| s.bg(rgb(ink::active())))
+                            .active(|s| s.bg(rgb(ink::hover_strong())))
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                if let Some(entry) = v.menu_extension() {
+                                    v.choose_extension(&entry, choice, w, cx);
+                                }
+                            }))
+                    }),
+            );
+        }
+        Some(context_menu(menu.at, panel))
     }
 }
 

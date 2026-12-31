@@ -413,6 +413,7 @@ impl ReviewView {
             .border_color(rgb(ink::line()))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(ink::selected())))
+            .active(|s| s.bg(rgb(ink::hover_strong())))
             .child(icon(Icon::Terminal, ink::muted()))
             .on_click(cx.listener(|v, _, w, cx| v.toggle_dock(w, cx)))
     }
@@ -436,6 +437,7 @@ pub(in crate::ui) fn tool_button(
         .border_color(rgb(ink::line()))
         .cursor_pointer()
         .hover(|s| s.bg(rgb(ink::selected())))
+        .active(|s| s.bg(rgb(ink::hover_strong())))
         .tooltip(move |_, cx| cx.new(|_| Hint(label)).into())
         .child(icon(mark, color))
 }
@@ -457,6 +459,7 @@ pub(in crate::ui) fn footer_button(
         .border_color(rgb(ink::line()))
         .cursor_pointer()
         .hover(|s| s.bg(rgb(ink::selected())))
+        .active(|s| s.bg(rgb(ink::hover_strong())))
         .text_color(rgb(ink::text()))
         .child(icon(mark, color))
         .child(label.into())

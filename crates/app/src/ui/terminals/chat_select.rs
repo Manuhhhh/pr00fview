@@ -66,6 +66,17 @@ impl Marked {
         self.dragging = true;
     }
 
+    fn release(&mut self, spot: Spot, links: &[(Range<usize>, String)]) -> Option<Pointed> {
+        if !std::mem::take(&mut self.dragging) || self.ends != Some((spot, spot)) {
+            return None;
+        }
+        let (_, link) = links.iter().find(|(range, _)| range.contains(&spot.2))?;
+        match pointed_in(link, 0)? {
+            file @ Pointed::Path { .. } => Some(file),
+            Pointed::Url(_) => None,
+        }
+    }
+
     fn drag(&mut self, key: (usize, usize), at: usize) {
         if let Some((_, head)) = &mut self.ends
             && self.dragging
@@ -141,6 +152,9 @@ impl ReviewView {
         let text = StyledText::new(content.clone()).with_highlights(styles);
         let (pressed, dragged) = (text.layout().clone(), text.layout().clone());
         let (down, moved, up) = (view.clone(), view.clone(), view.clone());
+        let released = text.layout().clone();
+        let targets = std::rc::Rc::new(links);
+        let links = targets.clone();
         let dragging = view.clone();
         let (out, left) = (view.clone(), view.clone());
         let (hovered, shown) = (text.layout().clone(), content.clone());
@@ -187,12 +201,36 @@ impl ReviewView {
                     });
                 }
             })
-            .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-                up.update(cx, |v, _| v.terminals.talks.marked.dragging = false);
+            .on_mouse_up(MouseButton::Left, move |e, _, cx| {
+                up.update(cx, |v, cx| {
+                    let marked = &mut v.terminals.talks.marked;
+                    let held = e.modifiers;
+                    if !held.control
+                        && !held.platform
+                        && !held.alt
+                        && e.click_count == 1
+                        && let Ok(at) = released.index_for_position(e.position)
+                        && let Some(Pointed::Path { path, line }) =
+                            marked.release((key.0, key.1, at), &targets)
+                    {
+                        v.open_chat_file(path, line, cx);
+                    } else {
+                        marked.dragging = false;
+                    }
+                });
             })
             // A release away from any text ends the drag too.
             .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
-                out.update(cx, |v, _| v.terminals.talks.marked.dragging = false);
+                out.update(cx, |v, _| {
+                    let marked = &mut v.terminals.talks.marked;
+                    // Every other paragraph also gets this event before mouse-up.
+                    if marked
+                        .ends
+                        .is_some_and(|(start, _)| (start.0, start.1) == key)
+                    {
+                        marked.dragging = false;
+                    }
+                });
             })
             .on_hover(move |over, _, cx| {
                 if !over {
@@ -208,6 +246,27 @@ impl ReviewView {
         let mut all = self.terminals.sessions.all().iter();
         let session = all.find(|s| s.tabs.iter().any(|t| t.id == tab.id))?;
         Some(session.cwd.clone())
+    }
+
+    fn open_chat_file(&mut self, path: String, line: Option<usize>, cx: &mut Context<Self>) {
+        let Some(folder) = self.chat_folder() else {
+            return;
+        };
+        let tab = self.terminals.current_tab().map(|tab| tab.id);
+        let job = cx
+            .background_executor()
+            .spawn(async move { existing(&path, Some(&folder)).filter(|file| file.is_file()) });
+        cx.spawn(async move |this, cx| {
+            if let Some(file) = job.await {
+                this.update(cx, |v, cx| {
+                    if v.terminals.current_tab().map(|t| t.id) == tab {
+                        v.open_linked(file, line, cx);
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// Ctrl+press opens the path or address under the pointer and Alt+press shows where a
@@ -335,6 +394,29 @@ mod tests {
         marked.press((1, 1), 3, None);
         marked.drag((0, 0), 6);
         assert_eq!(marked.text().as_deref(), Some("one\nthen this\nand"));
+    }
+
+    #[test]
+    fn a_plain_click_follows_a_file_citation_but_selecting_text_does_not() {
+        let mut marked = painted();
+        let links = [(0..5, "odd/tasks/extensions-audit.md:12".into())];
+        marked.press((0, 0), 2, None);
+        assert_eq!(
+            marked.release((0, 0, 2), &links),
+            Some(Pointed::Path {
+                path: "odd/tasks/extensions-audit.md".into(),
+                line: Some(12),
+            })
+        );
+        marked.press((0, 0), 2, None);
+        marked.drag((0, 0), 4);
+        assert_eq!(marked.release((0, 0, 4), &links), None);
+        assert_eq!(marked.text().as_deref(), Some("rs"));
+        marked.press((0, 0), 6, None);
+        assert_eq!(marked.release((0, 0, 6), &links), None);
+        marked.press((0, 0), 2, None);
+        let web = [(0..5, "https://example.org".into())];
+        assert_eq!(marked.release((0, 0, 2), &web), None);
     }
 
     #[test]

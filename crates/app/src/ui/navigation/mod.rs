@@ -1033,6 +1033,7 @@ impl ReviewView {
             || self.terminals.closing.is_some()
             || self.terminals.to_worker.is_some()
             || self.worktrees.open.is_some()
+            || self.ext.scope_menu_open()
             || self.menus_open()
             || self.nav.quick.is_some()
             || self.nav.preview.is_some()
@@ -1077,6 +1078,14 @@ impl ReviewView {
                 window.prevent_default();
                 cx.stop_propagation();
             }
+            return;
+        }
+        if self.ext.scope_menu_open() {
+            if !typed.modifiers.modified() {
+                self.scope_menu_key(&typed.key, window, cx);
+            }
+            window.prevent_default();
+            cx.stop_propagation();
             return;
         }
         // Opening from the keyboard: Shift+Enter asks for a new window.
@@ -1345,6 +1354,7 @@ impl ReviewView {
                             self.select(i, View::Both, cx);
                         }
                     }
+                    Field::Extensions => self.first_extension(cx),
                     Field::Commit => self.commit_staged(cx),
                     Field::Branch => self.create_pull_branch(cx),
                     Field::PrBase => self.prepare_pull(cx),
@@ -1357,7 +1367,6 @@ impl ReviewView {
                     | Field::PrTitle
                     | Field::PrBody
                     | Field::Color
-                    | Field::Extensions
                     | Field::Settings
                     | Field::PaletteName
                     | Field::SoundName

@@ -183,6 +183,7 @@ pub fn plus_button(id: &'static str, hint: &'static str) -> Stateful<Div> {
         .text_color(rgb(ink::white()))
         .cursor_pointer()
         .hover(|s| s.bg(rgb(ink::hover_strong())))
+        .active(|s| s.bg(rgb(ink::active())))
         .tooltip(move |_, cx| cx.new(|_| Hint(hint)).into())
         .child("+")
 }
@@ -201,6 +202,7 @@ fn modal_button(id: &'static str, label: &'static str, strong: bool) -> Stateful
         .text_color(rgb(ink::white()))
         .cursor_pointer()
         .hover(|s| s.bg(rgb(ink::active())))
+        .active(|s| s.bg(rgb(ink::hover_strong())))
         .child(label)
 }
 
@@ -284,7 +286,9 @@ pub fn menu_entry(
         .py(zpx(5.))
         .text_color(rgb(if on { ink::white() } else { ink::muted() }))
         .when(on, |el| {
-            el.cursor_pointer().hover(|s| s.bg(rgb(ink::selected())))
+            el.cursor_pointer()
+                .hover(|s| s.bg(rgb(ink::selected())))
+                .active(|s| s.bg(rgb(ink::hover_strong())))
         })
         .child(label.into())
 }
@@ -398,6 +402,7 @@ pub fn select_box(
         .border_color(rgb(ink::border()))
         .cursor_pointer()
         .hover(|s| s.bg(rgb(ink::selected())))
+        .active(|s| s.bg(rgb(ink::hover_strong())))
         .child(div().flex_1().min_w_0().truncate().child(label))
         .child(icon(Icon::Down, ink::muted()))
         .on_click(toggle);
@@ -423,6 +428,7 @@ pub fn select_line(
         .id(id)
         .cursor_pointer()
         .hover(|s| s.bg(rgb(ink::hover())))
+        .active(|s| s.bg(rgb(ink::hover_strong())))
         .child(
             div()
                 .flex_1()
@@ -491,6 +497,7 @@ fn select_choices(
                 .text_color(rgb(ink::white()))
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(ink::selected())))
+                .active(|s| s.bg(rgb(ink::hover_strong())))
                 .child(format!("{mark}{name}"))
                 .on_click(pick),
         );
@@ -554,7 +561,9 @@ pub fn tool_button(
 ) -> Stateful<Div> {
     let color = if enabled { color } else { ink::disabled() };
     tool_frame(id, drawing, label, color).when(enabled, |el| {
-        el.cursor_pointer().hover(|s| s.bg(rgb(ink::selected())))
+        el.cursor_pointer()
+            .hover(|s| s.bg(rgb(ink::selected())))
+            .active(|s| s.bg(rgb(ink::hover_strong())))
     })
 }
 
@@ -599,6 +608,7 @@ pub fn icon_button(
         .rounded(zpx(4.))
         .cursor_pointer()
         .hover(|s| s.bg(rgb(ink::hover_strong())))
+        .active(|s| s.bg(rgb(ink::active())))
         .tooltip(move |_, cx| cx.new(|_| Hint(hint)).into())
         .child(icon(mark, color))
 }
@@ -619,7 +629,9 @@ pub fn small_button(id: impl Into<ElementId>, label: String, enabled: bool) -> S
             ink::disabled()
         }))
         .when(enabled, |el| {
-            el.cursor_pointer().hover(|s| s.bg(rgb(ink::selected())))
+            el.cursor_pointer()
+                .hover(|s| s.bg(rgb(ink::selected())))
+                .active(|s| s.bg(rgb(ink::hover_strong())))
         })
         .child(label)
 }

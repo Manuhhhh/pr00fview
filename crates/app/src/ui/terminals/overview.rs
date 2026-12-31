@@ -753,7 +753,11 @@ impl ReviewView {
                             .is_none_or(|tab| !self.terminals.sessions.is_integrated(tab.id))
                             .then(|| self.planning_control(cx)),
                     )
-                    .children(rows),
+                    .children(rows)
+                    // Scroll the last task clear of the floating card and its shadow.
+                    .when(self.commands_viewable(), |el| {
+                        el.child(div().h(zpx(16.)).flex_none())
+                    }),
             )
     }
 

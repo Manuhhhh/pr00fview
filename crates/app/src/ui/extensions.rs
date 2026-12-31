@@ -3,7 +3,7 @@ use super::preferences_view::Category as Page;
 use super::surface::{BindPanel, PanelInfo};
 use super::*;
 use crate::ui::{glide::Glide, theme::ink};
-use gpui::{MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful};
+use gpui::{MouseDownEvent, ScrollHandle, SharedString, Stateful};
 use pr00fview_core::domain::actions::Action;
 use pr00fview_core::domain::activation::{Activation, Scope};
 use pr00fview_core::{
@@ -233,8 +233,8 @@ pub(super) struct Extensions {
     pub resave: Vec<String>,
     /// The switch being dragged.
     sliding: Option<board::Sliding>,
-    /// The entry whose right-click menu is open, and where.
-    menu: Option<(String, Point<Pixels>)>,
+    /// The selected extension and its available actions.
+    menu: Option<board::ScopeMenu>,
     /// The extension whose gear was pressed: its card is marked in Settings.
     pub marked: Option<String>,
     /// The scroll of the cards in Settings.
@@ -1031,6 +1031,7 @@ impl ReviewView {
             .text_size(zpx(12.))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(ink::selected())))
+            .active(|s| s.bg(rgb(ink::hover_strong())))
             .child(label.into())
     }
 
@@ -1088,6 +1089,7 @@ impl ReviewView {
                                 .justify_center()
                                 .cursor_pointer()
                                 .hover(|s| s.bg(rgb(ink::selected())))
+                                .active(|s| s.bg(rgb(ink::hover_strong())))
                                 .on_click(
                                     cx.listener(move |v, _, _, cx| v.drop_manual_file(&id, i, cx)),
                                 )
@@ -1279,6 +1281,7 @@ impl ReviewView {
             .text_color(rgb(ink::text()))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(ink::selected())))
+            .active(|s| s.bg(rgb(ink::hover_strong())))
             .when(open, |el| el.bg(rgb(ink::selected())))
             .child(
                 div()
@@ -1320,6 +1323,7 @@ impl ReviewView {
                         .text_color(rgb(ink::white()))
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(ink::selected())))
+                        .active(|s| s.bg(rgb(ink::hover_strong())))
                         .child(format!("{mark}{}", name(&category)))
                         .on_click(cx.listener(move |v, _, _, cx| {
                             v.ext.category = category.clone();
@@ -1348,13 +1352,17 @@ impl ReviewView {
             .child(self.add_menu(cx))
     }
 
-    /// The side panel: a foldable list, each extension with a gear for its choices.
-    pub(super) fn extensions_panel(&self, cx: &mut Context<Self>) -> Div {
-        let query = self.nav.field(Field::Extensions).read(cx).text().to_owned();
-        let mut listed = self.shown_extensions(&query);
+    fn filtered_extensions(&self, cx: &App) -> Vec<Listed> {
+        let query = self.nav.field(Field::Extensions).read(cx).text();
+        let mut listed = self.shown_extensions(query);
         if let Some(category) = &self.ext.category {
             listed.retain(|e| e.categories().contains(&category.as_str()));
         }
+        listed
+    }
+
+    pub(super) fn extensions_panel(&self, cx: &mut Context<Self>) -> Div {
+        let listed = self.filtered_extensions(cx);
         // Without activation there is nothing to sort them by.
         let lists = match self.services.activation.is_some() {
             true => self.scope_lists(listed, cx),
@@ -1526,6 +1534,7 @@ impl ReviewView {
             .rounded(zpx(4.))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(ink::selected())))
+            .active(|s| s.bg(rgb(ink::hover_strong())))
             .child(icon(sign, ink::muted()))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
             .child(div().text_color(rgb(ink::muted())).child(count.to_string()))
@@ -1553,7 +1562,10 @@ impl ReviewView {
             };
             let newer = newer.clone();
             self.small_button(id, label)
-                .on_click(cx.listener(move |v, _, _, cx| v.update_extensions(&newer, cx)))
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    cx.stop_propagation();
+                    v.update_extensions(&newer, cx)
+                }))
         });
         let Listed {
             id,
@@ -1579,22 +1591,23 @@ impl ReviewView {
             (None, false) => muted(tr("local", "local").into()),
         };
         let configured = id.clone();
-        let gear =
-            (!card).then(|| {
-                row()
-                    .id(SharedString::from(format!("ext-gear-{id}")))
-                    .size(zpx(22.))
-                    .flex_none()
-                    .justify_center()
-                    .rounded(zpx(4.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(ink::selected())))
-                    .tooltip(|_, cx| cx.new(|_| Hint(tr("Configurar", "Configure"))).into())
-                    .on_click(cx.listener(move |v, _, w, cx| {
-                        v.configure_extension(configured.clone(), w, cx)
-                    }))
-                    .child(icon(Icon::Settings, ink::text()))
-            });
+        let gear = (!card).then(|| {
+            row()
+                .id(SharedString::from(format!("ext-gear-{id}")))
+                .size(zpx(22.))
+                .flex_none()
+                .justify_center()
+                .rounded(zpx(4.))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(ink::selected())))
+                .active(|s| s.bg(rgb(ink::hover_strong())))
+                .tooltip(|_, cx| cx.new(|_| Hint(tr("Configurar", "Configure"))).into())
+                .on_click(cx.listener(move |v, _, w, cx| {
+                    cx.stop_propagation();
+                    v.configure_extension(configured.clone(), w, cx)
+                }))
+                .child(icon(Icon::Settings, ink::text()))
+        });
         let hide = card.then(|| {
             let hidden = id.clone();
             let label = match settings::unlisted(&id) {
@@ -1688,6 +1701,7 @@ impl ReviewView {
                 .when(on != choice, |el| {
                     el.cursor_pointer()
                         .hover(|s| s.bg(rgb(ink::selected())))
+                        .active(|s| s.bg(rgb(ink::hover_strong())))
                         .on_click(
                             cx.listener(move |v, _, _, cx| v.set_native_enabled(&id, choice, cx)),
                         )

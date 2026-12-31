@@ -277,3 +277,46 @@ fn a_chord_with_modifiers_still_runs_from_the_profile_search() {
         assert!(v.terminals.shown || v.terminals.docked);
     });
 }
+
+#[test]
+fn escape_dismisses_the_extension_menu_without_hiding_the_entry() {
+    with_window(|v, w, cx| {
+        let id = v.shown_extensions("")[0].id.clone();
+        v.select_extension(id.clone(), Default::default(), cx);
+        assert!(v.ext.scope_menu_open());
+        press("down", v, w, cx);
+        press("escape", v, w, cx);
+        assert!(!v.ext.scope_menu_open());
+        assert!(v.shown_extensions("").iter().any(|entry| entry.id == id));
+    });
+}
+
+#[test]
+fn selecting_an_extension_waits_for_a_scope_and_skips_the_current_one() {
+    with_window(|v, w, cx| {
+        Arc::make_mut(&mut v.services).activation = Some(crate::ui::Activations {
+            load: Arc::new(|_| Default::default()),
+            set: Arc::new(|_, _, _| Ok(())),
+        });
+        let entry = v
+            .shown_extensions("")
+            .into_iter()
+            .find(|e| v.scoped_ids(e).is_some())
+            .unwrap();
+        for id in v.scoped_ids(&entry).unwrap() {
+            v.ext.activation.set(&id, Scope::Global);
+        }
+        let search = v.nav.field(Field::Extensions).clone();
+        search.update(cx, |input, cx| input.type_text(&entry.name, cx));
+        w.focus(&search.focus_handle(cx), cx);
+        press("enter", v, w, cx);
+        assert!(v.ext.scope_menu_open());
+        press("enter", v, w, cx);
+        assert!(v.ext.scope_menu_open());
+        assert_eq!(v.bucket(&entry), Scope::Global);
+        press("down", v, w, cx);
+        press("enter", v, w, cx);
+        assert_eq!(v.bucket(&entry), Scope::Project);
+        assert!(!v.ext.scope_menu_open());
+    });
+}

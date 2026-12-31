@@ -122,24 +122,22 @@ fn took(duration: Duration) -> String {
 /// What it is doing or how it last ended, with its color.
 fn state(entry: &CommandEntry, yolo: bool) -> (String, u32) {
     if let Some(run) = entry.run {
-        let elapsed = took(run.elapsed);
-        return match (run.running, run.overdue) {
-            (false, _) if entry.declaration.is_once() && !entry.declaration.approved && !yolo => {
-                (tr("Sin aprobar", "Not approved").into(), ink::amber())
-            }
-            (false, _) => (tr("En cola", "Queued").into(), ink::muted()),
-            (true, false) => (
+        if run.running {
+            let elapsed = took(run.elapsed);
+            let color = if run.overdue {
+                ink::amber()
+            } else {
+                ink::blue()
+            };
+            return (
                 localize!("Corriendo · {elapsed}", "Running · {elapsed}"),
-                ink::blue(),
-            ),
-            (true, true) => (
-                localize!(
-                    "Corriendo · {elapsed}, más de lo habitual: ¿colgado?",
-                    "Running · {elapsed}, longer than usual: hung?"
-                ),
-                ink::amber(),
-            ),
-        };
+                color,
+            );
+        }
+        if entry.declaration.is_once() && !entry.declaration.approved && !yolo {
+            return (tr("Sin aprobar", "Not approved").into(), ink::amber());
+        }
+        return (tr("En cola", "Queued").into(), ink::muted());
     }
     let approved = entry.declaration.approved;
     if !approved && !yolo {
@@ -311,6 +309,7 @@ fn revocable(entry: &CommandEntry) -> bool {
 
 /// The height of the card folded, and the least it is dragged to.
 const HEADER: f32 = 38.;
+const CARD_RADIUS: f32 = 8.;
 const LEAST: f32 = 90.;
 const FOLD: Duration = Duration::from_millis(180);
 
@@ -717,7 +716,9 @@ impl ReviewView {
     /// The tasks, and the commands in a card floating under them.
     pub(super) fn tasks_and_commands(&self, cx: &mut Context<Self>) -> Div {
         let tasks = super::ai::enabled(AiFeature::Agents).then(|| self.project_tasks(cx));
-        let commands = self.commands_viewable().then(|| self.commands_card(cx));
+        let commands = self
+            .commands_viewable()
+            .then(|| self.commands_card(tasks.is_some(), cx));
         div()
             .flex()
             .flex_col()
@@ -729,7 +730,7 @@ impl ReviewView {
 
     /// What can be run, what runs, what waits and how the others ended. Approving stays in
     /// the footer's Permissions.
-    fn commands_card(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn commands_card(&self, over_tasks: bool, cx: &mut Context<Self>) -> AnyElement {
         let card = &self.layout.commands;
         let folded = card.folded;
         let moving = card.moving();
@@ -793,6 +794,8 @@ impl ReviewView {
                 .id("commands-grip")
                 .flex_none()
                 .h(zpx(6.))
+                .mx(zpx(2.))
+                .rounded_t(zpx(6.))
                 .cursor_row_resize()
                 .hover(|s| s.bg(rgb(ink::hover_strong())))
                 .on_mouse_down(
@@ -828,7 +831,10 @@ impl ReviewView {
                 el.h(gpui::px(height))
             })
             .m(zpx(8.))
-            .rounded(zpx(8.))
+            // Let the scrolling tasks show through the two curved corners.
+            .when(over_tasks, |el| el.mt(-zpx(CARD_RADIUS)))
+            .occlude()
+            .rounded(zpx(CARD_RADIUS))
             .border_1()
             .border_color(rgb(ink::border()))
             .bg(rgb(ink::raised()))
@@ -1102,12 +1108,27 @@ impl ReviewView {
                             .text_color(rgb(ink::white()))
                             .child(declared.label.clone()),
                     )
-                    .child(div().flex_none().text_color(rgb(color)).child(said))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(color))
+                            .child(said),
+                    )
                     .children(stop)
                     .when(reusable && !editing, |el| {
                         el.child(self.args_button(declared, cx))
                     })
                     .children(again),
+            )
+            .when(
+                entry.run.is_some_and(|run| run.running && run.overdue),
+                |el| {
+                    el.child(div().text_color(rgb(color)).child(tr(
+                        "Más de lo habitual: ¿colgado?",
+                        "Longer than usual: hung?",
+                    )))
+                },
             )
             .child(muted(crate::commands::summary(&declared.command)).truncate())
             .when(editing, |el| {
@@ -1441,6 +1462,14 @@ mod tests {
             log: None,
             tabs: None,
         };
+        // The delay warning must not widen the header and push Stop off the card.
+        let mut active = entry(true, None, Some(true));
+        let progress = active.run.as_mut().unwrap();
+        progress.elapsed = Duration::from_secs(91);
+        let header = state(&active, false).0;
+        active.run.as_mut().unwrap().overdue = true;
+        assert_eq!(state(&active, false), (header, ink::amber()));
+
         let passed = Some(Outcome::Passed(Duration::ZERO));
         assert_eq!(phase(&entry(true, None, Some(true))), Some(0));
         assert_eq!(phase(&entry(true, passed, Some(false))), Some(1));
@@ -1477,5 +1506,42 @@ mod tests {
         assert_eq!(state(&passed, true).1, ink::green());
         assert_eq!(Mark::of(&entry(None), true), None);
         assert_eq!(state(&entry(None), true).0, "YOLO");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tasks_scroll_behind_the_rounded_top_of_the_commands_card() {
+        use gpui::{Bounds, Pixels};
+        use std::{cell::RefCell, rc::Rc};
+
+        struct Panel(Rc<RefCell<Vec<Bounds<Pixels>>>>);
+
+        impl gpui::Render for Panel {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let seen = self.0.clone();
+                let view = cx
+                    .new(|cx| crate::ui::editor_regressions::plain_view(Path::new("demo"), "", cx));
+                let panel = view.update(cx, |v, cx| v.tasks_and_commands(cx));
+                div().flex().w(zpx(300.)).h(zpx(400.)).child(
+                    panel.on_children_prepainted(move |bounds, _, _| *seen.borrow_mut() = bounds),
+                )
+            }
+        }
+
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let drawn = seen.clone();
+        gpui_platform::headless().run(move |cx| {
+            let open = cx.open_window(Default::default(), |_, cx| cx.new(|_| Panel(drawn)));
+            cx.spawn(async move |cx| {
+                open.await.expect("window");
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        let bounds = seen.borrow();
+        let [tasks, card] = bounds.as_slice() else {
+            panic!("missing panel: {bounds:?}")
+        };
+        assert!(tasks.bottom() >= card.top() + zpx(8.), "{bounds:?}");
     }
 }
