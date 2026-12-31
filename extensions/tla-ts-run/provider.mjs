@@ -160,6 +160,8 @@ function run({ root, file, tests }) {
     const start = lines.findIndex((line) => VIOLATED.test(line))
     const end = lines.findIndex((line, at) => at > start && /^(\d+ states generated|Finished in )/.test(line))
     const detail = clipped(lines.slice(start, end < 0 ? undefined : end).join('\n'), 20_000)
+    if (readFileSync(path, 'utf8') !== before)
+      return { results: [], failed: true, warnings: ['The model changed during the check', detail] }
     const known = asked.has(key)
     return {
       results: known ? [{ key, status: 'failed', detail }] : [],

@@ -6,15 +6,20 @@ import { join } from 'node:path'
 import { run } from 'node:test'
 
 function discover({ files }) {
-  const call = /^\s*(?:test|it)(?:\.\w+)?\(\s*(['"])((?:\\.|(?!\1).)*)\1/
+  const call = /^\s*(?:test|it)(?:\.\w+)?\(\s*(['"])((?:\\(?:x[\da-fA-F]{2}|[\\'"])|(?!\1)[^\\])*)\1\s*[,)]/
   const declarations = []
   for (const { path, text } of files) {
     text.split('\n').forEach((line, index) => {
-      const name = line.match(call)?.[2]
-      if (name) declarations.push({ path, key: name, label: name, line: index + 1 })
+      const raw = line.match(call)?.[2]
+      if (!raw) return
+      // Events use the value of the string. Never match an undecoded escape as a name.
+      const name = raw.replace(/\\(x[\da-fA-F]{2}|.)/g, (_, escape) =>
+        escape.length === 1 ? escape : String.fromCharCode(parseInt(escape.slice(1), 16)),
+      )
+      declarations.push({ path, key: name, label: name, line: index + 1 })
     })
   }
-  return { declarations, warnings: ['Only literal names on the line of the call are listed.'] }
+  return { declarations, warnings: ['Only literal names on the call line with supported escapes are listed.'] }
 }
 
 // It starts in the workspace. A failed test is a result, not a failure of this program.
