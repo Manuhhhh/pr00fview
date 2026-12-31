@@ -19,6 +19,7 @@ use pr00fview_core::{
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{collections::HashSet, path::PathBuf, rc::Rc, sync::Arc};
 
+mod compact;
 mod composer;
 mod menus;
 use menus::Opened;
@@ -83,6 +84,8 @@ pub(in crate::ui) struct Talks {
     armed: Option<(u64, Instant)>,
     /// The tab whose Compact was clicked once, and when: a second click compacts.
     compact_asked: Option<(u64, Instant)>,
+    /// Session, rewind count and prompt index last attempted in each tab.
+    compact_attempts: HashMap<u64, (Option<String>, u64, usize)>,
     /// By tab: how often the queue had been taken back when it was asked back again.
     editing: HashMap<u64, u64>,
     pub(super) asking: super::chat_asks::Asking,
@@ -571,7 +574,16 @@ impl ReviewView {
             talks.wheel = None;
         }
         let working = conversation.phase == Phase::Working;
-        self.terminals.talks.shown = Some((tab, conversation));
+        let auto = !other
+            && self
+                .terminals
+                .sessions
+                .integrated_agent(tab)
+                .is_some_and(|agent| talks.should_compact(tab, agent, &conversation));
+        talks.shown = Some((tab, conversation));
+        if auto {
+            self.send_compact(tab);
+        }
         self.read_messages(cx);
         if working || !self.chat_idle() {
             self.tick_chat(cx);
@@ -672,9 +684,7 @@ impl ReviewView {
     pub(in crate::ui) fn compact_click(&mut self, tab: u64, cx: &mut Context<Self>) {
         if self.asks_to_compact(tab) {
             self.forget_compact(cx);
-            let text = "/compact".into();
-            let compact = AgentCommand::Prompt { tab, text };
-            self.terminals.command(Command::Agent(compact));
+            self.send_compact(tab);
             return;
         }
         let asked = (tab, Instant::now());

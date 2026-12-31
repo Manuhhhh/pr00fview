@@ -1,5 +1,5 @@
 //! Settings: the categories in the side bar, with a search, and the page of the chosen one.
-use super::ai::For;
+use super::ai::{self, For};
 use super::slider::Slider;
 use gpui::{Context, Div, FontWeight, SharedString, Stateful, div, prelude::*, rgb};
 use pr00fview_core::domain::agent::AiFeature;
@@ -78,6 +78,7 @@ pub(super) enum Setting {
     ReducedMotion,
     Experience,
     DefaultAgent,
+    Autocompact,
     AiSpawn,
     AiClose,
     AiNotify,
@@ -91,7 +92,7 @@ pub(super) enum Setting {
 }
 
 impl Setting {
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 24] = [
         Self::Language,
         Self::SessionsView,
         Self::HiddenFiles,
@@ -105,6 +106,7 @@ impl Setting {
         Self::ReducedMotion,
         Self::Experience,
         Self::DefaultAgent,
+        Self::Autocompact,
         Self::AiSpawn,
         Self::AiClose,
         Self::AiNotify,
@@ -127,6 +129,7 @@ impl Setting {
             Self::Zoom | Self::HighContrast | Self::ReducedMotion => Category::Accessibility,
             Self::Experience
             | Self::DefaultAgent
+            | Self::Autocompact
             | Self::AiSpawn
             | Self::AiClose
             | Self::AiNotify
@@ -154,6 +157,7 @@ impl Setting {
             Self::Zoom => tr("Tamaño de todo (zoom)", "Size of everything (zoom)"),
             Self::HighContrast => tr("Alto contraste", "High contrast"),
             Self::ReducedMotion => tr("Reducir movimiento", "Reduce motion"),
+            Self::Autocompact => tr("Compactación automática", "Automatic compaction"),
             Self::DefaultAgent => tr("Agente por defecto", "Default agent"),
             Self::AiSpawn => tr("Abrir subagentes", "Open workers"),
             Self::AiClose => tr("Cerrar subagentes", "Close workers"),
@@ -221,6 +225,10 @@ impl Setting {
                 "Los paneles aparecen de una, sin deslizarse ni girar.",
                 "Panels appear at once, without sliding or spinning.",
             ),
+            Self::Autocompact => tr(
+                "En chats integrados compatibles, compactar al terminar un turno si se alcanzó este porcentaje de la ventana de contexto.",
+                "In supported integrated chats, compact after a turn when this much of the context window is in use.",
+            ),
             Self::DefaultAgent => tr(
                 "El modo también se aplica a los agentes del botón +. Volvé a elegir el agente para abrir solo la terminal.",
                 "The mode also applies to agents on the + button. Select the agent again to open just the shell.",
@@ -287,6 +295,7 @@ impl Setting {
             Self::Zoom => "zoom escala scale grande big letra vista",
             Self::HighContrast => "contraste contrast vision visión leer",
             Self::ReducedMotion => "movimiento motion animacion animación animation mareo",
+            Self::Autocompact => "autocompact compactar contexto context tokens porcentaje percent",
             Self::DefaultAgent => {
                 "ia ai agente agent sesion sesión session default terminal menú menu plus integrado integrated acp codex claude opencode antigravity pi"
             }
@@ -343,7 +352,11 @@ pub(super) fn segments(children: Vec<Stateful<Div>>) -> Div {
         .children(children)
 }
 
-pub(super) fn segment(id: &'static str, name: &'static str, selected: bool) -> Stateful<Div> {
+pub(super) fn segment(
+    id: impl Into<gpui::ElementId>,
+    name: impl Into<SharedString>,
+    selected: bool,
+) -> Stateful<Div> {
     div()
         .id(id)
         .px(zpx(12.))
@@ -355,7 +368,7 @@ pub(super) fn segment(id: &'static str, name: &'static str, selected: bool) -> S
         .when(!selected, |el| {
             el.cursor_pointer().hover(|s| s.bg(rgb(ink::selected())))
         })
-        .child(name)
+        .child(name.into())
 }
 
 impl ReviewView {
@@ -609,6 +622,7 @@ impl ReviewView {
             Setting::AiSpawn => Some(self.feature_switch(AiFeature::Spawn, cx)),
             Setting::AiClose => Some(self.feature_switch(AiFeature::Close, cx)),
             Setting::AiNotify => Some(self.feature_switch(AiFeature::Notify, cx)),
+            Setting::Autocompact => Some(self.autocompact_choice(cx)),
             Setting::Hearing => Some(self.hearing_choice(cx)),
             _ => None,
         };
@@ -639,6 +653,34 @@ impl ReviewView {
             Setting::Keys => card.child(self.key_settings(cx)),
             _ => card,
         }
+    }
+
+    fn autocompact_choice(&self, cx: &mut Context<Self>) -> Div {
+        let choices = std::iter::once(None).chain(ai::PERCENTAGES.map(Some));
+        segments(
+            choices
+                .map(|value| {
+                    let stored = value.unwrap_or_default().to_string();
+                    let label = match value {
+                        None => tr("Desactivada", "Off").to_owned(),
+                        Some(percent) => format!("{percent}%"),
+                    };
+                    let selected = ai::autocompact() == value;
+                    segment(
+                        ("autocompact", value.unwrap_or_default() as usize),
+                        label,
+                        selected,
+                    )
+                    .when(!selected, |el| {
+                        el.on_click(cx.listener(move |v, _, _, cx| {
+                            ai::set_autocompact(&stored);
+                            v.persist(ai::AUTOCOMPACT, stored.clone(), cx);
+                            cx.notify();
+                        }))
+                    })
+                })
+                .collect(),
+        )
     }
 
     fn language_choice(&self, cx: &mut Context<Self>) -> Div {

@@ -2840,6 +2840,7 @@ pub fn load_preferences(stored: impl Fn(&str) -> io::Result<String>) {
     if let Ok(chosen) = stored(ai::AI_PREFERENCE) {
         ai::set_stored(&chosen);
     }
+    ai::set_autocompact(&stored(ai::AUTOCOMPACT).unwrap_or_default());
     ai::set_default_agent(&stored(ai::DEFAULT_AGENT).unwrap_or_default());
     profiles::set_stored(&stored(profiles::SELECTED).unwrap_or_default());
     welcome::set_stored(stored(welcome::FRONT).ok().as_deref());
