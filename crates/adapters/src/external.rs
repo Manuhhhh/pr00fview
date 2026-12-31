@@ -1042,8 +1042,9 @@ fn answered(bytes: &[u8]) -> Result<Value, String> {
             "answered with another protocol, expected {VERSION}"
         ));
     }
-    match value["error"].as_str() {
-        Some(error) => Err(error.to_owned()),
+    match value.get("error") {
+        Some(Value::String(error)) => Err(error.clone()),
+        Some(_) => Err("invalid answer: error must be a string".into()),
         None => Ok(value),
     }
 }

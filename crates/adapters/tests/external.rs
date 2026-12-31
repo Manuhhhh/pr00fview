@@ -447,6 +447,13 @@ fn one_wrong_result_rejects_all_of_them() {
         assert!(error.contains(expected), "{results}: {error}");
     }
     let answer = r#"{"protocol":1,"results":[{"key":"one","status":"passed"}]}"#;
+    let run = |reply: &str| {
+        Setup::running(&format!("cat > request.json; echo '{reply}'")).run(&["one"], false)
+    };
+    assert_eq!(run(answer).unwrap().summary, "Demo tests passed");
+    let malformed = r#"{"protocol":1,"error":{},"results":[{"key":"one","status":"passed"}]}"#;
+    let error = run(malformed).unwrap_err();
+    assert!(error.contains("error must be a string"), "{error}");
     let failing = Setup::running(&format!("echo '{answer}'; exit 1"));
     assert!(failing.run(&["one"], false).unwrap_err().contains("failed"));
 }

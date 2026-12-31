@@ -75,9 +75,14 @@ fn action(value: &Value) -> Option<Action> {
         label: plain(&value["label"], MAX_LABEL)?,
         command: plain(&value["command"], MAX_COMMAND)?,
         suffixes: suffixes.filter(|s| !s.is_empty())?,
-        contains: value["contains"].as_str().map(str::to_owned),
-        in_package: value["in_package"].as_bool().unwrap_or(false),
-        project: value["project"].as_bool().unwrap_or(false),
+        contains: match value.get("contains") {
+            Some(text) => Some(text.as_str()?.to_owned()),
+            None => None,
+        },
+        in_package: value
+            .get("in_package")
+            .map_or(Some(false), Value::as_bool)?,
+        project: value.get("project").map_or(Some(false), Value::as_bool)?,
     })
 }
 
@@ -119,6 +124,29 @@ mod tests {
         assert_eq!(build.line("'a'", "cargo"), "docker build -f 'a' .");
         assert!(!build.in_package && build.handles("api/Dockerfile.dev", ""));
         assert!(!build.handles("a.rs", ""));
+    }
+
+    #[test]
+    fn mistyped_optional_fields_refuse_the_whole_file() {
+        let valid = serde_json::json!({
+            "kind": "run", "label": "Go", "command": "go", "suffixes": [".go"]
+        });
+        let mut file = serde_json::json!({"actions": [valid, valid]});
+        let actions = parse(file.to_string().as_bytes()).unwrap();
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0].contains, None);
+        assert!(!actions[0].project && !actions[0].in_package);
+
+        for (key, value) in [
+            ("contains", Value::Bool(false)),
+            ("project", Value::String("true".into())),
+            ("in_package", Value::Null),
+        ] {
+            file["actions"][1] = valid.clone();
+            file["actions"][1][key] = value;
+            let error = parse(file.to_string().as_bytes()).unwrap_err();
+            assert!(error.to_string().contains("action 2"), "{key}: {error}");
+        }
     }
 
     #[test]
