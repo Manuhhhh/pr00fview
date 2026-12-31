@@ -5,13 +5,24 @@ mod codex;
 mod pi;
 
 use super::{Order, Tell};
-use pr00fview_core::domain::{agent::Agent, session::Happened};
+use pr00fview_core::domain::{
+    agent::Agent,
+    session::{Happened, Slash},
+};
 use serde_json::Value;
 use smol::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     stream::StreamExt,
 };
 use std::{path::PathBuf, time::Duration};
+
+// Native compaction is an RPC, absent from skill and extension lists.
+fn compact_command() -> Slash {
+    Slash {
+        name: "compact".into(),
+        about: "Compact the conversation context".into(),
+    }
+}
 
 pub(super) enum Input {
     Start(PathBuf),

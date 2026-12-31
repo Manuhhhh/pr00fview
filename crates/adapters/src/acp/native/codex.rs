@@ -47,6 +47,7 @@ struct Tuning {
 
 #[derive(Default)]
 struct Turn {
+    compacting: bool,
     id: String,
     waiting: Option<String>,
     requested: Tuning,
@@ -161,6 +162,15 @@ impl Protocol for Codex {
                 {
                     return Err("Codex is not ready for a new turn".into());
                 }
+                if text == "/compact" {
+                    self.turn = Some(Turn {
+                        compacting: true,
+                        ..Turn::default()
+                    });
+                    return Ok(vec![
+                        self.call("thread/compact/start", json!({"threadId":self.thread})),
+                    ]);
+                }
                 let mut params = json!({"threadId":self.thread,"input":self.input(text)});
                 if let Some(model) = &self.chosen.model {
                     params["model"] = json!(model);
@@ -231,11 +241,9 @@ impl Codex {
     }
 
     fn steer(&mut self, text: String) -> Vec<Action> {
-        let Some(turn) = self
-            .turn
-            .as_mut()
-            .filter(|t| !t.cancelling && t.waiting.is_none() && self.steering.is_none())
-        else {
+        let Some(turn) = self.turn.as_mut().filter(|t| {
+            !t.compacting && !t.cancelling && t.waiting.is_none() && self.steering.is_none()
+        }) else {
             return vec![Action::Tell(Happened::Steered(false))];
         };
         if turn.id.is_empty() {
@@ -258,7 +266,7 @@ impl Codex {
         };
         turn.id = identifier(value)?.to_owned();
         let mut out = Vec::new();
-        if self.reverts {
+        if self.reverts && !turn.compacting {
             out.push(Action::Tell(Happened::Checkpoint(turn.id.clone())));
         }
         if turn.cancelling {
@@ -305,7 +313,10 @@ impl Codex {
             self.models.prioritize(self.initial.model.as_deref());
             out.push(self.call("skills/list", json!({"cwds":[self.cwd]})));
         } else {
-            let commands = self.skills(data.map_or(&[], Vec::as_slice));
+            let mut commands = self.skills(data.map_or(&[], Vec::as_slice));
+            if data.is_some() {
+                commands.push(super::compact_command());
+            }
             out.push(Action::Tell(Happened::Catalog {
                 commands,
                 models: self.models.list.clone(),
@@ -338,6 +349,7 @@ impl Codex {
                 if skill["enabled"] != true
                     || name.contains(char::is_whitespace)
                     || name.contains('/')
+                    || name == "compact"
                     || self.skills.contains_key(name)
                 {
                     continue;
@@ -442,6 +454,7 @@ impl Codex {
         let mut out = Vec::new();
         // An error is about the turn that was sent, not a subsequent Tune.
         if let Some(turn) = &self.turn
+            && !turn.compacting
             && turn.requested.model == self.chosen.model
         {
             let model = self.chosen.model.is_some()
@@ -513,7 +526,7 @@ impl Codex {
             return Ok(vec![Action::Tell(Happened::Rewound(done))]);
         }
         if !v["error"].is_null() {
-            if method == "turn/start" {
+            if matches!(method, "turn/start" | "thread/compact/start") {
                 return Ok(self.failed_turn(&v["error"]));
             }
             return Err(nonempty(&v["error"]["message"])
@@ -618,6 +631,16 @@ impl Codex {
         }
         if turn.id.is_empty() || p["turnId"] != turn.id {
             return Ok(vec![]);
+        }
+        if method == "thread/tokenUsage/updated" {
+            let usage = &p["tokenUsage"];
+            return Ok(super::super::context_usage(
+                usage["last"]["totalTokens"].as_u64(),
+                usage["modelContextWindow"].as_u64(),
+            )
+            .map(Action::Tell)
+            .into_iter()
+            .collect());
         }
         Ok(turn.item(method, p).map(Action::Tell).into_iter().collect())
     }
@@ -797,6 +820,54 @@ mod tests {
     }
 
     #[test]
+    fn usage_is_for_this_turn_and_uses_last_not_cumulative_tokens() {
+        let mut c = running();
+        let mut event = json!({"method":"thread/tokenUsage/updated","params":{"threadId":"th",
+            "turnId":"other","tokenUsage":{"last":{"totalTokens":42},"total":{"totalTokens":999},"modelContextWindow":500}}});
+        assert!(receive(&mut c, event.clone()).is_empty());
+        event["params"]["turnId"] = json!("t");
+        assert!(
+            matches!(&receive(&mut c,event)[..], [Action::Tell(Happened::Usage(u))] if (u.context,u.window)==(42,500))
+        );
+    }
+
+    #[test]
+    fn compact_ack_waits_for_completion_and_rejection_is_recoverable() {
+        let mut c = initialized();
+        receive(
+            &mut c,
+            json!({"id":2,"result":{"thread":{"id":"th"},"model":"m"}}),
+        );
+        receive(&mut c, json!({"id":3,"result":{"data":[]}}));
+        receive(&mut c, json!({"id":4,"result":{"data":[]}}));
+        let ask = c.handle(Input::Prompt("/compact".into())).unwrap();
+        assert!(
+            matches!(&ask[..], [Action::Send(v)] if v["method"]=="thread/compact/start" && v["params"]==json!({"threadId":"th"}))
+        );
+        assert!(receive(&mut c, json!({"id":5,"result":{}})).is_empty());
+        receive(
+            &mut c,
+            json!({"method":"turn/started","params":{"threadId":"th","turn":{"id":"t"}}}),
+        );
+        let done = receive(
+            &mut c,
+            json!({"method":"turn/completed","params":{"threadId":"th","turn":{"id":"t","status":"completed"}}}),
+        );
+        assert!(matches!(
+            &done[..],
+            [Action::Tell(Happened::Stopped { why: None })]
+        ));
+        c.handle(Input::Prompt("/compact".into())).unwrap();
+        let fail = receive(&mut c, json!({"id":6,"error":{"message":"too short"}}));
+        assert!(
+            matches!(&fail[..],[Action::Tell(Happened::Stopped{why:Some(s)})] if s=="too short")
+        );
+        assert!(
+            matches!(&c.handle(Input::Prompt("/compact more".into())).unwrap()[..],[Action::Send(v)] if v["method"]=="turn/start")
+        );
+    }
+
+    #[test]
     fn collects_all_pages_and_enabled_skills_before_ready() {
         let mut c = initialized();
         let list = receive(
@@ -832,6 +903,7 @@ mod tests {
             &mut c,
             json!({"id":5,"result":{"data":[{"cwd":"/work","skills":[
                 {"name":"check","path":"/work/check/SKILL.md","enabled":true,"description":"Check"},
+                {"name":"compact","path":"/work/compact/SKILL.md","enabled":true},
                 {"name":"disabled","path":"/work/no/SKILL.md","enabled":false}
             ]}]}}),
         );
@@ -839,7 +911,7 @@ mod tests {
             Action::Tell(Happened::Catalog{commands,models}),
             Action::Tell(Happened::Effort(Some(level))),
             Action::Tell(Happened::Steering), Action::Tell(Happened::Ready)
-        ] if commands.len()==1 && commands[0].name=="check" && models.len()==2
+        ] if commands.len()==2 && commands[1].name=="compact" && commands[0].name=="check" && models.len()==2
             && models[0].id=="active" && models[0].name=="Active"
             && models[0].efforts==["high","max"] && models[1].id=="other" && level=="high"));
         for text in ["/disabled", "/checker", "see /check"] {

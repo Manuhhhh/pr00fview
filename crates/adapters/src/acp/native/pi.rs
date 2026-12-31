@@ -16,6 +16,7 @@ struct Discovery {
 }
 
 struct PiModel {
+    window: Option<u64>,
     provider: String,
     id: String,
     choice: Model,
@@ -49,6 +50,7 @@ impl PiModel {
             }
         }
         Some(Self {
+            window: value["contextWindow"].as_u64(),
             provider: provider.into(),
             id: id.into(),
             choice: Model {
@@ -61,13 +63,14 @@ impl PiModel {
 }
 
 fn commands(data: &Value) -> Vec<Slash> {
-    data["commands"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let Some(commands) = data["commands"].as_array() else {
+        return Vec::new();
+    };
+    commands
+        .iter()
         .filter_map(|item| {
             let name = item["name"].as_str()?.trim().trim_start_matches('/');
-            if name.is_empty() || name.contains(char::is_whitespace) {
+            if name == "compact" || name.is_empty() || name.contains(char::is_whitespace) {
                 return None;
             }
             Some(Slash {
@@ -75,6 +78,7 @@ fn commands(data: &Value) -> Vec<Slash> {
                 about: item["description"].as_str().unwrap_or_default().into(),
             })
         })
+        .chain(std::iter::once(super::compact_command()))
         .collect()
 }
 
@@ -112,6 +116,7 @@ pub(super) struct Pi {
     waiting: Option<String>,
     turn: u64,
     prompt_id: String,
+    compacting: bool,
     next_steer: u64,
     // Pi may acknowledge a steer after settlement. Only its response can
     // tell the service whether to recover the message for the next turn.
@@ -236,6 +241,7 @@ impl Pi {
                 .iter()
                 .position(|m| m.choice.id == current.choice.id)
             {
+                self.models[i].window = current.window.or(self.models[i].window);
                 self.models[..=i].rotate_right(1);
             } else {
                 self.models.insert(0, current);
@@ -302,6 +308,11 @@ impl Pi {
             self.turn += 1;
             self.prompt_id = self.turn.to_string();
             self.running = true;
+            self.compacting = text == "/compact";
+            if self.compacting {
+                out.push(Action::Send(json!({"id":self.prompt_id,"type":"compact"})));
+                return;
+            }
             self.message += 1;
             self.streamed = 0;
             self.failure = None;
@@ -324,7 +335,12 @@ impl Pi {
         match (&self.changing, frame["command"].as_str()) {
             (Some(Change::Model(id)), Some("set_model")) => {
                 let applied = PiModel::parse(&frame["data"]);
-                if success && applied.is_none_or(|m| m.choice.id == *id) {
+                if success && applied.as_ref().is_none_or(|m| m.choice.id == *id) {
+                    if let Some(window) = applied.and_then(|m| m.window)
+                        && let Some(model) = self.models.iter_mut().find(|m| m.choice.id == *id)
+                    {
+                        model.window = Some(window);
+                    }
                     self.current = Some(id.clone());
                     if self
                         .effort
@@ -373,6 +389,7 @@ impl Pi {
 
     fn finish(&mut self, why: Option<String>, out: &mut Vec<Action>) {
         self.running = false;
+        self.compacting = false;
         self.aborting = false;
         self.pending.clear();
         out.push(Action::Tell(Happened::Stopped { why }));
@@ -459,7 +476,17 @@ impl Pi {
                     self.report_effort(out);
                 }
             }
-            Some("prompt") if self.running && !self.aborting && frame["id"] == self.prompt_id => {
+            Some("compact")
+                if self.compacting && !self.aborting && frame["id"] == self.prompt_id =>
+            {
+                self.finish((!success).then(error), out);
+            }
+            Some("prompt")
+                if self.running
+                    && !self.compacting
+                    && !self.aborting
+                    && frame["id"] == self.prompt_id =>
+            {
                 if !success {
                     self.finish(Some(error()), out);
                 } else if frame["data"]["disposition"] == "handled" {
@@ -588,7 +615,7 @@ impl Pi {
         match frame["type"].as_str() {
             Some("response") => self.response(frame, out)?,
             Some("extension_ui_request") => self.dialog(frame, out)?,
-            _ if !self.running || self.aborting => {}
+            _ if !self.running || self.compacting || self.aborting => {}
             Some("message_update") if update["type"] == "text_delta" => {
                 self.say(
                     update["delta"]
@@ -605,6 +632,22 @@ impl Pi {
                 ));
             }
             Some("message_end") if message["role"] == "assistant" => {
+                // Usage belongs to this assistant response, not the session total.
+                let window = self
+                    .models
+                    .iter()
+                    .find(|m| {
+                        let current = self.current.as_ref() == Some(&m.choice.id);
+                        (message["provider"] == m.provider
+                            || (current && message["provider"].is_null()))
+                            && (message["model"] == m.id || (current && message["model"].is_null()))
+                    })
+                    .and_then(|m| m.window);
+                if let Some(event) =
+                    super::super::context_usage(message["usage"]["totalTokens"].as_u64(), window)
+                {
+                    out.push(Action::Tell(event));
+                }
                 // Pi repeats the final text in the message. Some responses have no deltas.
                 let text = super::history_text(&message["content"]);
                 if let Some(rest) = text.get(self.streamed..) {
@@ -680,7 +723,10 @@ impl Protocol for Pi {
             }
             Input::Prompt(text) => self.waiting = Some(text),
             Input::Steer(text)
-                if self.running && !self.aborting && self.pending_steer.is_none() =>
+                if self.running
+                    && !self.compacting
+                    && !self.aborting
+                    && self.pending_steer.is_none() =>
             {
                 self.next_steer += 1;
                 let id = format!("steer-{}", self.next_steer);
@@ -750,6 +796,44 @@ mod tests {
     }
 
     #[test]
+    fn compact_only_finishes_on_its_reply_and_reports_errors() {
+        let mut pi = Pi::default();
+        discover(&mut pi);
+        let ask = pi.handle(Input::Prompt("/compact".into())).unwrap();
+        assert!(matches!(&ask[..],[Action::Send(v)] if v==&json!({"type":"compact","id":"1"})));
+        assert!(frame(&mut pi, json!({"type":"agent_settled"})).is_empty());
+        assert!(response(&mut pi, "old", "compact", Value::Null).is_empty());
+        assert!(matches!(
+            &response(&mut pi, "1", "compact", json!({}))[..],
+            [Action::Tell(Happened::Stopped { why: None })]
+        ));
+        pi.handle(Input::Prompt("/compact".into())).unwrap();
+        let fail = frame(
+            &mut pi,
+            json!({"type":"response","command":"compact","id":"2","success":false,"error":"too short"}),
+        );
+        assert!(
+            matches!(&fail[..],[Action::Tell(Happened::Stopped{why:Some(s)})] if s=="too short")
+        );
+    }
+
+    #[test]
+    fn last_assistant_usage_matches_its_model_window() {
+        let mut pi = Pi::default();
+        discover(&mut pi);
+        pi.handle(Input::Prompt("hello".into())).unwrap();
+        let unknown = json!({"type":"message_end","message":{"role":"assistant","provider":"other","model":"org/one","usage":{"totalTokens":42}}});
+        assert!(frame(&mut pi, unknown).is_empty());
+        let actions = frame(
+            &mut pi,
+            json!({"type":"message_end","message":{"role":"assistant","provider":"b","model":"org/one","usage":{"totalTokens":42}}}),
+        );
+        assert!(
+            matches!(&actions[..],[Action::Tell(Happened::Usage(u))] if (u.context,u.window)==(42,500))
+        );
+    }
+
+    #[test]
     fn restore_chats_never_continues_a_cancelled_pi_switch() {
         let mut pi = Pi::new(Some("/saved.jsonl"));
         let sent = pi.handle(Input::Start(Default::default())).unwrap();
@@ -765,7 +849,7 @@ mod tests {
 
     fn discover(pi: &mut Pi) {
         pi.handle(Input::Start(Default::default())).unwrap();
-        let current = json!({"provider":"b","id":"org/one","name":"One","reasoning":true,
+        let current = json!({"provider":"b","id":"org/one","name":"One","contextWindow":500,"reasoning":true,
             "thinkingLevelMap":{"minimal":null,"xhigh":"extra"}});
         let start = response(
             pi,
@@ -785,14 +869,14 @@ mod tests {
             "commands",
             "get_commands",
             json!({"commands":[
-            {"name":"skill:review","description":"Review"}, {"name":""}, {}]}),
+            {"name":"skill:review","description":"Review"}, {"name":"compact"}, {"name":""}, {}]}),
         );
         assert!(matches!(ready.as_slice(), [
             Action::Tell(Happened::Catalog{commands,models}),
             Action::Tell(Happened::Effort(Some(level))),
             Action::Tell(Happened::Steering),
             Action::Tell(Happened::Ready)
-        ] if commands.len() == 1 && commands[0].name == "skill:review" && commands[0].about == "Review"
+        ] if commands.len() == 2 && commands[1].name == "compact" && commands[0].name == "skill:review" && commands[0].about == "Review"
             && models.len() == 3 && models[0].id == "b/org/one" && models[1].id == "a/org/one"
             && models[0].efforts == ["off","low","medium","high","xhigh"]
             && models[1].efforts.is_empty() && level == "xhigh"));

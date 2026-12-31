@@ -18,7 +18,7 @@ use agent_client_protocol::{
     },
 };
 use pr00fview_core::{
-    domain::session::{Ask, Choice, Happened, MAX_ASKS, ToolState},
+    domain::session::{Ask, Choice, Happened, MAX_ASKS, ToolState, Usage},
     ports::session::AgentSession,
 };
 use serde_json::{Value, json};
@@ -703,9 +703,19 @@ fn text(value: &Value) -> Option<String> {
     value.as_str().map(Into::into)
 }
 
+fn context_usage(context: Option<u64>, window: Option<u64>) -> Option<Happened> {
+    let window = window.filter(|n| *n > 0)?;
+    Some(Happened::Usage(Usage {
+        context: context?,
+        window,
+        ..Usage::default()
+    }))
+}
+
 /// What of an update is shown; the rest of the protocol is not used yet.
 fn read_update(update: &Value) -> Option<Happened> {
     match update["sessionUpdate"].as_str()? {
+        "usage_update" => context_usage(update["used"].as_u64(), update["size"].as_u64()),
         "user_message_chunk" => Some(Happened::Recalled(text(&update["content"]["text"])?)),
         "agent_message_chunk" => Some(Happened::Said {
             message: text(&update["messageId"]).unwrap_or_default(),
@@ -824,6 +834,16 @@ fn stop(response: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_update_requires_both_unsigned_counts() {
+        let mut update = json!({"sessionUpdate":"usage_update","used":53000,"size":200000});
+        assert!(
+            matches!(read_update(&update), Some(Happened::Usage(u)) if (u.context,u.window)==(53000,200000))
+        );
+        update["size"] = json!(-1);
+        assert!(read_update(&update).is_none());
+    }
 
     #[test]
     fn a_permission_shows_the_payload_first_and_everything_else_or_cannot_be_allowed() {
