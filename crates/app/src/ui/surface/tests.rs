@@ -1032,6 +1032,65 @@ fn a_change_on_disk_is_noticed_and_a_data_extension_moves_between_the_lists() {
 }
 
 #[test]
+fn a_replaced_extension_needs_two_new_presses_even_while_its_folder_changes() {
+    let grants = Arc::new(Mutex::new(Vec::new()));
+    let recorded = grants.clone();
+    let finished = grants.clone();
+    with_panel(
+        &Arc::default(),
+        false,
+        vec![
+            once(move |v, _, cx| {
+                v.ext.seen = [("installed/demo".into(), 1)].into();
+                v.ext.restless.insert("installed/demo".into());
+                v.set_permission("demo", true, cx);
+                assert_eq!(v.ext.confirming.as_deref(), Some("demo"));
+                // The other folder settled, so both programs are read again.
+                let recorded = recorded.clone();
+                reloading(v, &[("demo", 2), ("other", 1)], move |external| {
+                    external.panels[0].name = "Replacement".into();
+                    let recorded = recorded.clone();
+                    external.allow = Arc::new(move |_, id, allow| {
+                        recorded.lock().unwrap().push((id.to_owned(), allow));
+                        Ok(())
+                    });
+                });
+                v.reload_extensions(cx);
+            }),
+            Box::new(|v, _, _| !v.ext.reloading),
+            once(move |v, _, cx| {
+                assert_eq!(v.services.external.panels[0].name, "Replacement");
+                v.set_permission("demo", true, cx);
+                assert_eq!(v.ext.confirming.as_deref(), Some("demo"));
+                assert!(grants.lock().unwrap().is_empty());
+                v.set_permission("demo", true, cx);
+            }),
+            Box::new(move |_, _, _| *finished.lock().unwrap() == [("demo".to_owned(), true)]),
+        ],
+    );
+}
+
+#[test]
+fn switching_projects_keeps_the_extension_snapshot_until_removal_is_seen() {
+    with_panel(
+        &Arc::default(),
+        false,
+        vec![
+            once(|v, _, cx| {
+                reloading(v, &[], |external| external.panels.clear());
+                let services = Arc::get_mut(&mut v.services).unwrap();
+                services.extensions.as_mut().unwrap().seen = [("installed/demo".into(), 1)].into();
+                v.watch_extensions(cx);
+                v.enter_workspace(Some("next".into()), Vec::new(), cx);
+                assert!(demo_in(v).is_some() && v.services.external.appearances.is_empty());
+                assert!(v.ext.seen.contains_key(Path::new("installed/demo")));
+            }),
+            Box::new(|v, _, _| demo_in(v).is_none()),
+        ],
+    );
+}
+
+#[test]
 fn a_program_that_writes_in_its_folder_holds_back_only_itself() {
     let fake = Arc::new(Fake::default());
     let (meanwhile, last) = (fake.clone(), fake.clone());

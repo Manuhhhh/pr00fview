@@ -239,6 +239,8 @@ impl ReviewView {
         self.ext.adding = false;
         let input = self.nav.field(Field::ExtensionLink).clone();
         input.update(cx, |input, cx| input.clear_query(cx));
+        // A blank dialog must never accept a lookup from a previous one.
+        self.ext.link_epoch += 1;
         self.ext.linking = Some(Linking::default());
         window.focus(&input.focus_handle(cx), cx);
         cx.notify();

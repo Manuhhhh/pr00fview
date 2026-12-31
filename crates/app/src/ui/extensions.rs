@@ -284,11 +284,15 @@ pub(super) struct Extensions {
 }
 
 impl Extensions {
-    /// Forgets everything but what is of this machine, not of a project: what is being
-    /// installed and the releases found.
+    /// Keep machine-wide installation state and the snapshot of the loaded services.
     pub fn leave_project(&mut self) {
         let old = std::mem::take(self);
         *self = Self {
+            seen: old.seen,
+            off: old.off,
+            restless: old.restless,
+            // Discard loads started with the previous project's activation.
+            reload_epoch: old.reload_epoch + 1,
             linking: old.linking,
             listed_folded: old.listed_folded,
             hidden_open: old.hidden_open,

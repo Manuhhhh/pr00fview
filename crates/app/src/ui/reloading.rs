@@ -146,15 +146,9 @@ impl ReviewView {
         }
         (self.ext.seen, self.ext.off) = (loaded.stamp, loaded.off);
         self.ext.removed.clear();
-        if self
-            .ext
-            .confirming
-            .as_ref()
-            .is_some_and(|id| changed.contains(id))
-        {
-            // The second press would allow something else than the first one showed.
-            self.ext.confirming = None;
-        }
+        // The whole provider list is replaced, even for folders still being written.
+        // A first press belongs to the program shown before this reload.
+        self.ext.confirming = None;
 
         // What runs is the old program.
         for id in &changed {
