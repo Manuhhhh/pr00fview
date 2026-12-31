@@ -400,7 +400,8 @@ function readReport(report, file, asked, code, said) {
   const told = [report.numPassedTests, report.numFailedTests, report.numPendingTests, report.numTodoTests]
   if (told.join() !== Object.values(counts).join() || report.numTotalTests !== result.assertionResults.length)
     throw new Error('the counts of the Vitest report do not match its tests')
-  if (![0, 1].includes(code) || (code === 0 && (counts.failed > 0 || !report.success)))
+  const clean = counts.failed === 0 && report.success && result.status === 'passed'
+  if (![0, 1].includes(code) || (code === 0 && !clean))
     throw new Error(`the exit of Vitest (${code}) contradicts its report`)
   if (result.message) warnings.push(`${basename(file)}: ${clipped(result.message)}`)
   // An error outside the tests only shows in the exit and the text: the report may still say

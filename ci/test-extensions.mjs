@@ -24,7 +24,10 @@ function write(path, text) {
 function ask(id, request) {
   const provider = join(repository, 'extensions', id, 'provider.mjs')
   const input = JSON.stringify({ protocol: 1, root: '', ...request })
-  return JSON.parse(execFileSync(process.execPath, [provider], { cwd: workspace, input }))
+  // The Node provider starts its own test runner, which would skip a recursive run.
+  const env = { ...process.env }
+  delete env.NODE_TEST_CONTEXT
+  return JSON.parse(execFileSync(process.execPath, [provider], { cwd: workspace, input, env }))
 }
 const list = (id, path, text) => ask(id, { method: 'discover', file: path, files: [{ path, text }] })
 const run = (id, file, tests) => ask(id, { method: 'run', file, tests })
@@ -32,6 +35,22 @@ const statuses = ({ results }) => Object.fromEntries(results.map((one) => [one.k
 
 write('package.json', '{"devDependencies":{"vitest":"*"}}')
 write('other/package.json', '{}')
+
+test('Node: a passing escaped name cannot credit another declaration', () => {
+  const file = 'escaped.test.mjs'
+  const text = [
+    "import { test } from 'node:test'",
+    String.raw`test('\x41', () => { throw new Error('first failed') })`,
+    String.raw`test('\\x41', () => {})`,
+  ].join('\n')
+  write(file, text)
+  const { declarations } = list('node-test', file, text)
+  const keys = declarations.map((one) => one.key)
+  assert.deepEqual(declarations.map((one) => one.line), [2, 3])
+  const answer = run('node-test', file, keys)
+  assert.deepEqual(statuses(answer), { A: 'failed', '\\x41': 'passed' })
+  assert.deepEqual(keys, ['A', '\\x41'])
+})
 
 // ---- Vitest ----
 
@@ -193,7 +212,10 @@ test('Vitest: a repeated name gets no result and an unlisted failure is said', (
 
 test('Vitest: a report that contradicts itself is no evidence', () => {
   const good = [one('a', 'passed')]
+  const failedFile = report(good)
+  failedFile.testResults[0].status = 'failed'
   const cases = [
+    [failedFile, 0],
     [report(good, { numPassedTests: 2 }), 0],
     [report(good, { testResults: [] }), 0],
     [report([one('a', 'failed')]), 0],
@@ -220,10 +242,11 @@ test('Vitest: a file whose name another one continues is refused', () => {
 write('src/m.tla.ts', '')
 write('node_modules/tla-ts/package.json', '{"name":"tla-ts","bin":{"tla":"./cli.js"},"main":"./index.js"}')
 /** A TLA-ts that says `said`, and takes `invariants` from any model. */
-function tla(said, code, invariants) {
+function tla(said, code, invariants, edit = false) {
   write(
     'node_modules/tla-ts/cli.js',
     `if (!process.argv.includes('-noGenerateSpecTE')) process.exit(9)
+     if (${edit}) require('node:fs').appendFileSync(process.argv.at(-1), '// edited')
      process.stdout.write(${JSON.stringify(said)}); process.exitCode = ${code}`,
   )
   const config = invariants?.map((name) => `INVARIANT ${name}`).join('\n')
@@ -269,6 +292,19 @@ test('TLA-ts: the violated invariant fails with its steps and the others have no
   assert.deepEqual(statuses(answer), { [name]: 'failed' })
   assert.match(answer.results[0].detail, /State 2/)
   assert.equal(answer.failed, true)
+})
+
+test('TLA-ts: a violation before an edit is diagnostic only', () => {
+  const said = captured('tla-invariant-violated.txt')
+  const name = said.match(/Invariant (\S+) is violated/)[1]
+  const file = 'src/edited.tla.ts'
+  write(file, `export const ${name} = () => false\n`)
+  tla(said, 12, [name], true)
+  const answer = run('tla-ts-run', file, [name])
+  assert.deepEqual(answer.results, [])
+  assert.equal(answer.failed, true)
+  assert.match(answer.warnings.join(), /model changed/)
+  assert.match(answer.warnings.join(), /State 2/)
 })
 
 test('TLA-ts: what is not a complete check passes nothing', () => {
