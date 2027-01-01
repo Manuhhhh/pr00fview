@@ -18,6 +18,8 @@ use pr00fview_core::domain::agent::{
 use pr00fview_core::ports::terminal::{Command, Link};
 use std::path::PathBuf;
 
+mod mentions;
+
 /// Projects offered at once, the open one included.
 const PROJECTS: usize = 6;
 
@@ -29,6 +31,7 @@ struct Reading {
 }
 
 pub(super) struct Chat {
+    mentions: Option<mentions::Mentions>,
     /// The task being written.
     pub(super) composer: Entity<Editor>,
     /// Where the next session starts; `None` follows the open project.
@@ -45,10 +48,11 @@ pub(super) struct Chat {
 impl Chat {
     pub(super) fn new(cx: &mut Context<ReviewView>) -> Self {
         let composer = cx.new(Editor::text_box);
-        cx.subscribe(&composer, |_, _, _: &TextChanged, cx| cx.notify())
+        cx.subscribe(&composer, |v, _, _: &TextChanged, cx| v.home_mentions(cx))
             .detach();
         Self {
             composer,
+            mentions: None,
             project: None,
             agent: None,
             submitted: None,
@@ -88,6 +92,11 @@ impl ReviewView {
         self.sync_terminals();
         window.focus(&self.chat.composer.focus_handle(cx), cx);
         cx.notify();
+    }
+
+    fn home_mentions(&mut self, cx: &mut Context<Self>) {
+        let root = self.chat.project.clone().or_else(|| self.root.clone());
+        self.update_mentions(&self.chat.composer.clone(), root, cx);
     }
 
     fn chat_project(&self) -> PathBuf {
@@ -314,7 +323,15 @@ impl ReviewView {
             return close;
         }
         let composer = self.chat.composer.clone();
-        if composer.focus_handle(cx).is_focused(window) && key == "enter" {
+        let focused = composer.focus_handle(cx).is_focused(window);
+        if focused
+            && !stroke.modifiers.modified()
+            && !stroke.modifiers.shift
+            && self.mention_key(&composer, key, cx)
+        {
+            return true;
+        }
+        if focused && key == "enter" {
             let held = &stroke.modifiers;
             if held.shift && !held.control && !held.alt && !held.platform {
                 composer.update(cx, |input, cx| input.type_text("\n", cx));
@@ -505,6 +522,7 @@ impl ReviewView {
                 .on_click(cx.listener(move |v, _, window, cx| {
                     v.chat_home(window, cx);
                     v.chat.project = Some(folder.clone());
+                    v.home_mentions(cx);
                 }))
         });
         div()
@@ -522,6 +540,7 @@ impl ReviewView {
                         plus_button("chat-open-folder", tr("Abrir carpeta…", "Open folder…"))
                             .on_click(cx.listener(|v, _, _, cx| {
                                 v.chat.project = None;
+                                v.home_mentions(cx);
                                 v.pick_workspace(cx);
                             })),
                     ),
@@ -552,6 +571,7 @@ impl ReviewView {
             choice(("chat-in", at), name, folder == project).on_click(cx.listener(
                 move |v, _, _, cx| {
                     v.chat.project = Some(folder.clone());
+                    v.home_mentions(cx);
                     cx.notify();
                 },
             ))
@@ -627,6 +647,8 @@ impl ReviewView {
                     .border_1()
                     .border_color(rgb(ink::line()))
                     .bg(rgb(ink::panel()))
+                    .relative()
+                    .children(self.mention_list(&self.chat.composer, cx))
                     .child(input)
                     .child(row().flex_wrap().gap(zpx(6.)).children(projects))
                     .child(

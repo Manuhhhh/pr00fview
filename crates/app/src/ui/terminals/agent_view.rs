@@ -542,8 +542,17 @@ impl ReviewView {
         self.follow_chat();
         self.terminals.talks.prompts.entry(tab).or_insert_with(|| {
             let input = cx.new(Editor::message_box);
-            cx.subscribe(&input, |_, _, _: &editor::TextChanged, cx| cx.notify())
-                .detach();
+            cx.subscribe(&input, move |v, input, _: &editor::TextChanged, cx| {
+                let root = v
+                    .terminals
+                    .sessions
+                    .all()
+                    .iter()
+                    .find(|s| s.tabs.iter().any(|t| t.id == tab))
+                    .map(|s| s.cwd.clone());
+                v.update_mentions(&input, root, cx);
+            })
+            .detach();
             input
         });
         self.take_back(tab, &conversation, cx);
