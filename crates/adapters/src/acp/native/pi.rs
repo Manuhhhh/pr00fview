@@ -1,7 +1,10 @@
 //! Pi's JSONL RPC. A prompt response acknowledges the command. Only agent_settled
 //! covers a whole run, including automatic retries, compaction and follow-ups.
 use super::{Action, Input, Protocol};
-use pr00fview_core::domain::session::{Ask, Choice, Happened, MAX_ASKS, Model, Slash, ToolState};
+use pr00fview_core::domain::{
+    session::{Ask, Choice, Happened, MAX_ASKS, Model, Slash, ToolState, Usage},
+    usage::Tokens,
+};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 
@@ -393,6 +396,9 @@ impl Pi {
         self.aborting = false;
         self.pending.clear();
         out.push(Action::Tell(Happened::Stopped { why }));
+        out.push(Action::Send(
+            json!({"id":"stats","type":"get_session_stats"}),
+        ));
     }
 
     fn response(&mut self, frame: &Value, out: &mut Vec<Action>) -> Result<(), String> {
@@ -417,6 +423,17 @@ impl Pi {
                     return Err("Pi cancelled session restore".into());
                 }
                 out.push(Action::Send(json!({"id":"history","type":"get_messages"})));
+            }
+            // An older Pi without the command leaves the session totals unsaid.
+            Some("get_session_stats") => {
+                let session = tokens(&data["tokens"]);
+                if session.said() {
+                    let used = Usage {
+                        session,
+                        ..Usage::default()
+                    };
+                    out.push(Action::Tell(Happened::Usage(used)));
+                }
             }
             Some("get_messages") if frame["id"] == "history" => {
                 if !success {
@@ -643,10 +660,16 @@ impl Pi {
                             && (message["model"] == m.id || (current && message["model"].is_null()))
                     })
                     .and_then(|m| m.window);
-                if let Some(event) =
-                    super::super::context_usage(message["usage"]["totalTokens"].as_u64(), window)
-                {
-                    out.push(Action::Tell(event));
+                let used = Usage {
+                    context: window
+                        .and(message["usage"]["totalTokens"].as_u64())
+                        .unwrap_or(0),
+                    window: window.unwrap_or(0),
+                    last: tokens(&message["usage"]),
+                    ..Usage::default()
+                };
+                if used.context > 0 || used.last.said() {
+                    out.push(Action::Tell(Happened::Usage(used)));
                 }
                 // Pi repeats the final text in the message. Some responses have no deltas.
                 let text = super::history_text(&message["content"]);
@@ -780,6 +803,18 @@ impl Protocol for Pi {
     }
 }
 
+/// Pi's input is what no cache held.
+fn tokens(said: &Value) -> Tokens {
+    let count = |key: &str| said[key].as_u64();
+    Tokens {
+        input: count("input"),
+        cache_read: count("cacheRead"),
+        cache_write: count("cacheWrite"),
+        output: count("output"),
+        reasoning: count("reasoning"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -796,6 +831,25 @@ mod tests {
     }
 
     #[test]
+    fn session_totals_are_taken_from_the_stats_and_their_failure_is_let_be() {
+        let mut pi = Pi::default();
+        let out = response(
+            &mut pi,
+            "stats",
+            "get_session_stats",
+            json!({"tokens":{"input":5,"output":7,"cacheRead":90,"cacheWrite":3,"total":105}}),
+        );
+        let [Action::Tell(Happened::Usage(u))] = &out[..] else {
+            panic!("the totals")
+        };
+        assert_eq!((u.session.sent(), u.session.output), (Some(98), Some(7)));
+        assert_eq!((u.context, u.window), (0, 0));
+        let failed = json!({"type":"response","id":"stats","command":"get_session_stats",
+            "success":false,"error":"unknown command"});
+        assert!(pi.handle(Input::Frame(failed)).unwrap().is_empty());
+    }
+
+    #[test]
     fn compact_only_finishes_on_its_reply_and_reports_errors() {
         let mut pi = Pi::default();
         discover(&mut pi);
@@ -805,7 +859,10 @@ mod tests {
         assert!(response(&mut pi, "old", "compact", Value::Null).is_empty());
         assert!(matches!(
             &response(&mut pi, "1", "compact", json!({}))[..],
-            [Action::Tell(Happened::Stopped { why: None })]
+            [
+                Action::Tell(Happened::Stopped { why: None }),
+                Action::Send(_)
+            ]
         ));
         pi.handle(Input::Prompt("/compact".into())).unwrap();
         let fail = frame(
@@ -813,7 +870,7 @@ mod tests {
             json!({"type":"response","command":"compact","id":"2","success":false,"error":"too short"}),
         );
         assert!(
-            matches!(&fail[..],[Action::Tell(Happened::Stopped{why:Some(s)})] if s=="too short")
+            matches!(&fail[..],[Action::Tell(Happened::Stopped{why:Some(s)}), Action::Send(_)] if s=="too short")
         );
     }
 
@@ -926,7 +983,10 @@ mod tests {
         expect_steered(&response(&mut pi, &third, "steer", handled), true);
         assert!(matches!(
             frame(&mut pi, json!({"type":"agent_settled"})).as_slice(),
-            [Action::Tell(Happened::Stopped { why: None })]
+            [
+                Action::Tell(Happened::Stopped { why: None }),
+                Action::Send(_)
+            ]
         ));
     }
 
@@ -940,7 +1000,7 @@ mod tests {
         let end = frame(&mut pi, json!({"type":"agent_settled"}));
         assert!(
             matches!(end.as_slice(), [Action::Tell(Happened::Stopped { why: None }),
-            Action::Send(f)] if f["type"] == "set_model" && f["id"] == "tune-1")
+            Action::Send(_), Action::Send(f)] if f["type"] == "set_model" && f["id"] == "tune-1")
         );
         expect_steered(&response(&mut pi, &id, "steer", Value::Null), true);
         assert!(pi.handle(Input::Prompt("next".into())).unwrap().is_empty());
@@ -974,7 +1034,7 @@ mod tests {
         assert!(response(&mut pi, &id, "steer", Value::Null).is_empty());
         let idle = response(&mut pi, "abort-1", "abort", Value::Null);
         assert!(
-            matches!(idle.as_slice(), [Action::Tell(Happened::Stopped {why:Some(why)})]
+            matches!(idle.as_slice(), [Action::Tell(Happened::Stopped {why:Some(why)}), Action::Send(_)]
             if why == "Cancelled")
         );
         expect_steered(&pi.handle(Input::Steer("after".into())).unwrap(), false);
@@ -997,7 +1057,7 @@ mod tests {
         );
         let end = frame(&mut pi, json!({"type":"agent_settled"}));
         assert!(
-            matches!(end.as_slice(), [Action::Tell(Happened::Stopped{why:None}), Action::Send(f)]
+            matches!(end.as_slice(), [Action::Tell(Happened::Stopped{why:None}), Action::Send(_), Action::Send(f)]
             if f == &json!({"type":"set_model","id":"tune-1","provider":"c","modelId":"two"}))
         );
         assert!(pi.handle(Input::Prompt("next".into())).unwrap().is_empty());
@@ -1177,7 +1237,7 @@ mod tests {
         );
         let cancel = pi.handle(Input::Cancel).unwrap();
         assert!(
-            matches!(cancel.as_slice(), [Action::Tell(Happened::Stopped {why:Some(why)})]
+            matches!(cancel.as_slice(), [Action::Tell(Happened::Stopped {why:Some(why)}), Action::Send(_)]
             if why == "Cancelled")
         );
         let late = response(&mut pi, "tune-1", "set_thinking_level", Value::Null);
@@ -1226,7 +1286,10 @@ mod tests {
             assert!(frame(&mut pi, json!({"type":"agent_end"})).is_empty());
             assert!(matches!(
                 frame(&mut pi, json!({"type":"agent_settled"})).as_slice(),
-                [Action::Tell(Happened::Stopped { why: None })]
+                [
+                    Action::Tell(Happened::Stopped { why: None }),
+                    Action::Send(_)
+                ]
             ));
         }
     }
@@ -1245,7 +1308,7 @@ mod tests {
         );
         let end = frame(&mut pi, json!({"type":"agent_settled"}));
         assert!(
-            matches!(end.as_slice(), [Action::Tell(Happened::Stopped {why: Some(s)})] if s=="offline")
+            matches!(end.as_slice(), [Action::Tell(Happened::Stopped {why: Some(s)}), Action::Send(_)] if s=="offline")
         );
     }
 
@@ -1288,7 +1351,10 @@ mod tests {
         );
         assert!(matches!(
             idle.as_slice(),
-            [Action::Tell(Happened::Stopped { why: Some(_) })]
+            [
+                Action::Tell(Happened::Stopped { why: Some(_) }),
+                Action::Send(_)
+            ]
         ));
     }
 
@@ -1301,7 +1367,7 @@ mod tests {
             json!({"type":"response","command":"prompt","id":"1","success":false,"error":"No model"}),
         );
         assert!(
-            matches!(err.as_slice(),[Action::Tell(Happened::Stopped{why:Some(why)})] if why=="No model")
+            matches!(err.as_slice(),[Action::Tell(Happened::Stopped{why:Some(why)}), Action::Send(_)] if why=="No model")
         );
         pi.handle(Input::Prompt("/custom".into())).unwrap();
         let handled = frame(
@@ -1310,7 +1376,10 @@ mod tests {
         );
         assert!(matches!(
             handled.as_slice(),
-            [Action::Tell(Happened::Stopped { why: None })]
+            [
+                Action::Tell(Happened::Stopped { why: None }),
+                Action::Send(_)
+            ]
         ));
     }
 }

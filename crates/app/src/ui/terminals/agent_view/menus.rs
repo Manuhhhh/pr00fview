@@ -21,6 +21,8 @@ pub(in crate::ui) enum Menu {
     Model,
     Effort,
     Mode,
+    /// The statistics of the context and of the tokens; it has no rows.
+    Context,
 }
 
 /// What a row of a list does.
@@ -121,6 +123,14 @@ fn commands(c: &Conversation, typed: &str, claude: bool) -> Vec<Choosable> {
             "effort",
             tr("Elige cuánto razona", "Chooses the effort"),
             Act::Open(Menu::Effort),
+        ),
+        (
+            "tokens",
+            tr(
+                "Muestra el uso de contexto y tokens",
+                "Shows the use of context and tokens",
+            ),
+            Act::Open(Menu::Context),
         ),
         (
             "permissions",
@@ -260,6 +270,7 @@ impl ReviewView {
                     choosable(marked(on, name), about, act)
                 })
                 .collect(),
+            Some(Menu::Context) => Vec::new(),
             None => {
                 let text = input.read(cx).text();
                 let typed = text
@@ -276,7 +287,7 @@ impl ReviewView {
     }
 
     /// The list opened in `tab` while its box still holds what it held then.
-    fn chat_opened(&self, tab: u64, draft: &str) -> Option<Menu> {
+    pub(super) fn chat_opened(&self, tab: u64, draft: &str) -> Option<Menu> {
         let opened = self.terminals.talks.menu.as_ref()?;
         (opened.tab == tab && opened.draft == draft).then_some(opened.menu)
     }
@@ -653,6 +664,9 @@ impl ReviewView {
         if rows.is_empty() && self.chat_opened(tab, draft).is_none() {
             return None;
         }
+        if self.chat_opened(tab, draft) == Some(Menu::Context) {
+            return self.stats_panel(cx);
+        }
         let chosen = self
             .chosen(tab, draft)
             .map(|at| at.min(rows.len().saturating_sub(1)));
@@ -802,6 +816,8 @@ impl ReviewView {
             Some(Menu::Compact) => None,
             Some(Menu::Model) if !c.models.is_empty() => None,
             Some(Menu::Effort) if !c.efforts().is_empty() => None,
+            // It hangs from its group in the usage bar, once there is one.
+            Some(Menu::Context) if stats::has_group(&c) => None,
             _ => self.chat_list(cx),
         }
     }
@@ -902,7 +918,7 @@ impl ReviewView {
     }
 
     /// A press outside a list only closes it: it reaches nothing underneath.
-    fn dismiss_chat_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn dismiss_chat_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.prevent_default();
         cx.stop_propagation();
         self.menu_key("escape", cx);

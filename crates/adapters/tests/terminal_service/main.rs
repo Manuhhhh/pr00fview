@@ -821,6 +821,9 @@ if os.path.basename(__file__) == "pi":
         if kind == "get_state":
             ok(command, state)
             continue
+        if kind == "get_session_stats":
+            ok(command, {"tokens": {"input": 5, "output": 7, "cacheRead": 0, "cacheWrite": 0}})
+            continue
         if kind == "get_available_models":
             ok(command, {"models": models})
             continue

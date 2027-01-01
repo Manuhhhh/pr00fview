@@ -646,7 +646,7 @@ Choose **+ → <agent> (integrated)** for a chat in a session tab. **Enter** sen
 
 **Settings → AI → Automatic compaction** is **Off** by default. Choose **64,000**, **128,000**, **200,000** or **400,000 tokens**, or **Max** to follow the full context window. Max requires a reported window and can be preempted by the agent's own compaction. Older relative limits still follow the model's window until you replace them. Pr00fview saves the choice in your configuration folder (`pr00fview/autocompact`). Both the manual button and automatic compaction work with Claude Code. Codex, Pi, OpenCode and Antigravity must advertise a slash command named exactly `compact`. Older services may omit it.
 
-Below the message box, **Context** shows the number of tokens used and the reported window alongside the usage bar. If the agent only supplies the count, the chat shows that count alone.
+Below the message box, **Context** shows the percent of the reported window in use, and the pointer over it the number of tokens. If the agent only supplies the count, the chat shows that count alone. Click it for the [statistics](#integrated-agents).
 
 In a supported chat, hover over **Auto compact** beside the meters to see the current limit. Click it to edit the limit for the profile and role shown in the menu. Pick a preset, choose **Max**, or type a token count and press **Enter**. **Global** restores inheritance. **Agent only** leaves compaction to the agent. The change applies to other chats using that profile role and model. If the chat has no matching profile, the button opens Profiles instead.
 
@@ -662,6 +662,7 @@ Agent messages are shown as Markdown, and a run of tool calls takes one line tha
 | `/new`, `/clear` | When the agent is idle, start a fresh conversation in the same tab. |
 | `/undo` | **Claude Code, Codex and Pi.** Codex can only when it reports a paginated history; otherwise the chat says it cannot go back now. Go back to before an earlier prompt. The prompts turn over the conversation: **↑** older, **↓** newer, **Enter** goes back and **Esc** closes. Only the conversation goes back, files are left as they are; once the agent has gone back, the text of the prompt returns to the box, before anything you wrote meanwhile, and the agent forgets what followed. If it refuses, the chat says why and the box stays as it is. |
 | `/resume` | **Claude Code only.** Continue a past conversation of that folder, read from Claude Code's own files under `~/.claude` (or `CLAUDE_CONFIG_DIR`). |
+| `/tokens` | Show the statistics of the context and of the tokens. |
 | `/model`, `/effort` | Choose a model or reasoning level from the agent’s catalog. The buttons under the box appear when the agent offers choices. |
 | `/permissions` | **Claude Code only.** **Ask**, **Accept edits**, **Plan** or **YOLO**, which [answers every permission](#permission-levels). |
 
@@ -680,7 +681,7 @@ The level chosen under **Permissions**, **YOLO** included, and **Parallel planni
 
 What Pr00fview itself writes to the agent, such as a worker's report or the parallel planning instruction, shows as a folded **system notice**, apart from your messages; click it to read it.
 
-`/new`, `/clear` and `/resume` restart the CLI, only while the agent is not working. At the bottom right under the box are the cost of the session, a bar for the context used and, when Claude Code reports them, one for each of the account's limits.
+`/new`, `/clear` and `/resume` restart the CLI, only while the agent is not working. At the bottom right under the box are a bar for the context used, what the last response was sent (↑, cache included) and answered (↓), the cost of the session and, when Claude Code reports them, a bar for each of the account's limits. Click the context, or type `/tokens`, for the statistics: the window in use, what is left until compaction, the tokens of the last turn and of the session (uncached, cache read and write, output, reasoning) and, with Claude Code, what fills the context. **Escape** or a press outside closes them. Only what the agent reports is shown. Compaction is counted to Pr00fview's automatic compaction when it applies, otherwise to the threshold the agent reports, otherwise to its known default, marked **≈**.
 
 | Agent | Command launched | Setup |
 | --- | --- | --- |

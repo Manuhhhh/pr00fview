@@ -686,6 +686,7 @@ impl Service {
                 conversation.dropped = held.conversation.dropped;
                 conversation.entries = held.conversation.entries.clone();
                 conversation.usage = held.conversation.usage;
+                conversation.breakdown = held.conversation.breakdown.clone();
                 conversation.checkpoints = held.conversation.checkpoints.clone();
                 // What it will answer next is in its transcript.
                 point = self.transcript(&cwd, resume).1;

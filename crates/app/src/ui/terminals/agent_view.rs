@@ -22,6 +22,7 @@ use std::{collections::HashSet, path::PathBuf, rc::Rc, sync::Arc};
 mod compact;
 mod composer;
 mod menus;
+mod stats;
 use menus::Opened;
 pub(in crate::ui) use menus::{Menu, modes};
 
@@ -231,31 +232,12 @@ fn context_tokens(context: u64, window: u64) -> String {
     }
 }
 
-/// What is shown of the use so far; nothing that the agent did not say.
+/// The use of the account so far; nothing that the agent did not say.
 fn used(usage: Usage) -> Vec<AnyElement> {
     let mut said = Vec::new();
     if usage.cost > 0 {
         let cost = format!("${:.2}", usage.cost as f64 / 1e6);
         said.push(note(cost, ink::muted()).into_any_element());
-    }
-    if usage.context > 0 || usage.window > 0 {
-        let tokens = context_tokens(usage.context, usage.window);
-        if usage.window > 0 {
-            let percent =
-                (u128::from(usage.context) * 100 / u128::from(usage.window)).min(100) as u64;
-            let about = localize!(
-                "Contexto usado: {tokens} ({percent}%)",
-                "Context used: {tokens} ({percent}%)"
-            );
-            let label = tr("Contexto", "Context");
-            said.push(
-                meter("usage-context", label, percent, about)
-                    .child(note(tokens, ink::muted()))
-                    .into_any_element(),
-            );
-        } else {
-            said.push(note(tokens, ink::muted()).into_any_element());
-        }
     }
     let now = seconds();
     let limits = [

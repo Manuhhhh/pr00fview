@@ -4,6 +4,7 @@ use super::{Action, Input, Protocol};
 use pr00fview_core::domain::session::{
     Ask, Choice, Happened, MAX_ASKS, Model, Options, Question, Slash, ToolState, Usage, YOLO,
 };
+use pr00fview_core::domain::usage::{Breakdown, Part, Tokens};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -152,6 +153,23 @@ fn questions(input: &Value) -> Vec<Question> {
         .collect()
 }
 
+/// The totals of the session, over every model it used.
+fn session_tokens(models: &Value) -> Tokens {
+    let total = |key: &str| {
+        let models = models.as_object().into_iter().flatten();
+        models
+            .filter_map(|(_, model)| model[key].as_u64())
+            .reduce(u64::saturating_add)
+    };
+    Tokens {
+        input: total("inputTokens"),
+        cache_read: total("cacheReadInputTokens"),
+        cache_write: total("cacheCreationInputTokens"),
+        output: total("outputTokens"),
+        reasoning: None,
+    }
+}
+
 fn control(id: &str, subtype: &str) -> Action {
     Action::Send(json!({"type":"control_request", "request_id":id, "request":{"subtype":subtype}}))
 }
@@ -167,6 +185,40 @@ fn permission(id: &str, allowed: Option<Value>) -> Action {
 }
 
 impl Claude {
+    /// The answer to `get_context_usage`. Deferred tools are not in the context.
+    fn context_usage(&mut self, answer: &Value, out: &mut Vec<Action>) {
+        let parts = answer["categories"].as_array().into_iter().flatten();
+        let parts = parts.filter_map(|category| {
+            let part = match category["kind"].as_str()? {
+                "free" => Part::Free,
+                "buffer" => Part::Reserved,
+                "used" => match category["id"].as_str()? {
+                    "system_prompt" => Part::SystemPrompt,
+                    "system_tools" => Part::Tools,
+                    "mcp_tools" | "mcp_instructions" => Part::Mcp,
+                    "custom_agents" => Part::Agents,
+                    "memory_files" => Part::Memory,
+                    "skills" => Part::Skills,
+                    "messages" => Part::Conversation,
+                    _ => Part::Other,
+                },
+                _ => return None,
+            };
+            Some((part, category["tokens"].as_u64()?))
+        });
+        let window = answer["maxTokens"].as_u64().unwrap_or(0);
+        let breakdown = Breakdown::new(window, parts);
+        if window > 0 && !breakdown.parts().is_empty() {
+            out.push(Action::Tell(Happened::Breakdown(breakdown)));
+        }
+        let threshold = answer["autoCompactThreshold"].as_u64();
+        let limit = threshold.filter(|_| answer["isAutoCompactEnabled"] == true);
+        if let Some(limit) = limit.filter(|limit| *limit > 0) {
+            self.usage.limit = limit;
+            out.push(Action::Tell(Happened::Usage(self.usage)));
+        }
+    }
+
     /// `chosen`: the arguments of [`chosen`] and any added after them.
     pub(super) fn new(chosen: &[String]) -> Self {
         let after = |flag: &str| chosen.iter().skip_while(|a| *a != flag).nth(1);
@@ -256,6 +308,13 @@ impl Claude {
                 if let Some(text) = event["delta"]["text"].as_str() {
                     self.streamed += text.len();
                     self.say(text, out);
+                }
+            }
+            // The answer's own frame counts only its start; this one has the total.
+            Some("message_delta") if self.usage.last.said() => {
+                if let Some(output) = event["usage"]["output_tokens"].as_u64() {
+                    self.usage.last.output = Some(output);
+                    out.push(Action::Tell(Happened::Usage(self.usage)));
                 }
             }
             _ => {}
@@ -353,7 +412,16 @@ impl Claude {
             .iter()
             .filter_map(|key| used[key].as_u64())
             .sum();
+            let count = |key: &str| used[key].as_u64();
+            let last = Tokens {
+                input: count("input_tokens"),
+                cache_read: count("cache_read_input_tokens"),
+                cache_write: count("cache_creation_input_tokens"),
+                output: count("output_tokens"),
+                reasoning: None,
+            };
             if context > 0 {
+                self.usage.last = last;
                 self.usage.context = context;
                 out.push(Action::Tell(Happened::Usage(self.usage)));
             }
@@ -412,6 +480,13 @@ impl Claude {
                     out.push(Action::Tell(Happened::ModeEnded));
                     return Ok(());
                 }
+                // A CLI that cannot split its context leaves it unsaid.
+                if response["request_id"] == "context" {
+                    if response["subtype"] == "success" {
+                        self.context_usage(&response["response"], out);
+                    }
+                    return Ok(());
+                }
                 // What it applies; a CLI that cannot say leaves it untold.
                 if response["request_id"] == "settings" {
                     if response["subtype"] == "success" {
@@ -455,6 +530,7 @@ impl Claude {
                         out.push(Action::Tell(catalog(answer)));
                     }
                     out.push(Action::Tell(Happened::Ready));
+                    out.push(control("context", "get_context_usage"));
                 }
             }
             Some("control_request") => out.push(self.request(&frame)?),
@@ -541,13 +617,18 @@ impl Claude {
                     .filter_map(|(_, model)| model["contextWindow"].as_u64())
                     .max();
                 let cost = frame["total_cost_usd"].as_f64();
-                if window.is_some() || cost.is_some() {
+                let session = session_tokens(&frame["modelUsage"]);
+                if session.said() {
+                    self.usage.session = session;
+                }
+                if window.is_some() || cost.is_some() || session.said() {
                     self.usage.window = window.unwrap_or(self.usage.window);
                     let cost = cost.map(|dollars| (dollars * 1e6) as u64);
                     self.usage.cost = cost.unwrap_or(self.usage.cost);
                     out.push(Action::Tell(Happened::Usage(self.usage)));
                 }
                 out.push(Action::Tell(Happened::Stopped { why }));
+                out.push(control("context", "get_context_usage"));
             }
             None => return Err("Invalid Claude stream-json message".into()),
             _ => {}
@@ -680,7 +761,11 @@ mod tests {
         let ready = session.handle(Input::Frame(json!({
             "type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}
         }))).unwrap();
-        assert!(matches!(ready.as_slice(), [Action::Tell(Happened::Ready)]));
+        assert!(matches!(
+            ready.as_slice(),
+            [Action::Tell(Happened::Ready), Action::Send(ask)]
+                if ask["request"]["subtype"] == "get_context_usage"
+        ));
         let user = session.handle(Input::Prompt("hello".into())).unwrap();
         assert_eq!(sent(&user[0])["message"]["content"], "hello");
         session
@@ -689,6 +774,74 @@ mod tests {
     fn ask() -> Input {
         Input::Frame(json!({"type":"control_request","request_id":"r",
             "request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"pwd"}}}))
+    }
+
+    #[test]
+    fn the_tokens_of_the_response_and_of_the_session_are_told_as_said() {
+        let mut session = turn();
+        let mut told = |frame| {
+            let out = session.handle(Input::Frame(frame)).unwrap();
+            out.into_iter()
+                .filter_map(|action| match action {
+                    Action::Tell(Happened::Usage(usage)) => Some(usage),
+                    _ => None,
+                })
+                .next_back()
+        };
+        let usage = told(
+            json!({"type":"assistant","message":{"id":"m","content":[],"usage":{
+            "input_tokens":2,"cache_read_input_tokens":100,"cache_creation_input_tokens":40,
+            "output_tokens":1}}}),
+        )
+        .unwrap();
+        assert_eq!((usage.context, usage.last.sent()), (143, Some(142)));
+        let usage = told(json!({"type":"stream_event","event":{
+            "type":"message_delta","usage":{"output_tokens":55}}}))
+        .unwrap();
+        assert_eq!((usage.context, usage.last.output), (143, Some(55)));
+        let usage = told(json!({"type":"result","subtype":"success","modelUsage":{
+            "a":{"inputTokens":3,"outputTokens":60,"cacheReadInputTokens":100,
+                "cacheCreationInputTokens":40,"contextWindow":1000},
+            "b":{"inputTokens":7,"outputTokens":1}}}))
+        .unwrap();
+        assert_eq!(usage.session.input, Some(10));
+        assert_eq!(usage.session.output, Some(61));
+        assert_eq!(usage.session.cache_read, Some(100));
+    }
+
+    #[test]
+    fn the_context_is_split_as_claude_says_and_its_absence_is_let_be() {
+        let mut session = turn();
+        let mut answered = |subtype: &str, body: Value| {
+            let frame = json!({"type":"control_response",
+                "response":{"request_id":"context","subtype":subtype,"response":body}});
+            session.handle(Input::Frame(frame)).unwrap()
+        };
+        let told = answered(
+            "success",
+            json!({"maxTokens":1000,"autoCompactThreshold":967,"isAutoCompactEnabled":true,
+                "categories":[
+                    {"id":"system_prompt","tokens":30,"kind":"used"},
+                    {"id":"mcp_tools","tokens":5,"kind":"used"},
+                    {"id":"mcp_instructions","tokens":6,"kind":"used"},
+                    {"id":"mcp_tools_deferred","tokens":900,"kind":"deferred"},
+                    {"id":"messages","tokens":20,"kind":"used"},
+                    {"id":"autocompact_buffer","tokens":33,"kind":"buffer"},
+                    {"id":"free_space","tokens":906,"kind":"free"}]}),
+        );
+        let [
+            Action::Tell(Happened::Breakdown(split)),
+            Action::Tell(Happened::Usage(usage)),
+        ] = told.as_slice()
+        else {
+            panic!("the split and the threshold")
+        };
+        assert_eq!(
+            (split.window, split.harness(), usage.limit),
+            (1000, 41, 967)
+        );
+        assert_eq!(usage.context, 0);
+        assert!(answered("error", json!({})).is_empty());
     }
 
     #[test]
@@ -806,7 +959,7 @@ mod tests {
             ))
             .unwrap();
         assert!(
-            matches!(actions.as_slice(),[Action::Tell(Happened::Said {text,..}), Action::Tell(Happened::Stopped {why:None})] if text=="second")
+            matches!(actions.as_slice(),[Action::Tell(Happened::Said {text,..}), Action::Tell(Happened::Stopped {why:None}), Action::Send(_)] if text=="second")
         );
     }
 
@@ -868,7 +1021,7 @@ mod tests {
             "type":"result","subtype":"error_during_execution","is_error":true,"errors":["no access"]
         }))).unwrap();
         assert!(
-            matches!(result.as_slice(), [Action::Tell(Happened::Stopped {why:Some(why)})] if why=="no access")
+            matches!(result.as_slice(), [Action::Tell(Happened::Stopped {why:Some(why)}), Action::Send(_)] if why=="no access")
         );
     }
 

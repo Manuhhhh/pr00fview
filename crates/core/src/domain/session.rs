@@ -5,6 +5,7 @@ use crate::domain::{
     agent::{Activity, Agent, clean},
     commands::unseen,
     prompt,
+    usage::{Breakdown, Tokens},
 };
 
 /// Entries kept; older ones are dropped.
@@ -144,6 +145,11 @@ pub struct Usage {
     /// When each limit starts over, in seconds since the Unix epoch; 0 when not said.
     pub five_hour_resets: u64,
     pub weekly_resets: u64,
+    /// Of the last response, and of the session so far.
+    pub last: Tokens,
+    pub session: Tokens,
+    /// Where the agent says it compacts by itself; 0 when not said.
+    pub limit: u64,
 }
 
 /// A conversation that ended or was left, which can be continued.
@@ -167,6 +173,7 @@ pub struct Subagent {
 /// What the agent's side reports.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Happened {
+    Breakdown(Breakdown),
     /// Before Ready, the agent announces it can acknowledge in-turn prompts.
     Steering,
     /// The agent accepted or rejected one steer, possibly after the turn ended.
@@ -252,6 +259,8 @@ pub struct Conversation {
     pub commands: Vec<Slash>,
     pub models: Vec<Model>,
     pub usage: Option<Usage>,
+    /// The last split of the context the agent gave, if it gives one.
+    pub breakdown: Option<Breakdown>,
     /// The effort in use as the agent says it; none until it does.
     pub effort: Option<String>,
     pub options: Options,
@@ -684,8 +693,20 @@ impl Conversation {
                     weekly: usage.weekly.or(old.weekly),
                     five_hour_resets: kept(usage.five_hour_resets, old.five_hour_resets),
                     weekly_resets: kept(usage.weekly_resets, old.weekly_resets),
+                    last: if usage.last.said() {
+                        usage.last
+                    } else {
+                        old.last
+                    },
+                    session: if usage.session.said() {
+                        usage.session
+                    } else {
+                        old.session
+                    },
+                    limit: kept(usage.limit, old.limit),
                 });
             }
+            Happened::Breakdown(breakdown) => self.breakdown = Some(breakdown),
             Happened::ModeEnded => self.options.mode = None,
             Happened::Refused { model, effort, why } => {
                 if model {

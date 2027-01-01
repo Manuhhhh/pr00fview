@@ -533,11 +533,15 @@ impl ReviewView {
             .integrated_agent(tab)
             .zip(conversation.as_deref())
             .is_some_and(|(agent, chat)| compact::supports(agent, chat));
-        let mut usage = conversation
-            .as_ref()
-            .and_then(|c| c.usage)
-            .map(used)
-            .unwrap_or_default();
+        let context = conversation
+            .as_deref()
+            .and_then(|c| self.context_group(c, cx));
+        let limits = conversation.as_ref().and_then(|c| c.usage).map(used);
+        let mut usage: Vec<AnyElement> = context
+            .map(IntoElement::into_any_element)
+            .into_iter()
+            .chain(limits.unwrap_or_default())
+            .collect();
         if can_compact {
             usage.push(
                 self.chat_chooser(
