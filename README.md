@@ -225,7 +225,11 @@ types. macOS passes opened files as system events, not arguments, which is not h
 
 ### Projects and worktrees
 
-The **Projects** panel of the side bar (the layers icon, above the settings button) lists up to 10 recently opened projects, with name and path. The name is the `[package]` name in its `Cargo.toml`, otherwise the `name` in its `package.json`, otherwise the folder name; reading it runs nothing from the project. A new one goes first, and dragging an entry onto another moves it there for good. The current one is highlighted, and **Open folder…** is always in view under the list. The **×** of an entry takes it off the list; the folder itself is not touched. On the open one it asks first, then also closes it: unsaved changes are lost, and its terminals stay open. Switching asks before dropping unsaved changes.
+The **Projects** panel of the side bar (the layers icon, above the settings button) lists up to 10 recently opened projects, with name and path. The name is the `[package]` name in its `Cargo.toml`, otherwise the `name` in its `package.json`, otherwise the folder name; reading it runs nothing from the project. New projects appear first. The parent folder distinguishes projects with the same name. Hover or focus a row for its full path. In chat, **Open** marks the editor project and **Task destination** marks the folder for the new task.
+
+Open **View → Projects**, use **↑/↓** to select a row and press **→** or click **⋯** for its actions. Drag a project or choose **Move up** or **Move down** to change the order. **Open folder…** stays visible below the list.
+
+**Remove from recents** hides a project. **Undo** restores the last removal at its former position. **Close and remove…** asks for confirmation on the open project. **Save** saves the indicated file and leaves the project open so you can review any other edits. Closing without saving discards all unsaved edits. Terminals stay open and the folder stays on disk. Switching projects also asks before discarding edits.
 
 In a Git repository the button beside the menus names the branch of the open worktree, or its folder when detached. Its list opens another worktree of the same repository, and **Manage worktrees…** creates and removes them. **↑/↓** choose, **Enter** or **Space** open, **Escape** or a press outside close. A linked worktree of a listed project is not listed as a project of its own. The branch name is read when the folder is opened, when the list is opened and when a terminal is shown.
 
