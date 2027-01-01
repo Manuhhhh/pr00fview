@@ -822,6 +822,19 @@ impl ReviewView {
                     .collect();
                 let (body, files) = prompt::split(&written);
                 let body = (!body.is_empty()).then(|| {
+                    let links = chat_select::mentions(body);
+                    let style = gpui::HighlightStyle {
+                        color: Some(rgb(ink::blue()).into()),
+                        underline: Some(gpui::UnderlineStyle {
+                            thickness: px(1.),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    };
+                    let styles = links
+                        .iter()
+                        .map(|(range, _)| (range.clone(), style))
+                        .collect();
                     div()
                         .min_w_0()
                         .max_w(zpx(COLUMN * 0.8))
@@ -833,8 +846,8 @@ impl ReviewView {
                             &cx.entity(),
                             (place, 0),
                             body.to_owned().into(),
-                            Vec::new(),
-                            Vec::new(),
+                            styles,
+                            links,
                             |text| text.into_any_element(),
                         ))
                 });
