@@ -445,6 +445,9 @@ impl ReviewView {
         };
         let draft = input.read(cx).text().to_owned();
         let open = self.chat_opened(tab, &draft).is_some();
+        if rows == 0 && !open && self.mention_key(&input, key, cx) {
+            return true;
+        }
         if rows == 0 && !open && self.ask_key(key, cx) {
             return true;
         }
@@ -577,6 +580,18 @@ impl ReviewView {
                         .children(rows),
                 ),
         )
+    }
+
+    pub(super) fn prompt_mentions(
+        &self,
+        tab: u64,
+        input: &Entity<Editor>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if self.wheel().is_some() || self.chat_opened(tab, input.read(cx).text()).is_some() {
+            return None;
+        }
+        self.mention_list(input, cx)
     }
 
     /// The list shown over the box itself: the commands of what is typed, and those opened

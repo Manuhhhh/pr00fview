@@ -560,6 +560,7 @@ impl ReviewView {
             }))
             // The lists float over the conversation, so opening one moves nothing.
             // Those of the model and the effort hang from their buttons.
+            .children(self.prompt_mentions(tab, input, cx))
             .children(self.chat_list_here(cx).map(|list| {
                 row()
                     .absolute()
