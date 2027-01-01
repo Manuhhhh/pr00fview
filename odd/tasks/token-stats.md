@@ -19,12 +19,14 @@ S6 Never estimate or invent a figure: what an agent does not report is absent or
 
 ## Tasks
 
-- T1 (S5, S6) core token types, breakdown and compaction rule; inline.
-- T2 (S1, S3, S4, S6) adapter parsing and service wire; inline.
-- T3 (S1-S5) usage bar and popover; inline.
+- T1 (S5, S6) core token types, breakdown and compaction rule; inline; done, 242750a.
+- T2 (S1, S3, S4, S6) adapter parsing and service wire; inline; done, 242750a.
+- T3 (S1-S5) usage bar and popover; inline; done, 8de112f.
 
 ## Log
 
 L1 "Quiero que se puedan separar tokens de entrada y de salida. Y no se si sea posible pero poder hacer click y ver estadisticas del contexto, porcentaje del harness, tokens de entrada y salida, tokens cacheados, etc... Diseñado con impeccable"
 L2 "una estadistica de tokens restantes hasta compactar tmb"
 - `chat_limit`, `Autocompact` and `profile::native_tokens` are uncommitted in the main checkout, absent here. The policy in effect on this branch is the global percentage; the core rule takes a native figure that the app passes as None until that work lands.
+- "Last turn" is the last model response for every agent, as Codex `last` and Pi `message_end` report it.
+- 2027-01-01 checks: `./flint test --locked -p pr00fview-core -p verify-core -p pr00fview` passed; `make lint` passed; popover rendered in a headless sway with a fake `claude` replaying the recorded context answer (open by `/tokens`, closed by Escape). Mouse click and outside click not exercised. Codex and Pi not exercised live.
