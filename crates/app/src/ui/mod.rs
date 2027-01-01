@@ -2234,6 +2234,7 @@ impl ReviewView {
         self.release_frame(cx);
         self.terminals.dock_grab = None;
         self.release_below();
+        self.layout.commands.release();
         if self.layout.drag.take().is_some() | self.terminals.grabbed.take().is_some() {
             cx.notify()
         }
@@ -2245,6 +2246,7 @@ impl ReviewView {
             || self.terminals.manage.is_some()
             // What is written there is a search.
             || self.terminals.profile_menu.is_some()
+            || self.action_search_focused(window, cx)
             || self.only_ai() && self.discard.is_none()
         {
             return;

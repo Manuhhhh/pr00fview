@@ -128,3 +128,68 @@ fn the_default_is_set_or_cleared() {
     let cleared = plan(&two(), "A", &Change::SetDefault(None)).unwrap();
     assert_eq!(cleared.default.as_deref(), Some(""));
 }
+
+#[test]
+fn autocompact_overrides_the_global_limit_only_with_valid_usage() {
+    use pr00fview_core::domain::profile::Autocompact::{self, Global, Native, Tokens};
+    let tokens = Tokens(800.try_into().unwrap());
+    assert!(!tokens.reached(799, 1000, Tokens(700.try_into().unwrap())));
+    assert!(tokens.reached(800, 1000, Native));
+    assert!(!tokens.reached(800, 799, Native));
+    assert!(!Native.reached(999, 1000, Tokens(900.try_into().unwrap())));
+    assert!(!Global.reached(999, 1000, Native));
+    assert!(Global.reached(900, 1000, Tokens(900.try_into().unwrap())));
+    assert!(Autocompact::preset("80%").unwrap().reached(
+        800,
+        1000,
+        Tokens(900.try_into().unwrap())
+    ));
+}
+
+#[test]
+fn native_compaction_hints_scale_with_the_reported_window() {
+    use pr00fview_core::domain::profile::native_tokens;
+    assert_eq!(native_tokens(Agent::Codex, 200_000), Some(180_000));
+    assert_eq!(native_tokens(Agent::Pi, 200_000), Some(183_616));
+    assert_eq!(native_tokens(Agent::OpenCode, 200_000), Some(170_000));
+    assert_eq!(native_tokens(Agent::OpenCode, 64_000), Some(48_000));
+    assert_eq!(native_tokens(Agent::Pi, 8192), None);
+    assert_eq!(native_tokens(Agent::Antigravity, 200_000), None);
+}
+
+#[test]
+fn max_tracks_the_current_window() {
+    use pr00fview_core::domain::profile::Autocompact::{Global, Max, Native};
+    assert!(!Max.reached(0, 0, Native));
+    assert!(!Max.reached(199999, 200000, Native));
+    assert!(Max.reached(200000, 200000, Native));
+    assert!(Global.reached(1000000, 1000000, Max));
+}
+
+#[test]
+fn chat_compaction_edits_only_the_matching_profile_role() {
+    use pr00fview_core::domain::profile::Autocompact;
+    let mut profiles = two();
+    profiles[0].workers.tuning.effort = Some("high".into());
+    let change = Change::Compact {
+        name: "A".into(),
+        worker: true,
+        agent: Agent::Codex,
+        model: Some("small".into()),
+        limit: Autocompact::Max,
+    };
+    let mut expected = profiles[0].clone();
+    expected.workers.autocompact = Autocompact::Max;
+    assert_eq!(
+        plan(&profiles, "B", &change).unwrap(),
+        Planned {
+            effect: Effect::Replace {
+                at: 0,
+                profile: expected
+            },
+            default: None,
+        }
+    );
+    profiles[0].workers.tuning.model = Some("large".into());
+    assert_eq!(plan(&profiles, "B", &change), Err(Refused::ModelChanged));
+}

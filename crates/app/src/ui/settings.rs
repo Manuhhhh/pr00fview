@@ -396,7 +396,7 @@ pub fn set_wrapped(on: bool) {
 /// Name under which the extensions kept out of the side panel are stored, one per line.
 pub const UNLISTED: &str = "hidden-extensions";
 
-/// The preference of the extension commands hidden from the buttons, one per line: the
+/// The preference of the commands hidden from the buttons, one per line: the
 /// project and what tells the command apart.
 pub const HIDDEN_COMMANDS: &str = "hidden-commands";
 
@@ -436,6 +436,21 @@ pub fn command_hidden(root: &std::path::Path, command: &str) -> bool {
 pub(super) fn toggle_hidden_command(root: &std::path::Path, command: &str) -> String {
     let line = project_line(root, command);
     HIDDEN_COMMAND_LINES.with_borrow_mut(|lines| toggle_line(lines, line))
+}
+
+/// Change all matching commands in a single preference write, preserving other projects.
+pub(super) fn set_commands_hidden(root: &std::path::Path, keys: &[String], hide: bool) -> String {
+    HIDDEN_COMMAND_LINES.with_borrow_mut(|lines| {
+        for key in keys {
+            let line = project_line(root, key);
+            if hide {
+                lines.insert(line);
+            } else {
+                lines.remove(&line);
+            }
+        }
+        lines.iter().cloned().collect::<Vec<_>>().join("\n")
+    })
 }
 
 pub fn command_pinned(root: &std::path::Path, command: &str) -> bool {

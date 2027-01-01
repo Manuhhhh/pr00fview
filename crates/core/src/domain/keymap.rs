@@ -113,6 +113,8 @@ pub enum Scope {
     /// The text being written.
     Editor,
     Terminal,
+    /// The prompt of an integrated agent.
+    Chat,
     /// The review, while nothing is being written.
     Review,
     /// The tree of files.
@@ -123,11 +125,12 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Everywhere,
         Self::Code,
         Self::Editor,
         Self::Terminal,
+        Self::Chat,
         Self::Review,
         Self::Explorer,
         Self::Dialogs,
@@ -140,6 +143,7 @@ impl Scope {
             Everywhere => true,
             Code => b != Terminal,
             Editor => b == Dialogs,
+            Chat => matches!(b, Editor | Terminal | Dialogs),
             Review => b == Explorer,
             _ => false,
         };
@@ -148,7 +152,7 @@ impl Scope {
 }
 
 macro_rules! commands {
-    ($($command:ident, $id:literal, $scope:ident, [$($key:literal),+];)+) => {
+    ($($command:ident, $id:literal, $scope:ident, [$($key:literal),*];)+) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
         pub enum Command { $($command),+ }
 
@@ -165,7 +169,7 @@ macro_rules! commands {
             }
 
             fn keys(self) -> &'static [&'static str] {
-                match self { $(Self::$command => &[$($key),+]),+ }
+                match self { $(Self::$command => &[$($key),*]),+ }
             }
         }
     };
@@ -177,6 +181,7 @@ commands! {
     NewTerminal, "new-terminal", Everywhere, ["ctrl-shift-t"];
     NewOrchestrator, "new-orchestrator", Everywhere, ["ctrl-shift-o"];
     NewAgent, "new-agent", Everywhere, ["ctrl-shift-a"];
+    NewAgentTab, "new-agent-tab", Everywhere, [];
     CloseWindow, "close-window", Everywhere, ["ctrl-w"];
     RenameTab, "rename-tab", Everywhere, ["alt-r"];
     RenameTerminal, "rename-terminal", Everywhere, ["alt-shift-r"];
@@ -234,6 +239,10 @@ commands! {
     Enter, "enter", Editor, ["enter"];
     Tab, "tab", Editor, ["tab"];
 
+    ResetChat, "reset-chat", Chat, [];
+    ResumeChat, "resume-chat", Chat, [];
+    UndoMessage, "undo-message", Chat, [];
+    CompactChat, "compact-chat", Chat, [];
     TerminalCopy, "terminal-copy", Terminal, ["ctrl-shift-c"];
     TerminalPaste, "terminal-paste", Terminal, ["ctrl-shift-v"];
 
@@ -286,7 +295,7 @@ impl Command {
             return true;
         }
         match self.scope() {
-            Scope::Everywhere | Scope::Code | Scope::Terminal => {
+            Scope::Everywhere | Scope::Code | Scope::Terminal | Scope::Chat => {
                 !chord.held() && !chord.is_function_key()
             }
             Scope::Editor | Scope::Dialogs => chord.types(),
@@ -345,7 +354,7 @@ impl Keymap {
         if chord.as_ref().is_some_and(|c| command.refuses(c)) {
             return Err(Refusal::Needed);
         }
-        if chord.is_none() && command.keeps_defaults() {
+        if chord.is_none() && (command.keeps_defaults() || command.keys().is_empty()) {
             return self.reset(command);
         }
         if chord

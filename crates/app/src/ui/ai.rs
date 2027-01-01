@@ -8,29 +8,77 @@ use gpui::{Div, Entity, Focusable, div, prelude::*, rgb};
 pub(super) use pr00fview_core::domain::agent::ORCHESTRATOR_FILE;
 pub(super) use pr00fview_core::domain::agent::{AI_PREFERENCE, INSTRUCTIONS_FILE};
 use pr00fview_core::domain::agent::{Agent, AiFeature, Experience, MAX_INSTRUCTIONS};
+use pr00fview_core::domain::profile::Autocompact;
 use std::cell::{Cell, RefCell};
 
 thread_local! {
     /// The stored choices. Read and written on the GPUI thread only.
-    static THRESHOLD: Cell<Option<u8>> = const { Cell::new(None) };
+    static THRESHOLD: Cell<Autocompact> = const { Cell::new(Autocompact::Native) };
     static STORED: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 pub(super) const AUTOCOMPACT: &str = "autocompact";
-pub(super) const PERCENTAGES: [u8; 4] = [70, 80, 90, 95];
+pub(super) const TOKEN_PRESETS: [u64; 4] = [64_000, 128_000, 200_000, 400_000];
 
 pub(super) fn set_autocompact(stored: &str) {
-    THRESHOLD.set(
-        stored
-            .trim()
-            .parse()
-            .ok()
-            .filter(|p| PERCENTAGES.contains(p)),
-    );
+    let stored = stored.trim();
+    let setting = if stored == "max" {
+        Some(Autocompact::Max)
+    } else if let Some(n) = stored.strip_prefix("tokens:") {
+        n.parse().ok().map(Autocompact::Tokens)
+    } else {
+        // Older versions wrote bare percentages.
+        Autocompact::preset(&format!("{stored}%"))
+    };
+    THRESHOLD.set(setting.unwrap_or(Autocompact::Native));
 }
 
-pub(super) fn autocompact() -> Option<u8> {
+pub(super) fn autocompact() -> Autocompact {
     THRESHOLD.get()
+}
+
+pub(super) fn token_count(n: u64) -> String {
+    let mut text = n.to_string();
+    for at in (1..text.len()).rev().skip(2).step_by(3) {
+        text.insert(at, ' ');
+    }
+    text
+}
+
+pub(super) fn limit_label(policy: Autocompact, window: Option<u64>) -> String {
+    match policy {
+        Autocompact::Native => tr("Desactivada", "Off").into(),
+        Autocompact::Max => window.map_or_else(
+            || "Max".into(),
+            |n| format!("Max · {} tokens", token_count(n)),
+        ),
+        Autocompact::Tokens(n) => format!("{} tokens", token_count(n.get())),
+        Autocompact::Percent(_) => window.and_then(|n| policy.tokens(n)).map_or_else(
+            || tr("Según ventana", "Window-based").into(),
+            |n| format!("{} tokens · {}", token_count(n), tr("variable", "variable")),
+        ),
+        Autocompact::Global => "Global".into(),
+    }
+}
+
+impl ReviewView {
+    pub(super) fn compact_window(
+        &self,
+        setup: Option<&pr00fview_core::domain::profile::Setup>,
+    ) -> Option<u64> {
+        let (tab, chat) = self.terminals.talks.shown.as_ref()?;
+        if let Some(setup) = setup
+            && (self.terminals.sessions.integrated_agent(*tab) != Some(setup.agent)
+                || setup
+                    .tuning
+                    .model
+                    .as_ref()
+                    .is_some_and(|m| Some(m) != chat.options.model.as_ref()))
+        {
+            return None;
+        }
+        Some(chat.usage?.window).filter(|n| *n > 0)
+    }
 }
 
 /// Name under which the agent a new session starts is stored, by its command.
@@ -528,15 +576,22 @@ mod tests {
     use std::{path::Path, rc::Rc};
 
     #[test]
-    fn autocompact_is_off_unless_a_supported_percentage_was_saved() {
-        assert_eq!(autocompact(), None);
-        for percent in PERCENTAGES {
+    fn autocompact_reads_token_counts_and_keeps_old_limits_relative() {
+        assert_eq!(autocompact(), Autocompact::Native);
+        for percent in [70, 80, 90, 95] {
             set_autocompact(&percent.to_string());
-            assert_eq!(autocompact(), Some(percent));
+            assert_eq!(autocompact().tokens(1000), Some(percent * 10));
         }
-        for stored in ["0", "", "invalid", "101", "80%"] {
+        set_autocompact("max");
+        assert_eq!(autocompact().tokens(123456), Some(123456));
+        for n in TOKEN_PRESETS {
+            set_autocompact(&format!("tokens:{n}"));
+            assert_eq!(autocompact().tokens(1_000_000), Some(n));
+        }
+        assert_eq!(token_count(1_234_567), "1 234 567");
+        for stored in ["0", "", "invalid", "101", "80%", "tokens:0"] {
             set_autocompact(stored);
-            assert_eq!(autocompact(), None);
+            assert_eq!(autocompact(), Autocompact::Native);
         }
     }
 

@@ -27,18 +27,95 @@ impl Tuning {
     }
 }
 
+/// Reference values only. Native compaction stays in the hands of the agent.
+pub fn native_tokens(agent: Agent, window: u64) -> Option<u64> {
+    let reserve = match agent {
+        Agent::Codex => window.div_ceil(10),
+        Agent::Pi => 16_384,
+        Agent::OpenCode => ((u128::from(window) * 15).div_ceil(100) as u64).max(16_000),
+        Agent::ClaudeCode | Agent::Antigravity => return None,
+    };
+    window.checked_sub(reserve).filter(|n| *n > 0)
+}
+
+/// Old settings stay relative to the model until replaced by a token limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompactPercent(u8);
+
+impl std::fmt::Display for CompactPercent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}%", self.0)
+    }
+}
+
+/// When Pr00fview should request compaction after a completed turn.
+/// Native leaves the decision entirely to the agent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Autocompact {
+    #[default]
+    Global,
+    Native,
+    Max,
+    Percent(CompactPercent),
+    Tokens(std::num::NonZeroU64),
+}
+
+impl Autocompact {
+    const PERCENTAGES: [u8; 4] = [70, 80, 90, 95];
+
+    pub fn preset(value: &str) -> Option<Self> {
+        if value == "native" {
+            return Some(Self::Native);
+        }
+        if value == "max" {
+            return Some(Self::Max);
+        }
+        let percent = value.strip_suffix('%')?.parse().ok()?;
+        Self::PERCENTAGES
+            .contains(&percent)
+            .then_some(Self::Percent(CompactPercent(percent)))
+    }
+
+    pub fn tokens(self, window: u64) -> Option<u64> {
+        match self {
+            Self::Global | Self::Native => None,
+            Self::Max => (window > 0).then_some(window),
+            Self::Tokens(n) => Some(n.get()),
+            Self::Percent(p) => Some((u128::from(window) * u128::from(p.0)).div_ceil(100) as u64),
+        }
+    }
+
+    pub fn reached(self, context: u64, window: u64, global: Self) -> bool {
+        let policy = if self == Self::Global { global } else { self };
+        context > 0
+            && context <= window
+            && policy.tokens(window).is_some_and(|limit| context >= limit)
+    }
+}
+
 /// An agent and how it is set up.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Setup {
     pub agent: Agent,
     pub tuning: Tuning,
+    pub autocompact: Autocompact,
 }
 
 impl Setup {
+    pub fn matches_chat(&self, agent: Agent, model: Option<&str>) -> bool {
+        self.agent == agent
+            && self
+                .tuning
+                .model
+                .as_deref()
+                .is_none_or(|m| Some(m) == model)
+    }
+
     pub fn plain(agent: Agent) -> Self {
         Self {
             agent,
             tuning: Tuning::default(),
+            autocompact: Autocompact::Global,
         }
     }
 }
@@ -71,6 +148,14 @@ pub enum Change {
     Create(Profile),
     /// Gives the profile of this name these setups.
     Set(Profile),
+    /// Patch just this role, checking the chat against the latest profile on disk.
+    Compact {
+        name: String,
+        worker: bool,
+        agent: Agent,
+        model: Option<String>,
+        limit: Autocompact,
+    },
     Rename {
         name: String,
         to: String,
@@ -91,6 +176,7 @@ pub enum Change {
 pub enum Refused {
     EmptyName,
     NameTaken,
+    ModelChanged,
     /// No profile has the name the edit is about.
     Missing,
 }
@@ -146,6 +232,26 @@ pub fn plan(profiles: &[Profile], default: &str, change: &Change) -> Result<Plan
             at: at(&new.name)?,
             profile: tidy(new, new.name.clone()),
         },
+        Change::Compact {
+            name,
+            worker,
+            agent,
+            model,
+            limit,
+        } => {
+            let index = at(name)?;
+            let mut profile = profiles[index].clone();
+            let setup = if *worker {
+                &mut profile.workers
+            } else {
+                &mut profile.orchestrator
+            };
+            if !setup.matches_chat(*agent, model.as_deref()) {
+                return Err(Refused::ModelChanged);
+            }
+            setup.autocompact = *limit;
+            Effect::Replace { at: index, profile }
+        }
         Change::Rename { name, to } => {
             let index = at(name)?;
             let to = free(to, Some(index))?;
@@ -228,6 +334,7 @@ mod tests {
             name: "Mixed".into(),
             orchestrator: Setup::plain(Agent::ClaudeCode),
             workers: Setup {
+                autocompact: Autocompact::Global,
                 agent: Agent::Codex,
                 tuning: Tuning {
                     model: Some("small".into()),

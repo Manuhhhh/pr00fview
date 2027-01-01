@@ -5,6 +5,53 @@ use crate::ui::theme::ink;
 use crate::ui::theme::{self, Face};
 use gpui::{AnyElement, relative};
 
+/// One click target for both keys. Keep the normal label for other bindings.
+fn quick_open() -> gpui::Stateful<Div> {
+    let Some(letter) = keys::quick_letter() else {
+        let label = keys::label(Command::GoToFile);
+        let label = if label.is_empty() {
+            tr("Ir a…", "Go to…").into()
+        } else {
+            label
+        };
+        return small_button("quick-open", label, true);
+    };
+    let keycap = |width| {
+        row()
+            .justify_center()
+            .w(zpx(width))
+            .h(zpx(20.))
+            .rounded(zpx(4.))
+            .border_1()
+            .border_color(rgb(ink::border()))
+            .bg(rgb(ink::page()))
+    };
+    let space = div()
+        .w(zpx(16.))
+        .h(zpx(5.))
+        .border_l_1()
+        .border_r_1()
+        .border_b_1()
+        .border_color(rgb(ink::white()));
+    row()
+        .id("quick-open")
+        .flex_none()
+        .gap(zpx(3.))
+        .p(zpx(2.))
+        .rounded(zpx(4.))
+        .text_color(rgb(ink::white()))
+        .text_size(zpx(11.))
+        .line_height(zpx(16.))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(ink::selected())))
+        .active(|s| s.bg(rgb(ink::hover_strong())))
+        .tooltip(|_, cx| cx.new(|_| Hint(tr("Ir a un archivo", "Go to file"))).into())
+        .items_center()
+        .child(keycap(30.).child(space))
+        .child(div().text_color(rgb(ink::muted())).child("+"))
+        .child(keycap(20.).child(letter))
+}
+
 /// One line of a patch, colored by its sign; plain when `patch` is off.
 pub(super) fn patch_line(line: &SharedString, patch: bool) -> Div {
     let state = match line.chars().next().filter(|_| patch) {
@@ -338,13 +385,8 @@ impl ReviewView {
                             .child(label),
                     )
                     .when(panel == Panel::Files, |el| {
-                        let quick = match keys::label(Command::GoToFile) {
-                            keys if keys.is_empty() => tr("Ir a…", "Go to…").into(),
-                            keys => keys,
-                        };
                         el.child(
-                            small_button("quick-open", quick, true)
-                                .on_click(cx.listener(|v, _, w, cx| v.show_picker(w, cx))),
+                            quick_open().on_click(cx.listener(|v, _, w, cx| v.show_picker(w, cx))),
                         )
                     })
                     .when(panel == Panel::Terminals, |el| {

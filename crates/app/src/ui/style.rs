@@ -700,6 +700,7 @@ pub enum Icon {
     Expand,
     Bug,
     Flask,
+    Install,
     Check,
     Terminal,
     Dock,
@@ -894,6 +895,11 @@ pub fn sized_icon(icon: Icon, color: u32, scale: f32) -> AnyElement {
             &[(5, 2), (11, 2)],
             &[(6, 2), (6, 7), (3, 13), (13, 13), (10, 7), (10, 2)],
             &[(5, 10), (11, 10)],
+        ],
+        Icon::Install => &[
+            &[(8, 2), (8, 10)],
+            &[(5, 7), (8, 10), (11, 7)],
+            &[(2, 10), (2, 14), (14, 14), (14, 10)],
         ],
         Icon::Check => &[&[(3, 9), (6, 12), (13, 4)]],
         Icon::Lock => &[

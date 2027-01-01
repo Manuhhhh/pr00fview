@@ -2071,6 +2071,8 @@ impl Render for Editor {
             .children(suggestions)
             .when(self.linked().is_some(), |el| el.cursor_pointer())
             .w_full()
+            // Center the whole line so text, selection and caret share the same origin.
+            .when(self.single_line, |el| el.flex().flex_col().justify_center())
             .when(!embedded, |el| {
                 el.h_full().overflow_y_scroll().track_scroll(&self.scroll)
             })

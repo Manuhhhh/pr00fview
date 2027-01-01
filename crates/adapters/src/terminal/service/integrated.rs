@@ -445,7 +445,10 @@ impl Service {
                 if !worker {
                     self.keep_profile(id, &name);
                 }
-                let role = Setup { agent, tuning };
+                let role = Setup {
+                    tuning,
+                    ..Setup::plain(agent)
+                };
                 self.new_chat(id, name, &cwd, role, first, resume)
             }
             AgentCommand::Prompt { tab, text } => {
@@ -766,7 +769,7 @@ impl Service {
         first: Option<String>,
         resume: Option<Resume>,
     ) {
-        let Setup { agent, tuning } = role;
+        let Setup { agent, tuning, .. } = role;
         // A tab whose agent still runs keeps what it has.
         if self.agents.get(&name).is_some_and(Integrated::live) {
             let start = Start {

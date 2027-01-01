@@ -533,7 +533,22 @@ impl ReviewView {
             .integrated_agent(tab)
             .zip(conversation.as_deref())
             .is_some_and(|(agent, chat)| compact::supports(agent, chat));
-        let usage = conversation.as_ref().and_then(|c| c.usage).map(used);
+        let mut usage = conversation
+            .as_ref()
+            .and_then(|c| c.usage)
+            .map(used)
+            .unwrap_or_default();
+        if can_compact {
+            usage.push(
+                self.chat_chooser(
+                    "chat-autocompact",
+                    "Auto compact ▾".into(),
+                    Menu::Compact,
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
         let buttons = conversation.as_ref().and_then(|c| {
             let model = c.model_in_use()?;
             let effort = (!model.efforts.is_empty()).then(|| {
@@ -671,13 +686,13 @@ impl ReviewView {
                             .map(|a| note(a.name(), ink::white())),
                     ),
             )
-            .children(usage.map(|meters| {
+            .children((!usage.is_empty()).then(|| {
                 row()
                     .justify_end()
                     .flex_wrap()
                     .gap(zpx(14.))
                     .px(zpx(4.))
-                    .children(meters)
+                    .children(usage)
             }))
     }
 

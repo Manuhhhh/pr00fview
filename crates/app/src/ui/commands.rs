@@ -346,6 +346,10 @@ impl Card {
         self.grab = Some((y, self.bounds.bounds().size.height.into()));
     }
 
+    pub(in crate::ui) fn release(&mut self) {
+        self.grab = None;
+    }
+
     /// Follows the pointer while the border is held; false when it is not.
     pub(in crate::ui) fn drag(&mut self, event: &MouseMoveEvent, window: &Window) -> bool {
         let Some(grab) = self.grab else { return false };
@@ -834,6 +838,16 @@ impl ReviewView {
             // Let the scrolling tasks show through the two curved corners.
             .when(over_tasks, |el| el.mt(-zpx(CARD_RADIUS)))
             .occlude()
+            // The card occludes the root resize listener when moving down into it.
+            .on_mouse_move(cx.listener(|v, e: &MouseMoveEvent, window, cx| {
+                if v.layout.commands.drag(e, window) {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|v, _, _, _| v.layout.commands.release()),
+            )
             .rounded(zpx(CARD_RADIUS))
             .border_1()
             .border_color(rgb(ink::border()))
@@ -908,6 +922,7 @@ impl ReviewView {
             (Kind::Check, "check"),
             (Kind::Lint, "lint"),
             (Kind::Debug, "debug"),
+            (Kind::Install, "install"),
             (Kind::Custom, "other"),
         ];
         let kinds = kinds.map(|(kind, name)| {
@@ -1190,8 +1205,8 @@ impl ReviewView {
                 ))
             },
         )
-        .on_click(cx.listener(move |v, _, _, cx| {
-            v.terminals.actions_menu = None;
+        .on_click(cx.listener(move |v, _, w, cx| {
+            v.close_actions_menu(w, cx);
             v.terminals.commands_open = !open;
             v.load_ai_choices();
             cx.notify();
@@ -1506,6 +1521,80 @@ mod tests {
         assert_eq!(state(&passed, true).1, ink::green());
         assert_eq!(Mark::of(&entry(None), true), None);
         assert_eq!(state(&entry(None), true).0, "YOLO");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn commands_grip_tracks_the_pointer_inside_the_card_too() {
+        use gpui::{Entity, MouseUpEvent, PlatformInput, point};
+        struct Panel(Entity<ReviewView>);
+        impl gpui::Render for Panel {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.0.update(cx, |v, cx| {
+                    div()
+                        .flex()
+                        .w(zpx(320.))
+                        .h(zpx(500.))
+                        .on_mouse_move(cx.listener(ReviewView::resize))
+                        .child(v.tasks_and_commands(cx))
+                })
+            }
+        }
+        gpui_platform::headless().run(|cx| {
+            let view =
+                cx.new(|cx| crate::ui::editor_regressions::plain_view(Path::new("demo"), "", cx));
+            view.update(cx, |v, _| v.layout.commands.height = Some(zpx(200.).into()));
+            let panel = Panel(view.clone());
+            let open = cx.open_window(Default::default(), |_, cx| cx.new(|_| panel));
+            cx.spawn(async move |cx| {
+                let handle: gpui::AnyWindowHandle = open.await.unwrap().into();
+                handle
+                    .update(cx, |_, w, cx| {
+                        w.draw(cx).clear(cx);
+                        let bounds = view.read(cx).layout.commands.bounds.bounds();
+                        let from = point(bounds.center().x, bounds.top() + zpx(4.));
+                        let button = MouseButton::Left;
+                        w.dispatch_event(
+                            PlatformInput::MouseDown(MouseDownEvent {
+                                button,
+                                position: from,
+                                click_count: 1,
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                        assert!(view.read(cx).layout.commands.grab.is_some());
+                        for delta in [40., -30., 60.] {
+                            w.dispatch_event(
+                                PlatformInput::MouseMove(MouseMoveEvent {
+                                    pressed_button: Some(button),
+                                    position: point(from.x, from.y + zpx(delta)),
+                                    ..Default::default()
+                                }),
+                                cx,
+                            );
+                            let height = view.read(cx).layout.commands.height.unwrap();
+                            let expected = f32::from(bounds.size.height - zpx(delta));
+                            assert!(
+                                (height - expected).abs() < 1.,
+                                "height {height}, expected {expected}"
+                            );
+                        }
+                        w.dispatch_event(
+                            PlatformInput::MouseUp(MouseUpEvent {
+                                button,
+                                position: point(from.x, from.y + zpx(60.)),
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                        assert!(view.read(cx).layout.commands.grab.is_none());
+                    })
+                    .unwrap();
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
     }
 
     #[cfg(target_os = "linux")]

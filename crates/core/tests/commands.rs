@@ -585,6 +585,12 @@ fn debug_is_a_category_of_its_own() {
 }
 
 #[test]
+fn install_is_a_category_of_its_own() {
+    assert_eq!(Kind::of("Install"), Kind::Install);
+    assert_eq!(Kind::Install.name(), "install");
+}
+
+#[test]
 fn reusable_commands_require_their_own_approval_and_keep_the_last_arguments() {
     let mut queue = Queue::default();
     let w = Path::new(W);

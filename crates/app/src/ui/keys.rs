@@ -52,6 +52,12 @@ pub(super) fn chords(command: Command) -> Vec<Chord> {
     KEYMAP.with_borrow(|map| map.chords(command))
 }
 
+/// The keycap after the space bar in the Files sidebar.
+pub(super) fn quick_letter() -> Option<String> {
+    let chord = chords(Command::GoToFile).into_iter().next()?;
+    (chord.after_space && chord.key.chars().count() == 1).then(|| chord.key.to_uppercase())
+}
+
 /// Whether Space followed by a key goes to a file, so that Space waits for it.
 pub(super) fn space_waits() -> bool {
     chords(Command::GoToFile).iter().any(|c| c.after_space)
@@ -155,6 +161,7 @@ fn scope_title(scope: Scope) -> &'static str {
         Scope::Everywhere => tr("En toda la ventana", "Everywhere"),
         Scope::Code => tr("Archivos y menús", "Files and menus"),
         Scope::Editor => tr("Editor", "Editor"),
+        Scope::Chat => tr("Chat integrado", "Integrated chat"),
         Scope::Terminal => tr("Terminal", "Terminal"),
         Scope::Review => tr("Revisión", "Review"),
         Scope::Explorer => tr("Explorador", "Explorer"),
@@ -169,6 +176,14 @@ fn title(command: Command) -> &'static str {
         NewTab => tr("Nueva pestaña de terminal", "New terminal tab"),
         NewTerminal => tr("Nueva terminal", "New terminal"),
         NewOrchestrator => tr("Nuevo orquestador", "New orchestrator"),
+        NewAgentTab => tr("Abrir agente en otra pestaña", "Open agent in new tab"),
+        ResetChat => tr("Reiniciar conversación", "Reset conversation"),
+        ResumeChat => tr(
+            "Retomar conversación de Claude Code (/resume)",
+            "Resume Claude Code conversation (/resume)",
+        ),
+        UndoMessage => tr("Deshacer mensajes", "Undo messages"),
+        CompactChat => tr("Compactar conversación", "Compact conversation"),
         NewAgent => tr("Nuevo agente", "New agent"),
         CloseWindow => tr("Cerrar el archivo o la pestaña", "Close the file or tab"),
         RenameTab => tr("Renombrar la pestaña", "Rename the tab"),
@@ -575,8 +590,19 @@ impl ReviewView {
                     v.change_keys(command, |map| map.reset(command), cx)
                 }))
             });
-        // Leaving a command without keys is part of changing them.
-        let clears = awaited && !command.keeps_defaults() && !own.is_empty();
+        let clears = if command.keeps_defaults() {
+            changed
+        } else {
+            !own.is_empty()
+        };
+        let clear = small_button(("key-clear", at), tr("Quitar", "Unbind").into(), clears)
+            .px(zpx(12.))
+            .line_height(zpx(30.))
+            .when(clears, |el| {
+                el.on_click(cx.listener(move |v, _, _, cx| {
+                    v.change_keys(command, |map| map.choose(command, None), cx)
+                }))
+            });
         let problem = self.nav.keys.problem.as_ref();
         let problem = problem.filter(|(of, _)| *of == command).map(|(_, why)| {
             div()
@@ -594,15 +620,8 @@ impl ReviewView {
                     .flex_wrap()
                     .gap(zpx(12.))
                     .child(div().flex_1().min_w(zpx(180.)).child(title(command)))
-                    .when(clears, |el| {
-                        el.child(
-                            small_button(("key-clear", at), tr("Quitar", "Remove").into(), true)
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    v.change_keys(command, |map| map.choose(command, None), cx)
-                                })),
-                        )
-                    })
                     .child(keys)
+                    .child(clear)
                     .child(reset),
             )
             .children(problem)

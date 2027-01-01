@@ -10,7 +10,8 @@ use std::{
 use pr00fview_core::domain::{
     agent::Agent,
     profile::{
-        self, Change, Effect, Profile, Refused, SELECTED_PREFERENCE as SELECTED, Setup, Tuning,
+        self, Autocompact, Change, Effect, Profile, Refused, SELECTED_PREFERENCE as SELECTED,
+        Setup, Tuning,
     },
 };
 use serde_json::Value;
@@ -282,6 +283,19 @@ fn write_entry(entry: &mut Value, before: Option<&Profile>, after: &Profile) {
         if before.is_none_or(|before| before.agent != after.agent) {
             role["agent"] = after.agent.command().into();
         }
+        if before.is_none_or(|s| s.autocompact != after.autocompact) {
+            match after.autocompact {
+                Autocompact::Global => {
+                    if let Some(object) = role.as_object_mut() {
+                        object.shift_remove("autocompact");
+                    }
+                }
+                Autocompact::Max => role["autocompact"] = "max".into(),
+                Autocompact::Native => role["autocompact"] = "native".into(),
+                Autocompact::Percent(p) => role["autocompact"] = p.to_string().into(),
+                Autocompact::Tokens(n) => role["autocompact"] = n.get().into(),
+            }
+        }
         let asked = [
             (
                 "model",
@@ -341,8 +355,18 @@ fn role(value: &Value) -> Result<Setup, String> {
         Value::String(text) => Ok(Some(text.clone()).filter(|t| !t.is_empty())),
         _ => Err(format!("\"{key}\" must be text")),
     };
+    let autocompact = match &value["autocompact"] {
+        Value::Null => Some(Autocompact::Global),
+        Value::String(s) => Autocompact::preset(s),
+        n => n
+            .as_u64()
+            .and_then(std::num::NonZeroU64::new)
+            .map(Autocompact::Tokens),
+    }
+    .ok_or("autocompact must be native, max or a positive token count")?;
     Ok(Setup {
         agent,
+        autocompact,
         tuning: Tuning {
             model: text("model")?,
             effort: text("effort")?,
@@ -353,6 +377,28 @@ fn role(value: &Value) -> Result<Setup, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn autocompact_round_trips_per_role_and_rejects_invalid_limits() {
+        let mut entry = serde_json::json!({
+            "name":"Mixed",
+            "orchestrator":{"agent":"claude","autocompact":"native"},
+            "workers":{"agent":"codex","autocompact":123456}
+        });
+        let read = |entry: &Value| parse(&serde_json::json!({"profiles":[entry]}).to_string());
+        let profile = read(&entry).unwrap().remove(0);
+        let mut written = Value::Null;
+        write_entry(&mut written, None, &profile);
+        assert_eq!(written, entry);
+        entry["workers"]["autocompact"] = "max".into();
+        let changed = read(&entry).unwrap().remove(0);
+        write_entry(&mut written, Some(&profile), &changed);
+        assert_eq!(written, entry);
+        for bad in [0.into(), (-1).into(), "101%".into(), "bad".into()] {
+            entry["workers"]["autocompact"] = bad;
+            assert!(read(&entry).is_err());
+        }
+    }
 
     #[test]
     fn a_rename_moves_the_sessions_of_every_list_that_had_the_old_name() {
@@ -487,6 +533,30 @@ mod tests {
             name: name.into(),
             to: to.into(),
         }
+    }
+
+    #[test]
+    fn chat_compaction_saves_only_the_selected_role_and_survives_reopening() {
+        let dir = stored(EXTRA, "B\n");
+        let config = dir.path();
+        let mut expected = json(config);
+        let mut change = Change::Compact {
+            name: "A".into(),
+            worker: false,
+            agent: Agent::ClaudeCode,
+            model: Some("opus".into()),
+            limit: Autocompact::Tokens(76543.try_into().unwrap()),
+        };
+        let saved = edit_in(config, &change).unwrap();
+        assert_eq!(saved.default, "B");
+        assert_eq!(load_in(config).unwrap(), saved.profiles);
+        expected["profiles"][0]["orchestrator"]["autocompact"] = 76543.into();
+        assert_eq!(json(config), expected);
+        if let Change::Compact { limit, .. } = &mut change {
+            *limit = Autocompact::Global;
+        }
+        edit_in(config, &change).unwrap();
+        assert_eq!(json(config), serde_json::from_str::<Value>(EXTRA).unwrap());
     }
 
     #[test]

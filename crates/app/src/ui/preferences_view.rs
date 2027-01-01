@@ -226,8 +226,8 @@ impl Setting {
                 "Panels appear at once, without sliding or spinning.",
             ),
             Self::Autocompact => tr(
-                "En chats integrados compatibles, compactar al terminar un turno si se alcanzó este porcentaje de la ventana de contexto.",
-                "In supported integrated chats, compact after a turn when this much of the context window is in use.",
+                "Compactar al llegar al límite de tokens al final del turno. Max usa toda la ventana. Podés cambiarlo por modelo en Perfiles.",
+                "Compact after a turn at this token count. Max uses the full window. Override per model in Profiles.",
             ),
             Self::DefaultAgent => tr(
                 "El modo también se aplica a los agentes del botón +. Elegí Solo terminal para iniciar sin agente.",
@@ -295,7 +295,7 @@ impl Setting {
             Self::Zoom => "zoom escala scale grande big letra vista",
             Self::HighContrast => "contraste contrast vision visión leer",
             Self::ReducedMotion => "movimiento motion animacion animación animation mareo",
-            Self::Autocompact => "autocompact compactar contexto context tokens porcentaje percent",
+            Self::Autocompact => "autocompact compactar contexto context tokens max",
             Self::DefaultAgent => {
                 "ia ai agente agent sesion sesión session default terminal menú menu plus integrado integrated acp codex claude opencode antigravity pi"
             }
@@ -1062,22 +1062,30 @@ impl ReviewView {
     }
 
     fn autocompact_choice(&self, cx: &mut Context<Self>) -> Div {
-        let choices = std::iter::once(None).chain(ai::PERCENTAGES.map(Some));
+        use pr00fview_core::domain::profile::Autocompact;
+        let current = ai::autocompact();
+        let mut choices = vec![(Autocompact::Native, "0".to_owned())];
+        choices.extend(ai::TOKEN_PRESETS.map(|n| {
+            (
+                Autocompact::Tokens(n.try_into().unwrap()),
+                format!("tokens:{n}"),
+            )
+        }));
+        if !choices.iter().any(|(v, _)| *v == current) && current != Autocompact::Max {
+            choices.push((current, String::new()));
+        }
+        choices.push((Autocompact::Max, "max".to_owned()));
         segments(
             choices
-                .map(|value| {
-                    let stored = value.unwrap_or_default().to_string();
+                .into_iter()
+                .enumerate()
+                .map(|(i, (value, stored))| {
                     let label = match value {
-                        None => tr("Desactivada", "Off").to_owned(),
-                        Some(percent) => format!("{percent}%"),
+                        Autocompact::Tokens(n) => ai::token_count(n.get()),
+                        _ => ai::limit_label(value, self.compact_window(None)),
                     };
-                    let selected = ai::autocompact() == value;
-                    segment(
-                        ("autocompact", value.unwrap_or_default() as usize),
-                        label,
-                        selected,
-                    )
-                    .when(!selected, |el| {
+                    let selected = current == value;
+                    segment(("autocompact", i), label, selected).when(!selected, |el| {
                         el.on_click(cx.listener(move |v, _, _, cx| {
                             ai::set_autocompact(&stored);
                             v.persist(ai::AUTOCOMPACT, stored.clone(), cx);

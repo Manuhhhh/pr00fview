@@ -175,7 +175,10 @@ impl ReviewView {
             Update::Notes(id, told) => self.notes_answered(id, told, cx),
             Update::Commands(entries, _) => self.hear_commands(entries, cx),
             Update::SessionProfile(tab, profile) => {
-                self.terminals.session_profiles.insert(tab, profile);
+                if self.terminals.session_profiles.get(&tab) != Some(&profile) {
+                    self.terminals.session_profiles.insert(tab, profile);
+                    self.refresh_compact_settings(cx);
+                }
             }
             Update::Planning(tabs) => {
                 self.terminals.overview.planning = Some(tabs.into_iter().collect())

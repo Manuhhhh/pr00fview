@@ -436,3 +436,44 @@ fn a_service_that_records_no_use_leaves_the_card_listing_the_whole_project() {
         assert_eq!(ids(v.card_commands()), [1, 2, 4]);
     });
 }
+
+#[test]
+fn chat_shortcuts_keep_the_draft_and_use_the_same_confirmations() {
+    let conversation = Conversation {
+        entries: vec![Entry::Prompt("one".into())],
+        checkpoints: vec![(0, "a".into())],
+        phase: Phase::Ready,
+        ..Conversation::default()
+    };
+    let host = with_chat(Agent::ClaudeCode, conversation, |window, cx, input| {
+        window
+            .update(cx, |v, w, cx| {
+                keys::set_stored("undo-message=ctrl-alt-f7\nreset-chat=ctrl-alt-f8\ncompact-chat=ctrl-alt-f9\nresume-chat=ctrl-alt-f10");
+                w.focus(&input.focus_handle(cx), cx);
+                input.update(cx, |i, cx| i.type_text("/draft", cx));
+                let press = |text: &'static str| gpui::KeystrokeEvent {
+                    keystroke: gpui::Keystroke::parse(text).unwrap(),
+                    input_preference: gpui::InputPreference::KeyBindings,
+                    action: None,
+                    context_stack: Vec::new(),
+                };
+                v.intercept(&press("ctrl-alt-f10"), w, cx);
+                // Do not send the draft while the history is loading.
+                assert!(v.menu_key("enter", cx));
+                assert!(v.menu_key("escape", cx));
+                assert_eq!(input.read(cx).text(), "/draft");
+                v.intercept(&press("ctrl-alt-f7"), w, cx);
+                assert!(v.menu_key("escape", cx));
+                v.intercept(&press("ctrl-alt-f9"), w, cx);
+                assert!(v.asks_to_compact(v.terminals.current_tab().unwrap().id));
+                v.intercept(&press("ctrl-alt-f8"), w, cx);
+                assert_eq!(input.read(cx).text(), "/draft");
+                keys::set_stored("");
+            })
+            .unwrap();
+    });
+    assert!(host.asked().iter().any(|command| matches!(
+        command,
+        Command::Agent(AgentCommand::Restart { resume: None, .. })
+    )));
+}

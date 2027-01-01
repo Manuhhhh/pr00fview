@@ -56,6 +56,7 @@ fn a_key_is_changed_by_pressing_it_in_settings_and_the_old_one_does_nothing() {
     with_window(|v, w, cx| {
         v.show_settings(cx);
         assert_eq!(keys::label(Command::GoToFile), "Espacio E");
+        assert_eq!(keys::quick_letter().as_deref(), Some("E"));
         v.await_keys(Command::GoToFile, w, cx);
         // What the pressed keys run now does not happen while they are recorded.
         press("ctrl-w", v, w, cx);
@@ -64,6 +65,7 @@ fn a_key_is_changed_by_pressing_it_in_settings_and_the_old_one_does_nothing() {
         // It was refused: another can be pressed at once.
         press("ctrl-alt-p", v, w, cx);
         assert_eq!(keys::label(Command::GoToFile), "Ctrl+Alt+P");
+        assert_eq!(keys::quick_letter().as_deref(), None);
         assert!(v.nav.quick.is_none());
 
         press("space", v, w, cx);
@@ -78,6 +80,7 @@ fn a_key_is_changed_by_pressing_it_in_settings_and_the_old_one_does_nothing() {
         press("space", v, w, cx);
         press("p", v, w, cx);
         assert_eq!(keys::label(Command::GoToFile), "Espacio P");
+        assert_eq!(keys::quick_letter().as_deref(), Some("P"));
         press("space", v, w, cx);
         press("p", v, w, cx);
         assert!(v.nav.quick.is_some());
@@ -194,6 +197,13 @@ fn the_new_agent_key_opens_a_session_with_the_default_agent_or_claude() {
         };
         set_default_agent("codex-acp");
         press("ctrl-shift-a", v, w, cx);
+        assert_eq!(started(v), Some(Agent::Codex));
+        let session = v.terminals.selected;
+        let first = v.terminals.current_tab().unwrap().id;
+        keys::set_stored("new-agent-tab=ctrl-alt-f7");
+        press("ctrl-alt-f7", v, w, cx);
+        assert_eq!(v.terminals.selected, session);
+        assert_ne!(v.terminals.current_tab().unwrap().id, first);
         assert_eq!(started(v), Some(Agent::Codex));
         // Without a default it is Claude, in its terminal, as from the box of the chat.
         set_default_agent("");

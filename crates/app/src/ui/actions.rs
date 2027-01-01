@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::commands::{Mark, mark_view};
+use super::editor::{Editor, TextChanged};
 use super::extensions::{FLINT, Programs};
 use super::settings::{
     HIDDEN_COMMANDS, PINNED_COMMANDS, command_hidden, command_pinned, toggle_hidden_command,
@@ -14,8 +15,10 @@ use super::settings::{
 use super::style::*;
 use super::terminals::{quoted, tool_button};
 use super::theme::ink;
+use super::workspaces::ProjectPath;
 use super::{Context, ReviewView, tr};
 use gpui::{Anchor, Div, MouseButton, MouseDownEvent, SharedString, div, prelude::*, rgb};
+use gpui::{Entity, FocusHandle, Focusable, Window};
 use pr00fview_core::domain::actions::{Action, ActionKind};
 use pr00fview_core::domain::activation::data_id;
 use pr00fview_core::domain::commands::Kind;
@@ -169,6 +172,13 @@ fn file_offers(
     out
 }
 
+pub(super) struct Menu {
+    kind: Kind,
+    search: Entity<Editor>,
+    back: Option<FocusHandle>,
+    expanded: bool,
+}
+
 /// One line of a button's list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Way {
@@ -188,7 +198,46 @@ enum Way {
 }
 
 impl Way {
-    /// What it is pinned by.
+    fn description(&self, several: bool) -> (String, Option<String>) {
+        match self {
+            Way::Type(offer) => {
+                let place = match offer.folder.to_str() {
+                    Some("") | None => ".",
+                    Some(folder) => folder,
+                };
+                let label = match offer.of_file {
+                    true => file_label(&offer.label),
+                    false => offer.label.clone(),
+                };
+                let label = match several {
+                    true => format!("{label} · {place}"),
+                    false => label,
+                };
+                (label, Some(offer.line.clone()))
+            }
+            Way::AllTests => (tr("Todos los tests", "All tests").to_owned(), None),
+            Way::FileTests => (tr("Este archivo", "This file").to_owned(), None),
+            Way::Linters => (
+                file_label(tr("linters instalados", "installed linters")),
+                None,
+            ),
+            Way::Declared { label, command, .. } => (
+                format!("{label} · {}", tr("declarado", "declared")),
+                Some(command.clone()),
+            ),
+        }
+    }
+
+    fn matches(&self, query: &str, several: bool) -> bool {
+        if query.is_empty() {
+            return true;
+        }
+        let (label, line) = self.description(several);
+        let text = format!("{label} {}", line.unwrap_or_default()).to_lowercase();
+        query.split_whitespace().all(|part| text.contains(part))
+    }
+
+    /// What it is pinned and hidden by.
     fn key(&self) -> String {
         match self {
             Way::Type(offer) => offer.key.clone(),
@@ -248,6 +297,24 @@ fn with_declared(mut ways: Vec<Way>, declared: Vec<(Way, bool)>) -> (Vec<Way>, O
         _ => None,
     });
     (ways, direct)
+}
+
+fn searchable(visible: usize, hidden: usize) -> bool {
+    visible + hidden > 7
+}
+
+/// A hidden override must never run from the main button.
+fn group_ways(
+    ways: Vec<Way>,
+    declared: Vec<(Way, bool)>,
+    hidden: impl Fn(&str) -> bool,
+) -> (Vec<Way>, Vec<Way>, Option<Way>) {
+    let (mut folded, visible): (Vec<_>, Vec<_>) = ways.into_iter().partition(|w| hidden(&w.key()));
+    let (other, declared): (Vec<_>, Vec<_>) =
+        declared.into_iter().partition(|(w, _)| hidden(&w.key()));
+    folded.extend(other.into_iter().map(|(w, _)| w));
+    let (visible, direct) = with_declared(visible, declared);
+    (visible, folded, direct)
 }
 
 /// The pinned ways, then the others, each group in the order it had.
@@ -340,8 +407,76 @@ impl ReviewView {
         offered
     }
 
+    pub(super) fn close_actions_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = self.terminals.actions_menu.take() {
+            if menu.search.focus_handle(cx).is_focused(window)
+                && let Some(back) = menu.back
+            {
+                window.focus(&back, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn action_search_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.terminals
+            .actions_menu
+            .as_ref()
+            .is_some_and(|menu| menu.search.focus_handle(cx).is_focused(window))
+    }
+
+    fn toggle_actions_menu(
+        &mut self,
+        kind: Kind,
+        filter: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self
+            .terminals
+            .actions_menu
+            .as_ref()
+            .is_some_and(|m| m.kind == kind);
+        self.close_actions_menu(window, cx);
+        if open {
+            return;
+        }
+        self.terminals.commands_open = false;
+        let search = cx.new(Editor::search_input);
+        cx.subscribe(&search, |v, input, _: &TextChanged, cx| {
+            if let Some(menu) = &mut v.terminals.actions_menu
+                && menu.search == input
+            {
+                menu.expanded = !input.read(cx).text().trim().is_empty();
+                cx.notify();
+            }
+        })
+        .detach();
+        let back = window.focused(cx);
+        if filter {
+            window.focus(&search.focus_handle(cx), cx);
+        }
+        self.terminals.actions_menu = Some(Menu {
+            kind,
+            search,
+            back,
+            expanded: false,
+        });
+        cx.notify();
+    }
+
+    fn set_ways_hidden(&mut self, keys: &[String], hide: bool, cx: &mut Context<Self>) {
+        if let Some(root) = self.root.as_deref() {
+            if let Some(menu) = &mut self.terminals.actions_menu {
+                menu.expanded = false;
+            }
+            let stored = super::settings::set_commands_hidden(root, keys, hide);
+            self.persist(HIDDEN_COMMANDS, stored, cx);
+        }
+    }
+
     fn take_way(&mut self, way: Way, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        self.terminals.actions_menu = None;
+        self.close_actions_menu(window, cx);
         match way {
             Way::Type(offer) => {
                 if let Some(root) = self.root.clone() {
@@ -370,7 +505,7 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// Hides an extension command of the open project from its button, or shows it again.
+    /// Hides a command of the open project from its button, or shows it again.
     pub(super) fn toggle_command(&mut self, key: &str, cx: &mut Context<Self>) {
         if let Some(root) = &self.root {
             let stored = toggle_hidden_command(root, key);
@@ -392,7 +527,7 @@ impl ReviewView {
             .is_some_and(|root| command_pinned(root, key))
     }
 
-    /// Lint, Check, Tests, Build, Debug and Run, as far as each can be done: the square buttons of
+    /// Lint, Check, Tests, Build, Install, Debug and Run, as far as each can be done: the square buttons of
     /// the bar of open files.
     pub(super) fn action_buttons(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let offered = self.offered(cx);
@@ -434,6 +569,14 @@ impl ReviewView {
                 ink::amber(),
             ),
             (
+                Kind::Install,
+                None,
+                "footer-install",
+                Icon::Install,
+                tr("Instalar", "Install"),
+                ink::blue(),
+            ),
+            (
                 Kind::Debug,
                 Some(ActionKind::Debug),
                 "footer-debug",
@@ -454,11 +597,7 @@ impl ReviewView {
             .into_iter()
             .filter_map(|(kind, of_extensions, id, mark, label, color)| {
                 let of_kind = offered.iter().filter(|o| Some(o.kind) == of_extensions);
-                let (hidden, typed): (Vec<_>, Vec<_>) = of_kind.cloned().partition(|o| {
-                    let root = self.root.as_deref();
-                    root.is_some_and(|root| command_hidden(root, &o.key))
-                });
-                let typed = typed.into_iter();
+                let typed = of_kind.cloned();
                 let ways = match kind {
                     Kind::Test => test_ways(tested, listed, typed),
                     Kind::Lint => {
@@ -479,7 +618,11 @@ impl ReviewView {
                     };
                     (way, e.declaration.overrides)
                 });
-                let (ways, direct) = with_declared(ways, declared.collect());
+                let (ways, hidden, direct) = group_ways(ways, declared.collect(), |key| {
+                    self.root
+                        .as_deref()
+                        .is_some_and(|root| command_hidden(root, key))
+                });
                 // Only the order of the list changes: the click stays what it was.
                 let ways = pinned_first(ways, |key| self.is_command_pinned(key));
                 // With everything hidden the button stays, to show it again.
@@ -488,13 +631,16 @@ impl ReviewView {
                 }
                 // A button that acts at once opens its list with the other button.
                 // Each way can be pinned there.
-                let listable = !hidden.is_empty() || !ways.is_empty();
-                let open = self.terminals.actions_menu == Some(kind);
-                let listed = ways.len() > 1;
-                let toggle = move |v: &mut Self, cx: &mut Context<Self>| {
-                    v.terminals.commands_open = false;
-                    v.terminals.actions_menu = (!open).then_some(kind);
-                    cx.notify();
+                let menu = self
+                    .terminals
+                    .actions_menu
+                    .as_ref()
+                    .filter(|m| m.kind == kind);
+                let open = menu.is_some();
+                let listed = ways.len() > 1 || !hidden.is_empty();
+                let filter = searchable(ways.len(), hidden.len());
+                let toggle = move |v: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    v.toggle_actions_menu(kind, filter, window, cx);
                 };
                 let caret = || div().text_color(rgb(ink::muted())).child("▾");
                 let split = direct.is_some() && listed;
@@ -526,14 +672,12 @@ impl ReviewView {
                     })
                     .on_click(cx.listener(move |v, _, w, cx| match &direct {
                         Some(way) => v.take_way(way.clone(), w, cx),
-                        None => toggle(v, cx),
+                        None => toggle(v, w, cx),
                     }))
-                    .when(listable, |el| {
-                        el.on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |v, _, _, cx| toggle(v, cx)),
-                        )
-                    });
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |v, _, w, cx| toggle(v, w, cx)),
+                    );
                 // The click runs the declared command: what it replaces stays one click away.
                 let more = split.then(|| {
                     div()
@@ -543,9 +687,9 @@ impl ReviewView {
                         .hover(|s| s.bg(rgb(ink::selected())))
                         .when(open, |el| el.track_scroll(&self.terminals.actions_button))
                         .child(caret())
-                        .on_click(cx.listener(move |v, _, _, cx| toggle(v, cx)))
+                        .on_click(cx.listener(move |v, _, w, cx| toggle(v, w, cx)))
                 });
-                let menu = open.then(|| self.ways_menu(ways, hidden, cx));
+                let menu = menu.map(|m| self.ways_menu(m, ways, hidden, cx));
                 let buttons = row().child(button).children(more);
                 Some(div().relative().flex_none().child(buttons).children(menu))
             })
@@ -553,9 +697,16 @@ impl ReviewView {
     }
 
     /// The list above a button, each command written out.
-    fn ways_menu(&self, ways: Vec<Way>, hidden: Vec<Offer>, cx: &mut Context<Self>) -> Div {
+    fn ways_menu(
+        &self,
+        menu: &Menu,
+        mut ways: Vec<Way>,
+        mut hidden: Vec<Way>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let folders: HashSet<&Path> = ways
             .iter()
+            .chain(&hidden)
             .filter_map(|way| match way {
                 Way::Type(offer) => Some(offer.folder.as_path()),
                 _ => None,
@@ -563,39 +714,43 @@ impl ReviewView {
             .collect();
         // Which one is only said when there are several.
         let several = folders.len() > 1;
+        let query = menu.search.read(cx).text().trim().to_lowercase();
+        let search = (searchable(ways.len(), hidden.len()) || !query.is_empty()).then(|| {
+            row()
+                .flex_none()
+                .gap(zpx(8.))
+                .px(zpx(12.))
+                .py(zpx(5.))
+                .child(sized_icon(Icon::Search, ink::muted(), 0.8))
+                .child(super::profiles_view::field(&menu.search).flex_1())
+        });
+        if !query.is_empty() {
+            ways.retain(|w| w.matches(&query, several));
+            hidden.retain(|w| w.matches(&query, several));
+        }
+        let empty = ways.is_empty() && hidden.is_empty();
+        let expanded = menu.expanded && !hidden.is_empty();
+        let all = |items: &[Way], hide: bool| {
+            let keys: Vec<_> = items.iter().map(Way::key).collect();
+            let (id, label) = if hide {
+                ("hide-all-ways", tr("Ocultar todos", "Hide all"))
+            } else {
+                ("show-all-ways", tr("Mostrar todos", "Show all"))
+            };
+            small_button(id, label.into(), true).on_click(cx.listener(move |v, _, _, cx| {
+                cx.stop_propagation();
+                v.set_ways_hidden(&keys, hide, cx);
+            }))
+        };
+        let hide_all = (ways.len() > 1 && query.is_empty()).then(|| all(&ways, true));
+        let show_all =
+            (expanded && hidden.len() > 1 && query.is_empty()).then(|| all(&hidden, false));
+        let count = hidden.len();
+        let visible = !ways.is_empty();
         let entries = ways.into_iter().enumerate().map(|(at, way)| {
-            let (label, line) = match &way {
-                Way::Type(offer) => {
-                    let place = match offer.folder.to_str() {
-                        Some("") | None => ".",
-                        Some(folder) => folder,
-                    };
-                    let label = match offer.of_file {
-                        true => file_label(&offer.label),
-                        false => offer.label.clone(),
-                    };
-                    let label = match several {
-                        true => format!("{label} · {place}"),
-                        false => label,
-                    };
-                    (label, Some(offer.line.clone()))
-                }
-                Way::AllTests => (tr("Todos los tests", "All tests").to_owned(), None),
-                Way::FileTests => (tr("Este archivo", "This file").to_owned(), None),
-                Way::Linters => (
-                    file_label(tr("linters instalados", "installed linters")),
-                    None,
-                ),
-                Way::Declared { label, command, .. } => (
-                    format!("{label} · {}", tr("declarado", "declared")),
-                    Some(command.clone()),
-                ),
-            };
-            let hide = match &way {
-                Way::Type(offer) => Some(offer.key.clone()),
-                _ => None,
-            };
-            let hide = hide.map(|key| {
+            let (label, line) = way.description(several);
+            let hide = {
+                let key = way.key();
                 let name = SharedString::from(format!("hide-way-{at}"));
                 icon_button(name, Icon::EyeOff, ink::muted(), tr("Ocultar", "Hide")).on_click(
                     cx.listener(move |v, _, _, cx| {
@@ -603,15 +758,15 @@ impl ReviewView {
                         v.toggle_command(&key, cx);
                     }),
                 )
-            });
+            };
             let text = div()
                 .flex_1()
-                .child(div().text_color(rgb(ink::white())).child(label))
+                .min_w_0()
+                .child(script_line("way-label", at, label).text_color(rgb(ink::white())))
                 .children(line.map(|line| {
-                    div()
+                    script_line("way-command", at, line)
                         .text_size(zpx(11.))
                         .text_color(rgb(ink::muted()))
-                        .child(line)
                 }));
             let key = way.key();
             let (hint, color) = match self.is_command_pinned(&key) {
@@ -635,13 +790,15 @@ impl ReviewView {
                 .hover(|s| s.bg(rgb(ink::selected())))
                 .child(text)
                 .child(pin)
-                .children(hide)
+                .child(hide)
                 .on_click(cx.listener(move |v, _, w, cx| v.take_way(way.clone(), w, cx)))
         });
-        let shown_again = hidden.into_iter().enumerate().map(|(at, offer)| {
+        let shown_again = hidden.into_iter().enumerate().map(|(at, way)| {
             let name = SharedString::from(format!("show-way-{at}"));
+            let key = way.key();
+            let (label, line) = way.description(several);
             let show = icon_button(name, Icon::Eye, ink::muted(), tr("Mostrar", "Show"))
-                .on_click(cx.listener(move |v, _, _, cx| v.toggle_command(&offer.key, cx)));
+                .on_click(cx.listener(move |v, _, _, cx| v.toggle_command(&key, cx)));
             row()
                 .flex_none()
                 .gap(zpx(10.))
@@ -651,30 +808,93 @@ impl ReviewView {
                 .child(
                     div()
                         .flex_1()
-                        .child(offer.label)
-                        .child(div().text_size(zpx(11.)).child(offer.line)),
+                        .min_w_0()
+                        .child(script_line("hidden-label", at, label))
+                        .children(
+                            line.map(|s| script_line("hidden-command", at, s).text_size(zpx(11.))),
+                        ),
                 )
                 .child(show)
         });
-        let shown_again: Vec<_> = shown_again.collect();
-        let heading = (!shown_again.is_empty()).then(|| {
-            div()
-                .px(zpx(14.))
-                .pt(zpx(6.))
-                .text_color(rgb(ink::muted()))
-                .child(tr("Ocultos", "Hidden"))
+        let heading = (count > 0).then(|| {
+            let label = tr("Ocultos", "Hidden");
+            let arrow = if expanded { Icon::Down } else { Icon::Right };
+            row()
+                .flex_none()
+                .px(zpx(10.))
+                .py(zpx(4.))
+                .border_t_1()
+                .border_color(rgb(ink::line()))
+                .child(
+                    row()
+                        .id("hidden-ways")
+                        .flex_1()
+                        .py(zpx(4.))
+                        .gap(zpx(6.))
+                        .cursor_pointer()
+                        .text_color(rgb(ink::muted()))
+                        .hover(|s| s.text_color(rgb(ink::white())))
+                        .child(sized_icon(arrow, ink::muted(), 0.8))
+                        .child(format!("{label} ({count})"))
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            if let Some(menu) = &mut v.terminals.actions_menu {
+                                menu.expanded = !menu.expanded;
+                                cx.notify();
+                            }
+                        })),
+                )
+                .children(show_all)
         });
         let panel = menu_panel("footer-ways")
-            .max_h(zpx(420.))
-            .overflow_y_scroll()
-            .children(entries)
+            .min_w(zpx(280.))
+            .when(search.is_some(), |el| el.w(zpx(440.)))
+            .max_w(zpx(480.).min(self.nav.look.window.width * 0.95))
+            .max_h(zpx(420.).min(self.nav.look.window.height * 0.8))
+            .when(search.is_some() || hide_all.is_some(), |el| {
+                el.child(
+                    row()
+                        .flex_none()
+                        .pr(zpx(10.))
+                        .py(zpx(4.))
+                        .child(div().flex_1().min_w_0().children(search))
+                        .children(hide_all),
+                )
+            })
+            .when(visible, |el| {
+                el.child(
+                    div()
+                        .id("visible-ways")
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .overflow_y_scroll()
+                        .children(entries),
+                )
+            })
+            .when(empty, |el| {
+                el.child(
+                    div()
+                        .px(zpx(14.))
+                        .py(zpx(8.))
+                        .text_color(rgb(ink::muted()))
+                        .child(tr("Sin coincidencias", "No matching commands")),
+                )
+            })
             .children(heading)
-            .children(shown_again)
-            .on_mouse_down_out(cx.listener(|v, e: &MouseDownEvent, _, cx| {
-                // The button opens and closes by itself.
+            .when(expanded, |el| {
+                el.child(
+                    div()
+                        .id("restorable-ways")
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .overflow_y_scroll()
+                        .children(shown_again),
+                )
+            })
+            .on_mouse_down_out(cx.listener(|v, e: &MouseDownEvent, w, cx| {
                 if !v.terminals.actions_button.bounds().contains(&e.position) {
-                    v.terminals.actions_menu = None;
-                    cx.notify();
+                    v.close_actions_menu(w, cx);
                 }
             }));
         // Under the button, towards the left: it sits at the right end of the top bar.
@@ -682,9 +902,38 @@ impl ReviewView {
     }
 }
 
+fn script_preview(text: &str) -> String {
+    let mut preview: String = text
+        .chars()
+        .take(60)
+        .take_while(|c| !matches!(c, '\r' | '\n'))
+        .collect();
+    if preview.len() < text.len() {
+        preview.push('…');
+    }
+    preview
+}
+
+fn script_line(id: &'static str, at: usize, text: String) -> gpui::Stateful<Div> {
+    div()
+        .id((id, at))
+        .truncate()
+        .child(script_preview(&text))
+        .tooltip(move |_, cx| cx.new(|_| ProjectPath(text.clone())).into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn script_preview_limits_long_and_multiline_text() {
+        assert_eq!(script_preview("make install"), "make install");
+        assert_eq!(script_preview("make\r\ninstall"), "make…");
+        let limit = "á".repeat(60);
+        assert_eq!(script_preview(&limit), limit);
+        assert_eq!(script_preview(&format!("{limit}x")), format!("{limit}…"));
+    }
 
     fn action(kind: ActionKind, label: &str, command: &str, in_package: bool) -> Action {
         Action {
@@ -1032,6 +1281,101 @@ mod tests {
             with_declared(vec![Way::FileTests], vec![]),
             (vec![Way::FileTests], None)
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn command_menu_opens_hidden_matches_and_resets_on_close() {
+        gpui_platform::headless().run(|cx| {
+            let open = cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| crate::ui::editor_regressions::plain_view(Path::new("demo"), "", cx))
+            });
+            cx.spawn(async move |cx| {
+                let window = open.await.unwrap();
+                window
+                    .update(cx, |v, w, cx| {
+                        v.toggle_actions_menu(Kind::Test, true, w, cx);
+                        assert!(v.action_search_focused(w, cx));
+                        let menu = v.terminals.actions_menu.as_ref().unwrap();
+                        assert!(!menu.expanded);
+                        menu.search
+                            .update(cx, |input, cx| input.reset("cargo test", cx));
+                    })
+                    .unwrap();
+                window
+                    .update(cx, |v, w, cx| {
+                        assert!(v.terminals.actions_menu.as_ref().unwrap().expanded);
+                        v.close_actions_menu(w, cx);
+                        v.toggle_actions_menu(Kind::Test, true, w, cx);
+                        let menu = v.terminals.actions_menu.as_ref().unwrap();
+                        assert!(menu.search.read(cx).text().is_empty());
+                        assert!(!menu.expanded);
+                    })
+                    .unwrap();
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn command_menu_bulk_visibility_preserves_other_projects_and_pins() {
+        use crate::ui::settings::{set_commands_hidden, set_hidden_commands};
+        let project = Path::new("demo");
+        let elsewhere = Path::new("other");
+        let keys = [Way::AllTests.key(), "declared\ttest".into()];
+        toggle_pinned_command(project, &keys[0]);
+        set_commands_hidden(elsewhere, &keys, true);
+        let stored = set_commands_hidden(project, &keys, true);
+        set_hidden_commands(&stored);
+        assert!(keys.iter().all(|key| command_hidden(project, key)));
+        let stored = set_commands_hidden(project, &keys, false);
+        set_hidden_commands(&stored);
+        assert!(keys.iter().all(|key| !command_hidden(project, key)));
+        assert!(keys.iter().all(|key| command_hidden(elsewhere, key)));
+        assert!(command_pinned(project, &keys[0]));
+        toggle_pinned_command(project, &keys[0]);
+        set_commands_hidden(elsewhere, &keys, false);
+    }
+
+    #[test]
+    fn command_menu_can_hide_every_way_including_an_override() {
+        let declared = Way::Declared {
+            folder: "project".into(),
+            label: "CI".into(),
+            command: "cargo test --release".into(),
+        };
+        let (visible, hidden, direct) = group_ways(
+            vec![Way::AllTests, Way::FileTests, Way::Linters],
+            vec![(declared.clone(), true)],
+            |_| true,
+        );
+        assert!(visible.is_empty());
+        assert_eq!(hidden.len(), 4);
+        assert_eq!(direct, None);
+        let (visible, hidden, direct) = group_ways(
+            vec![Way::AllTests, Way::FileTests],
+            vec![(declared.clone(), true)],
+            |key| key == declared.key(),
+        );
+        assert_eq!(visible, [Way::AllTests, Way::FileTests]);
+        assert_eq!(hidden, [declared]);
+        assert_eq!(direct, None);
+    }
+
+    #[test]
+    fn command_menu_filters_full_lines_and_hidden_labels() {
+        let way = Way::Declared {
+            folder: "project".into(),
+            label: "CI".into(),
+            command: format!("{}\ncargo test --release", "x".repeat(80)),
+        };
+        assert!(way.matches("ci", false));
+        assert!(way.matches("cargo --release", false));
+        assert!(!way.matches("cargo build", false));
+        assert!(way.matches("", false));
+        assert!(!searchable(7, 0));
+        assert!(searchable(2, 6));
     }
 
     #[test]

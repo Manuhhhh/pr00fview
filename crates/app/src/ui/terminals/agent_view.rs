@@ -69,7 +69,7 @@ pub(in crate::ui) struct Talks {
     /// The list open over the box, and the row the keys are on.
     menu: Option<Opened>,
     /// The row the keys are on, and the text it was chosen for.
-    chosen: (usize, String),
+    chosen: Option<(usize, String)>,
     /// What was typed to narrow the list of models.
     search: String,
     /// The text whose commands the user closed with Escape.
@@ -84,6 +84,7 @@ pub(in crate::ui) struct Talks {
     armed: Option<(u64, Instant)>,
     /// The tab whose Compact was clicked once, and when: a second click compacts.
     compact_asked: Option<(u64, Instant)>,
+    pub(in crate::ui) compact_settings: compact::Settings,
     /// Session, rewind count and prompt index last attempted in each tab.
     compact_attempts: HashMap<u64, (Option<String>, u64, usize)>,
     /// By tab: how often the queue had been taken back when it was asked back again.
@@ -220,6 +221,16 @@ fn meter(id: &'static str, label: &str, percent: u64, about: String) -> Stateful
         })
 }
 
+fn context_tokens(context: u64, window: u64) -> String {
+    use crate::ui::ai::token_count;
+    let used = token_count(context);
+    if window == 0 {
+        format!("{used} tokens")
+    } else {
+        format!("{used} / {} tokens", token_count(window))
+    }
+}
+
 /// What is shown of the use so far; nothing that the agent did not say.
 fn used(usage: Usage) -> Vec<AnyElement> {
     let mut said = Vec::new();
@@ -227,13 +238,22 @@ fn used(usage: Usage) -> Vec<AnyElement> {
         let cost = format!("${:.2}", usage.cost as f64 / 1e6);
         said.push(note(cost, ink::muted()).into_any_element());
     }
-    if usage.context > 0 {
-        if let Some(percent) = (usage.context * 100).checked_div(usage.window) {
-            let about = localize!("Contexto usado: {percent}%", "Context used: {percent}%");
+    if usage.context > 0 || usage.window > 0 {
+        let tokens = context_tokens(usage.context, usage.window);
+        if usage.window > 0 {
+            let percent =
+                (u128::from(usage.context) * 100 / u128::from(usage.window)).min(100) as u64;
+            let about = localize!(
+                "Contexto usado: {tokens} ({percent}%)",
+                "Context used: {tokens} ({percent}%)"
+            );
             let label = tr("Contexto", "Context");
-            said.push(meter("usage-context", label, percent, about).into_any_element());
+            said.push(
+                meter("usage-context", label, percent, about)
+                    .child(note(tokens, ink::muted()))
+                    .into_any_element(),
+            );
         } else {
-            let tokens = format!("{}k tokens", usage.context / 1000);
             said.push(note(tokens, ink::muted()).into_any_element());
         }
     }
@@ -583,15 +603,14 @@ impl ReviewView {
             talks.wheel = None;
         }
         let working = conversation.phase == Phase::Working;
-        let auto = !other
-            && self
-                .terminals
-                .sessions
-                .integrated_agent(tab)
-                .is_some_and(|agent| talks.should_compact(tab, agent, &conversation));
+        let candidate = (!other)
+            .then(|| talks.compact_candidate(tab, &conversation))
+            .flatten();
         talks.shown = Some((tab, conversation));
-        if auto {
-            self.send_compact(tab);
+        if let Some(at) = candidate {
+            self.check_compaction(tab, at, cx);
+        } else if other || self.terminals.talks.compact_settings.unloaded() {
+            self.refresh_compact_settings(cx);
         }
         self.read_messages(cx);
         if working || !self.chat_idle() {
@@ -1119,6 +1138,15 @@ impl ReviewView {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn context_tokens_keep_exact_counts_even_without_a_window() {
+        assert_eq!(
+            super::context_tokens(76543, 200000),
+            "76 543 / 200 000 tokens"
+        );
+        assert_eq!(super::context_tokens(999, 0), "999 tokens");
+    }
+
     #[test]
     fn pr00fview_messages_are_told_apart_from_what_the_user_wrote() {
         let report = "[Pr00fview] The worker in /w reported.";

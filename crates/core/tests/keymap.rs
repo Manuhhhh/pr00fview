@@ -56,7 +56,15 @@ fn every_command_has_a_name_of_its_own_and_usual_keys_that_can_be_read() {
     let ids: HashSet<_> = Command::ALL.iter().map(|c| c.id()).collect();
     assert_eq!(ids.len(), Command::ALL.len());
     for &command in Command::ALL {
-        assert!(!command.defaults().is_empty(), "{command:?}");
+        let optional = matches!(
+            command,
+            Command::NewAgentTab
+                | Command::ResetChat
+                | Command::ResumeChat
+                | Command::UndoMessage
+                | Command::CompactChat
+        );
+        assert_eq!(command.defaults().is_empty(), optional, "{command:?}");
         // Going back to them is always possible.
         assert_eq!(Keymap::default().reset(command), Ok(()), "{command:?}");
     }
@@ -181,5 +189,26 @@ fn shift_held_from_typing_still_erases() {
     let map = Keymap::default();
     for keys in ["backspace", "shift-backspace"] {
         assert!(map.runs(Command::Backspace, &chord(keys)), "{keys}");
+    }
+}
+
+#[test]
+fn optional_chat_and_agent_keys_can_be_bound_saved_and_removed() {
+    for id in [
+        "new-agent-tab",
+        "reset-chat",
+        "resume-chat",
+        "undo-message",
+        "compact-chat",
+    ] {
+        let command = *Command::ALL.iter().find(|c| c.id() == id).expect(id);
+        let mut map = Keymap::default();
+        assert!(map.chords(command).is_empty());
+        let key = chord("ctrl-alt-f7");
+        map.choose(command, Some(key.clone())).unwrap();
+        let mut restored = Keymap::from_stored(&map.to_stored());
+        assert!(restored.runs(command, &key));
+        restored.choose(command, None).unwrap();
+        assert_eq!(restored, Keymap::default());
     }
 }

@@ -116,6 +116,7 @@ pub(super) enum Shortcut {
     Orchestrator,
     /// Another terminal with an agent in it.
     Agent,
+    AgentTab,
     /// The tab on screen; the only one closes its terminal.
     Close,
     /// Name the selected tab.
@@ -131,6 +132,7 @@ fn terminal_shortcut(stroke: &gpui::Keystroke, shown: bool) -> Option<Shortcut> 
         (Keys::NewTerminal, Shortcut::New),
         (Keys::NewOrchestrator, Shortcut::Orchestrator),
         (Keys::NewAgent, Shortcut::Agent),
+        (Keys::NewAgentTab, Shortcut::AgentTab),
         (Keys::NewTab, Shortcut::Window),
         (Keys::CloseWindow, Shortcut::Close),
     ]
@@ -222,7 +224,7 @@ pub(super) struct Terminals {
     /// The Manage profiles view, while open.
     pub(super) manage: Option<super::profiles_view::Sheet>,
     /// The footer action whose list of ways is open.
-    pub(super) actions_menu: Option<pr00fview_core::domain::commands::Kind>,
+    pub(super) actions_menu: Option<super::actions::Menu>,
     /// Where the button of the open list is: a press there closes it by itself.
     pub(super) actions_button: ScrollHandle,
     /// The declared commands, as the service last told them.
@@ -1238,10 +1240,20 @@ impl ReviewView {
                 return Some(true);
             }
             // With AI agents off the chord is not taken.
-            Some(Shortcut::Agent) => {
+            Some(action @ (Shortcut::Agent | Shortcut::AgentTab)) => {
                 if super::ai::enabled(AiFeature::Agents) {
-                    let starter = self.new_agent_starter();
-                    self.new_session_with(Some(starter), window, cx);
+                    let profile = self.profile_in_use();
+                    let session = self
+                        .selected_terminal()
+                        .filter(|_| action == Shortcut::AgentTab)
+                        .map(|(id, _)| id);
+                    if !profile.is_empty() {
+                        self.open_profile_agent(profile, session, window, cx);
+                    } else if session.is_some() {
+                        self.new_tab(Some(self.new_agent_starter()), window, cx);
+                    } else {
+                        self.new_session_with(Some(self.new_agent_starter()), window, cx);
+                    }
                     return Some(true);
                 }
             }
@@ -1284,6 +1296,9 @@ impl ReviewView {
         }
         let target = self.terminals.target(window, cx);
         let plain = !key.modifiers.modified() && !key.modifiers.shift;
+        if self.prompting(window, cx) && self.chat_shortcut(key, cx) {
+            return Some(true);
+        }
         if self.turning(window, cx) && self.chat_search(key, cx) {
             return Some(true);
         }

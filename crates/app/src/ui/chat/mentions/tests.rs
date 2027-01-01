@@ -86,6 +86,7 @@ mod headless {
                 })
                 .await;
                 view.update(cx, |v, cx| {
+                    assert!(v.mention_list(&input, cx).is_some());
                     assert!(v.mention_key(&input, "down", cx));
                     assert!(v.mention_key(&input, "enter", cx));
                     assert_eq!(input.read(cx).text().trim(), "see @\"docs/my notes.md\"");
@@ -101,7 +102,9 @@ mod headless {
                 })
                 .await;
                 view.update(cx, |v, cx| {
+                    assert!(v.mention_list(&input, cx).is_some());
                     assert!(v.mention_key(&input, "escape", cx));
+                    assert!(v.mention_list(&input, cx).is_none());
                     assert!(!v.mention_key(&input, "enter", cx));
                     assert!(input.read(cx).text().ends_with("@LIB"));
                 });

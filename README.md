@@ -488,7 +488,7 @@ terminal. Pressing the tab itself opens it over the whole window. The panel has 
 the window and one to close it. The footer also offers **Verify** where the Aeneas + Lean extension can
 check the project and, as a square in the corner, the terminal panel.
 
-**Run**, **Debug**, **Check**, **Tests**, **Lint** and **Build** are square icons at the right end of the bar of open files, with the name on hover. Each shows where an extension that is on [offers it](#commands) for the workspace (**Tests** and **Lint** also run the panel tests, after the usual confirmation, and the installed linters) or a [declared command](#commands-agents-declare) has its label. They stay there with no file open, and in a narrow window they go under the files.
+**Run**, **Debug**, **Check**, **Tests**, **Lint**, **Build** and **Install** are square icons at the right end of the bar of open files, with the name on hover. Each shows where an extension that is on [offers it](#commands) for the workspace (**Tests** and **Lint** also run the panel tests, after the usual confirmation, and the installed linters) or a [declared command](#commands-agents-declare) has its label. They stay there with no file open, and in a narrow window they go under the files.
 
 A tab, and the header of the panel under the code, shows an icon and leaves the rest of its room to the title. The icon is that of its agent (the vendor's own mark; see [their sources and licenses](assets/agents/README.md)), or a terminal for a plain shell, and its color is the [state the agent reports](#coding-agents): yellow while working, green when done, red on an error, muted with no status. One that waits for your response is filled with the yellow, to tell it from one that is working. Hover the icon to read the agent and its state.
 
@@ -514,7 +514,7 @@ Agents can also [declare commands](#commands-agents-declare) for these buttons, 
 
 **Pinning.** Each line of a button's list, from an extension, declared or Pr00fview's own, has **Pin**: the pinned ones are listed first, with **Unpin**. Only the order changes: a click on a button that acts at once still does the same, and the right button opens its list. The choice is kept for each project, outside the repository.
 
-**Hiding what an extension offers.** Each line of a button's list that comes from an extension has **Hide**; the hidden ones are listed at its end, each with **Show**. A button that acts at once opens its list with the right button of the mouse. The choice is kept for each project, outside the repository; a button with everything hidden stays, to show them again. What Pr00fview runs by itself (**All tests** and **This file** under **Tests**, the installed linters) is not hidden.
+**Finding and hiding commands.** Right-click a toolbar button to open its menu even when a click runs a command directly. With eight or more options, a search field filters names and full command lines, including hidden ones. **Escape** closes the menu. Use **Hide** on any row or **Hide all** for the category. Expand **Hidden** at the bottom to restore a row with **Show** or bring back the group with **Show all**. The button stays available when every option is hidden. Hidden commands cannot take the button's direct click. Hiding and pinning are saved separately for each project outside the repository.
 
 The buttons act on the whole workspace, whichever file is open. When something can be done with the open file alone, the list ends with it, marked **This file**; what covers only that file is never done without the list. A button with one way to do something does it at once; with several, it lists them with the line each one types into a terminal. Those terminals are tabs, named after their command, of one workspace per project, `<project> · run`. A tab whose command is over is used again, rather the one that ran the same command, going first to the folder of the new one (on Windows, only a tab already in that folder); a new one opens only when all of them are still in use. Your own terminals are never taken. **All tests** and **This file**, under **Tests**, run in the panel instead and mark each test as passed or failed; **All tests** runs the listed files one after another, and opening another file cancels what is left. The other test commands, such as watching, only show their output in the terminal. With no test listed, the plain test command is offered instead. Built in:
 
@@ -577,14 +577,14 @@ you can switch between, say, a cheap setup and a mixed one. The button at the le
 the one in use (**Profile: …**, or **No profile**): press it to choose another, to open a **New
 orchestrator** (**Ctrl+Shift+O**), an integrated chat with the orchestrator of that profile, or to
 **Manage profiles…**. Write in the box above the list to search by name, model or effort; **Enter**
-chooses the first one found. A choice applies to the session on screen; with none on screen it sets the default.
+chooses the first one found. A choice applies to the session on screen. Pr00fview remembers
+your last choice, including **No profile**, across restarts and uses it for new sessions.
 
 **Manage profiles** lists the profiles of this computer, the one in use first, with a search over name,
 model and effort and a filter by the agent of the orchestrator. The one chosen shows the agent, model
-and effort of its orchestrator and of its workers, and each change is saved at once. **Use in this
-session** applies it to the session on screen; **Set as default** (or **Remove as default**) chooses
-what new sessions take; **⋯** renames, duplicates or deletes it (after asking). Each agent has its own
-icon and color. Renaming a profile moves every session that had the old name to the new one.
+and effort of its orchestrator and of its workers, and each change is saved at once. **Use profile**
+makes the same selection as the footer. **⋯** renames, duplicates or deletes it (after asking).
+Each agent has its own icon and color. Renaming a profile moves every session that had the old name to the new one.
 
 Models and effort levels are those each agent announced last; when none is known, write the name and
 press **Enter** or **Save**. **Last chosen** leaves it unset. The profiles are kept in
@@ -598,7 +598,7 @@ why and offers to open it.
     {
       "name": "Mixed",
       "orchestrator": { "agent": "claude" },
-      "workers": { "agent": "codex", "model": "<model>", "effort": "<effort>" }
+      "workers": { "agent": "codex", "model": "<model>", "effort": "<effort>", "autocompact": 120000 }
     }
   ]
 }
@@ -609,11 +609,28 @@ offers. Without them, what you chose last is used. The workers of a profile are 
 integrated chat of its orchestrator's agent; any other agent gets workers of its own kind, as does a
 terminal.
 
-The selected profile is the default for what is new. Each session, a terminal tab or an integrated
-chat, keeps the one it was opened with, also after a restart, until the tab is closed: changing the
-default does not change it. Its spawns are refused when its profile cannot be read or is no longer in
-the file. A window or a terminal service from before this keeps following the default; a newer window
-asks an older service for no other profile.
+In **Profiles**, choose **Auto-compact** separately for the orchestrator and workers.
+An integrated agent different from the one configured for its role in the active profile
+uses its own native compaction, even when a global limit is set. For the configured agent,
+omitting `autocompact` inherits the global setting. Choose the agent default (`"native"`)
+to leave compaction entirely to the agent, even when a global limit is set.
+Choose **Max** (`"max"`) for the full window reported by the model or save a positive integer token count to have
+Pr00fview request compaction at the end of a turn. These requests cannot delay or
+disable the agent's own compaction. A model set in the profile must match the chat's
+model for its override to apply. Changing the model or agent in the editor resets
+that role's override to Global.
+
+The hints use the matching chat's context window when available. Otherwise they
+show a labeled example. With a 200,000-token window, [Codex](https://github.com/openai/codex/issues/10365)
+normally compacts around 180,000 tokens. [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/settings.md#compaction)
+leaves 16,384 tokens free (183,616 used) and [OpenCode](https://opencode.ai/docs/compaction/)
+leaves 30,000 free (170,000 used). [Claude Code](https://code.claude.com/docs/en/context-window)
+varies by model, with a 400k auto-compact window on several recent models.
+Antigravity uses its own limit. Agent versions and local settings can change these defaults.
+
+Other open sessions keep their own profiles across restarts until you change them or close the
+tab. A session cannot spawn workers if its profile is missing or unreadable. Older terminal
+services only support the shared selection.
 
 The terminal service also keeps the last models and effort levels each integrated agent announced, in
 `$XDG_STATE_HOME/pr00fview/agent-models/` or `~/.local/state/pr00fview/agent-models/`.
@@ -627,7 +644,11 @@ Type **@** at the start of a word in an integrated chat and part of a file name 
 
 Choose **+ → <agent> (integrated)** for a chat in a session tab. **Enter** sends, **Shift+Enter** adds a line and **Ctrl+←/→** move by words; the box wraps and grows with its text. Drag over the conversation to select text, or double-click a word, and copy it with **Ctrl+C**. While the agent works, what you send is queued above the box, dimmed and counted, up to 20 and 1 MiB; it stays there if the agent fails. What waits is sent together as one message into the turn under way: Claude Code gets it when its next tool starts, and you can still edit it until then; Codex, Pi and the ACP agents that announce it take it at once and confirm, and it can no longer be edited. If they refuse it, cannot take it, or have not answered 5 seconds after the turn, it goes as the next message. A question or a permission waiting for you holds it back, and a command goes by itself. A worker's report reaches an orchestrator's chat the same way. With Claude Code, queuing a message while a command runs leaves that command running in the background and hands the message over at once; a permission waiting for you is not affected. **Edit** or **Ctrl+↑** takes the whole queue back into the box, before what you had written; **×** drops one. **Ctrl+Enter** stops the turn and sends at once. The end of the conversation shows what the agent is doing and for how long. Open a group of tools to see what each was called on, its state and its time. With Claude Code, subagents at work are listed with what they do, also after the turn that started them, and bars at the bottom right say how much of the five hour and weekly limits is used, once the agent reports it; the pointer over one says when it resets. **Stop** cancels the turn, and so does **Escape** pressed twice. With the box empty, choose a permission with the arrows and confirm with **Enter**. A question of Claude Code shows as a card: arrows and **Enter** pick an answer, **Space** marks several, or write your own and press **Enter**. With Claude Code, **Ctrl+B** leaves the running command in the background. Messages, tool calls and permission requests appear in the tab. The lists float over the conversation. In a chat of Claude Code, the **Permissions** button of the footer shows and changes how it asks; **YOLO** there is one setting with the footer everywhere else. A press outside a list only closes it, as **Escape** does. The effort is a slider over the levels of the model, moved with a press, a drag or **←/→**. The selected level appears in green. **Compact** summarizes the conversation on demand, after a second click: the first turns it into **Are you sure?** in yellow for two seconds, and a click elsewhere takes the question back. With Claude Code, the chat then says it is compacting, queues what you send meanwhile and leaves a mark with the tokens before and after, also when the agent compacts by itself. In the **+** menu, type to narrow the list. LaTeX between `$` or `$$` reads as Unicode symbols, scripts, fractions and roots, not as typeset formulas. In messages, click an underlined file link to open it. **Ctrl+click** on a path or address opens it, **Alt+click** shows where a path is, and the pointer over the path of an image shows it. You can also choose the agent in the new worktree form, in **Only AI** or under **Settings → AI → Default agent**. To use the same mode for every agent on **+**, choose a default agent and turn on **Use integrated mode**.
 
-**Settings → AI → Automatic compaction** is **Off** by default. Choose **70%, 80%, 90% or 95%** of the context window. Pr00fview saves the choice in your configuration folder (`pr00fview/autocompact`). Both the manual button and automatic compaction work with Claude Code. Codex, Pi, OpenCode and Antigravity must advertise a slash command named exactly `compact`. Older services may omit it.
+**Settings → AI → Automatic compaction** is **Off** by default. Choose **64,000**, **128,000**, **200,000** or **400,000 tokens**, or **Max** to follow the full context window. Max requires a reported window and can be preempted by the agent's own compaction. Older relative limits still follow the model's window until you replace them. Pr00fview saves the choice in your configuration folder (`pr00fview/autocompact`). Both the manual button and automatic compaction work with Claude Code. Codex, Pi, OpenCode and Antigravity must advertise a slash command named exactly `compact`. Older services may omit it.
+
+Below the message box, **Context** shows the number of tokens used and the reported window alongside the usage bar. If the agent only supplies the count, the chat shows that count alone.
+
+In a supported chat, hover over **Auto compact** beside the meters to see the current limit. Click it to edit the limit for the profile and role shown in the menu. Pick a preset, choose **Max**, or type a token count and press **Enter**. **Global** restores inheritance. **Agent only** leaves compaction to the agent. The change applies to other chats using that profile role and model. If the chat has no matching profile, the button opens Profiles instead.
 
 When the visible integrated chat finishes a turn and becomes ready, Pr00fview sends `/compact` once if the reported context reaches the threshold. It needs positive context and window counts with context no larger than the window. It skips turns with errors, pending permissions or questions, queued messages or active subagents. Opening a chat or finishing a compaction does not trigger another request. The automatic request needs no second click.
 
@@ -839,7 +860,7 @@ pr00fview --agents command list --all                             # full details
 pr00fview --agents command stop <number>                          # end a run of yours, or of a worker of yours
 ```
 
-A command's category says which button at the right of the bar of open files lists it: `--kind build`, `run`, `lint`, `check`, `test` or `debug` (**Build** appears with its first command). Several commands may share one, and each is listed. Without `--kind`, a label equal to one of those names is in that category; any other command is run from **Tasks** or by agents. `command set` states the whole declaration: leaving `--kind` out again goes back to what the label says. A terminal service older than the window refuses `--kind`, declaring nothing, until it is restarted.
+A command's category says which button at the right of the bar of open files lists it: `--kind build`, `run`, `lint`, `check`, `test`, `debug` or `install` (**Build** and **Install** appear with their first command). Several commands may share one, and each is listed. Without `--kind`, a label equal to one of those names is in that category; any other command is run from **Tasks** or by agents. `command set` states the whole declaration: leaving `--kind` out again goes back to what the label says. A terminal service older than the window refuses `--kind`, declaring nothing, until it is restarted.
 
 `command list` shows the ID, label, category, approval, current state or last result, and a short command summary. Like **Commands** cards, it shows the executable and selected common actions such as `make lint` or `cargo build`. It hides fixed and per-run arguments and shows `…` for complex shell lines. Use `command list --all` to inspect the full line, folder, current or last arguments, timings and log paths before reusing a base marked `--allow-args`.
 
@@ -975,10 +996,15 @@ If a chosen font is no longer installed, the default one is used and a notice sa
 Type words from a command name in the search box to filter the list. To search by assigned keys,
 start with `key:`. For example, `key:t` finds shortcuts that use T, and `key:ctrl+shift` finds
 shortcuts that use both modifiers in the same combination.
-Click the box with the keys and press the new ones: **Esc** or another click cancels, and
-**Remove**, shown meanwhile, leaves the command without any. **Reset** gives back the usual ones
-of a command, and **Reset all** those of every one. Changes apply at once
-and the menus show them.
+Click a shortcut and press the new keys. **Esc** or another click cancels. **Unbind** removes
+the shortcut. **Reset** restores the original keys for that command and **Reset all** restores
+them for every command. Changes apply immediately and appear in the menus.
+
+Five actions start without shortcuts. **Open agent in new tab** uses the same agent as **New agent**
+and starts a session if none is selected. The other four work in the integrated chat prompt.
+**Reset conversation** starts over like `/new`. **Undo messages** opens the same prompt picker as
+`/undo`. **Compact conversation** asks for a second press within two seconds on supported agents.
+**Resume Claude Code conversation** opens the folder’s history, just like `/resume`.
 
 - Keys that already run something in the same place are refused, naming what uses them. So are
   keys needed to write or to use a terminal, such as a letter without **Ctrl** or **Alt**.
@@ -986,9 +1012,10 @@ and the menus show them.
 - In menus, dialogs, lists and fields the usual keys always work: the one you choose is added.
 - Clicks and the wheel with **Ctrl**, **Alt** or **Shift** cannot be changed.
 
-**Ctrl+Shift+A** opens a new session with an agent, from anywhere in the window: the one set under
-**Settings → AI → Default agent**, or Claude in its terminal without one. With AI agents off it
-does nothing of its own.
+**Ctrl+Shift+A** opens a new session with the orchestrator of the profile shown in the footer,
+including its model and effort. **Open agent in new tab** follows the same choice. With **No profile**,
+both use **Settings → AI → Default agent**, or Claude in its terminal if no agent is set.
+Both shortcuts are inactive when AI agents are off.
 
 **Ctrl+Shift+O** opens a new orchestrator of the selected [agent profile](#agent-profiles).
 

@@ -233,16 +233,18 @@ impl ReviewView {
             .filter(|m| !m.rows.is_empty() && m.current(input, cx))?;
         let rows = m.rows.iter().enumerate().map(|(at, &index)| {
             let input = input.clone();
-            div()
+            let name = &m.files[index].name;
+            row()
                 .id(("mention", at))
                 .px(zpx(10.))
                 .py(zpx(4.))
-                .truncate()
+                .gap(zpx(8.))
                 .cursor_pointer()
                 .rounded(zpx(6.))
                 .when(at == m.chosen, |el| el.bg(rgb(ink::selected())))
                 .hover(|s| s.bg(rgb(ink::hover())))
-                .child(m.files[index].name.clone())
+                .child(file_icon(name.as_ref()).flex_none())
+                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .on_click(cx.listener(move |v, _, w, cx| {
                     v.accept_mention(&input, at, cx);

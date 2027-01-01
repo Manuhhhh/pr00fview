@@ -24,7 +24,7 @@ pub(super) const USE_COMMANDS: &str = "Builds, tests, lint, installs, benchmarks
     commands). For a one-off shell line use `pr00fview --agents command once '<line>' --wait`. \
     Allow a long timeout. Ending the wait leaves it running. For missing \
     commands use `pr00fview --agents command set \
-    <label> <line> --kind build|run|lint|check|test|debug`. Tell the user if approval is needed \
+    <label> <line> --kind build|run|lint|check|test|debug|install`. Tell the user if approval is needed \
     and continue other work. Remove worktrees only via `pr00fview --agents worktree remove \
     <branch or folder>`.";
 

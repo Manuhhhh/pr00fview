@@ -1122,6 +1122,17 @@ impl ReviewView {
             }
             return;
         }
+        if self.terminals.actions_menu.is_some() {
+            if key == "escape" {
+                self.close_actions_menu(window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
+            if self.action_search_focused(window, cx) {
+                return;
+            }
+        }
         // The profile search takes what is typed, Space included; chords go on.
         if self.terminals.profile_menu.is_some() {
             if self.profile_menu_key(key, window, cx) {

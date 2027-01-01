@@ -88,7 +88,7 @@ fn profile(name: &str) -> Profile {
 }
 
 #[test]
-fn a_selection_applies_to_the_session_on_screen_and_leaves_the_default() {
+fn a_selection_applies_to_the_session_and_is_saved_for_restart() {
     with_view(|v, cx| {
         set_stored("Old");
         let (host, tab) = chat(v, true, cx);
@@ -100,11 +100,16 @@ fn a_selection_applies_to_the_session_on_screen_and_leaves_the_default() {
                 profile: "Cheap".into()
             }]
         );
-        assert_eq!(stored(), "Old");
+        assert_eq!(stored(), "Cheap");
+        assert_eq!(v.unsaved[profiles::SELECTED], "Cheap");
 
         host.answer(Update::SessionProfile(tab, "Cheap".into()));
         v.poll_terminals(cx);
         assert_eq!(v.profile_in_use(), "Cheap");
+
+        v.select_profile("", cx);
+        assert_eq!(stored(), "");
+        assert_eq!(v.unsaved[profiles::SELECTED], "");
     });
 }
 
@@ -127,13 +132,14 @@ fn with_a_worker_on_screen_a_selection_applies_to_its_orchestrator() {
 }
 
 #[test]
-fn without_a_session_on_screen_a_selection_sets_the_default() {
+fn without_a_session_on_screen_a_selection_is_still_saved() {
     with_view(|v, cx| {
         set_stored("Old");
         let (host, _) = chat(v, false, cx);
         v.select_profile("Cheap", cx);
         assert!(host.chosen().is_empty());
         assert_eq!(stored(), "Cheap");
+        assert_eq!(v.unsaved[profiles::SELECTED], "Cheap");
         assert_eq!(v.profile_in_use(), "Cheap");
     });
 }
@@ -256,5 +262,337 @@ fn reading_the_list_takes_the_default_another_window_left() {
             let _alive = view;
             assert_eq!(stored(), "Thrifty");
         });
+    });
+}
+
+#[test]
+fn autocompact_token_fields_follow_the_selected_profile_and_role() {
+    with_view(|v, cx| {
+        let mut mixed = profile("Mixed");
+        mixed.workers.autocompact = Autocompact::Tokens(123456.try_into().unwrap());
+        v.show_profiles(Ok(vec![mixed, profile("Other")]), cx);
+        v.choose_listed("Mixed".into(), cx);
+        let sheet = v.terminals.manage.as_ref().unwrap();
+        assert_eq!(sheet.custom, [false, true]);
+        assert_eq!(
+            sheet.fields[1][Part::Tokens.field()].read(cx).text(),
+            "123456"
+        );
+        assert!(v.manage_profiles(cx).is_some());
+        v.set_part(Role::Orchestrator, Part::Compact, Some("tokens".into()), cx);
+        v.set_part(Role::Orchestrator, Part::Tokens, Some("0".into()), cx);
+        let sheet = v.terminals.manage.as_ref().unwrap();
+        assert!(!sheet.busy);
+        assert_eq!(sheet.custom, [true, true]);
+        v.choose_listed("Other".into(), cx);
+        let sheet = v.terminals.manage.as_ref().unwrap();
+        assert_eq!(sheet.custom, [false, false]);
+        assert_eq!(sheet.fields[1][Part::Tokens.field()].read(cx).text(), "");
+    });
+}
+
+#[test]
+fn autocompact_uses_the_session_model_and_discards_a_stale_turn() {
+    use pr00fview_core::domain::session::{Conversation, Phase, Usage};
+    gpui_platform::headless().run(move |cx| {
+        let mut services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        services.profiles = || {
+            let mut p = profile("Mixed");
+            p.orchestrator.tuning.model = Some("opus".into());
+            p.orchestrator.autocompact = Autocompact::Tokens(80.try_into().unwrap());
+            Ok(vec![p])
+        };
+        let view = cx.new(|cx| test_view(services, Path::new("profiles"), vec![], cx));
+        let (host, tab) = view.update(cx, |v, cx| {
+            ai::set_autocompact("");
+            let (host, tab) = chat(v, true, cx);
+            v.sync_terminals();
+            v.terminals.session_profiles.insert(tab, "Mixed".into());
+            let mut c = Conversation {
+                phase: Phase::Ready,
+                usage: Some(Usage {context:80, window:1000, ..Usage::default()}),
+                ..Conversation::default()
+            };
+            c.options.model = Some("opus".into());
+            for text in ["first", "second"] {
+                assert!(c.prompt(text));
+                host.answer(Update::Conversation(tab, Arc::new(c.clone())));
+                c.phase = Phase::Ready;
+                host.answer(Update::Conversation(tab, Arc::new(c.clone())));
+                v.poll_terminals(cx);
+            }
+            (host, tab)
+        });
+        stop_after(cx, 200, move |_| {
+            let _keep = view;
+            let sent = host.sent.lock().unwrap();
+            let compactions = sent.iter().filter(|cmd| matches!(cmd, Command::Agent(AgentCommand::Prompt {tab: on, text}) if *on == tab && text == "/compact"));
+            assert_eq!(compactions.count(), 1);
+        });
+    });
+}
+
+#[test]
+fn chat_compaction_saves_typed_tokens_to_the_session_profile_and_keeps_the_draft() {
+    use crate::ui::terminals::agent_view::Menu;
+    use pr00fview_core::domain::session::{Conversation, Phase};
+    gpui_platform::headless().run(move |cx| {
+        let mut services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        services.edit_profiles = |change| {
+            let expected = Autocompact::Tokens(76543.try_into().unwrap());
+            assert_eq!(
+                change,
+                &Change::Compact {
+                    name: "Mixed".into(),
+                    worker: false,
+                    agent: Agent::ClaudeCode,
+                    model: Some("opus".into()),
+                    limit: expected,
+                }
+            );
+            let mut p = profile("Mixed");
+            p.orchestrator.autocompact = expected;
+            Ok((vec![p], "Default".into()))
+        };
+        let view = cx.new(|cx| test_view(services, Path::new("profiles"), vec![], cx));
+        view.update(cx, |v, cx| {
+            let (host, tab) = chat(v, true, cx);
+            v.sync_terminals();
+            v.terminals.session_profiles.insert(tab, "Mixed".into());
+            v.terminals
+                .talks
+                .compact_settings
+                .replace(vec![profile("Mixed")]);
+            let mut c = Conversation {
+                phase: Phase::Ready,
+                ..Conversation::default()
+            };
+            c.options.model = Some("opus".into());
+            host.answer(Update::Conversation(tab, Arc::new(c)));
+            v.poll_terminals(cx);
+            let input = v.terminals.talks.prompts[&tab].clone();
+            input.update(cx, |e, cx| e.reset("unfinished", cx));
+            v.chat_menu(Menu::Compact, cx);
+            // Opening the list does not aim Enter at Global.
+            assert!(v.menu_key("enter", cx));
+            assert!(!v.terminals.talks.compact_settings.saving);
+            for key in ["7", "6", "5", "4", "3"] {
+                let mut stroke = gpui::Keystroke::parse(key).unwrap();
+                stroke.key_char = Some(key.into());
+                assert!(v.chat_search(&stroke, cx));
+            }
+            assert!(v.menu_key("enter", cx));
+            assert_eq!(input.read(cx).text(), "unfinished");
+            assert!(v.terminals.talks.compact_settings.saving);
+        });
+        stop_after(cx, 200, move |cx| {
+            view.update(cx, |v, cx| {
+                assert!(!v.terminals.talks.compact_settings.saving);
+                assert_eq!(stored(), "Default");
+                v.chat_menu(Menu::Compact, cx);
+                // The saved custom value is listed between the 64k and 128k presets.
+                assert!(v.menu_key("up", cx));
+                v.chat_point(2, cx);
+                assert!(v.menu_key("down", cx));
+                assert!(v.menu_key("enter", cx));
+                assert!(!v.terminals.talks.compact_settings.saving);
+                v.chat_menu(Menu::Compact, cx);
+                v.chat_point(3, cx);
+                assert!(v.menu_key("enter", cx));
+                assert!(!v.terminals.talks.compact_settings.saving);
+            });
+        });
+    });
+}
+
+#[test]
+fn new_agent_shortcuts_launch_the_visible_profile_in_a_session_or_tab() {
+    for in_tab in [false, true] {
+        gpui_platform::headless().run(move |cx| {
+            let mut services = services_with(
+                Arc::new(|_| Err(std::io::Error::other("unused"))),
+                no_statements().check,
+                no_statements().accept,
+                no_statements().undo,
+            );
+            services.profiles = || {
+                let mut selected = profile("Coding");
+                selected.orchestrator = Setup::plain(Agent::Codex);
+                selected.orchestrator.tuning.model = Some("chosen".into());
+                selected.orchestrator.tuning.effort = Some("high".into());
+                Ok(vec![selected, profile("Other")])
+            };
+            services.default_profile = || Ok("Other".into());
+            set_stored("Other");
+            ai::set_default_agent("claude");
+            keys::set_stored("new-agent-tab=ctrl-alt-f7");
+            let open = cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| test_view(services, Path::new("profiles"), vec![], cx))
+            });
+            cx.spawn(async move |cx| {
+                let window = open.await.unwrap();
+                let (host, original) = window
+                    .update(cx, |v, w, cx| {
+                        let (host, tab) = chat(v, true, cx);
+                        v.terminals.session_profiles.insert(tab, "Coding".into());
+                        let original = v.terminals.selected;
+                        let key = if in_tab {
+                            "ctrl-alt-f7"
+                        } else {
+                            "ctrl-shift-a"
+                        };
+                        v.intercept(
+                            &gpui::KeystrokeEvent {
+                                keystroke: gpui::Keystroke::parse(key).unwrap(),
+                                input_preference: gpui::InputPreference::KeyBindings,
+                                action: None,
+                                context_stack: Vec::new(),
+                            },
+                            w,
+                            cx,
+                        );
+                        (host, original)
+                    })
+                    .unwrap();
+                for _ in 0..100 {
+                    if host
+                        .sent
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|c| matches!(c, Command::Agent(AgentCommand::StartProfile { .. })))
+                    {
+                        break;
+                    }
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(10))
+                        .await;
+                }
+                window
+                    .update(cx, |v, _, cx| {
+                        let commands = host.chosen();
+                        let [
+                            Command::Agent(AgentCommand::StartProfile {
+                                agent,
+                                profile,
+                                tuning,
+                                ..
+                            }),
+                        ] = commands.as_slice()
+                        else {
+                            panic!("expected a single profiled launch, got {commands:?}");
+                        };
+                        assert_eq!(*agent, Agent::Codex);
+                        assert_eq!(profile.as_deref(), Some("Coding"));
+                        assert_eq!(tuning.model.as_deref(), Some("chosen"));
+                        assert_eq!(tuning.effort.as_deref(), Some("high"));
+                        assert_eq!(v.terminals.selected == original, in_tab);
+                        keys::set_stored("");
+                        ai::set_default_agent("");
+                        set_stored("");
+                        cx.quit();
+                    })
+                    .unwrap();
+            })
+            .detach();
+        });
+    }
+}
+
+#[test]
+fn an_integrated_agent_outside_the_profile_keeps_its_native_compaction() {
+    use pr00fview_core::domain::session::{Conversation, Phase, Usage};
+    gpui_platform::headless().run(|cx| {
+        let mut services = services_with(
+            Arc::new(|_| Err(io::Error::other("unused"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        services.profiles = || {
+            let mut coding = profile("Coding");
+            coding.orchestrator = Setup::plain(Agent::Codex);
+            coding.orchestrator.autocompact = Autocompact::Tokens(50.try_into().unwrap());
+            Ok(vec![coding])
+        };
+        let view = cx.new(|cx| test_view(services, Path::new("profiles"), vec![], cx));
+        let host = view.update(cx, |v, cx| {
+            ai::set_autocompact("tokens:80");
+            let (host, tab) = chat(v, true, cx);
+            v.sync_terminals();
+            v.terminals.session_profiles.insert(tab, "Coding".into());
+            let mut c = Conversation {
+                phase: Phase::Ready,
+                usage: Some(Usage {
+                    context: 100,
+                    window: 1000,
+                    ..Usage::default()
+                }),
+                ..Conversation::default()
+            };
+            assert!(c.prompt("go"));
+            host.answer(Update::Conversation(tab, Arc::new(c.clone())));
+            c.phase = Phase::Ready;
+            host.answer(Update::Conversation(tab, Arc::new(c)));
+            v.poll_terminals(cx);
+            host
+        });
+        stop_after(cx, 200, move |_| {
+            let _keep = view;
+            ai::set_autocompact("");
+            assert!(!host.sent.lock().unwrap().iter().any(|cmd| matches!(
+                cmd, Command::Agent(AgentCommand::Prompt { text, .. }) if text == "/compact"
+            )));
+        });
+    });
+}
+
+#[test]
+fn search_text_and_caret_share_the_vertical_center_of_the_field() {
+    struct Search(Entity<Editor>);
+    impl Render for Search {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .text_size(zpx(12.))
+                .line_height(zpx(20.))
+                .child(field(&self.0))
+        }
+    }
+
+    gpui_platform::headless().run(|cx| {
+        let input = cx.new(Editor::search_input);
+        let search = Search(input.clone());
+        let open = cx.open_window(Default::default(), move |w, cx| {
+            w.focus(&search.0.focus_handle(cx), cx);
+            cx.new(|_| search)
+        });
+        cx.spawn(async move |cx| {
+            let handle: gpui::AnyWindowHandle = open.await.unwrap().into();
+            handle
+                .update(cx, |_, w, cx| {
+                    for text in ["", "dsafa"] {
+                        input.update(cx, |e, cx| e.reset(text, cx));
+                        w.refresh();
+                        w.draw(cx).clear(cx);
+                        let (line, _) = input.read(cx).text_at();
+                        let offset = f32::from(line.center().y - zpx(13.));
+                        assert!(offset.abs() <= 0.5, "vertical offset {offset} for {text:?}");
+                    }
+                    cx.quit();
+                })
+                .unwrap();
+        })
+        .detach();
     });
 }

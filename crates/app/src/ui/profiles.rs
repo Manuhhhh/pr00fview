@@ -112,24 +112,45 @@ impl ReviewView {
         if !ai::enabled(AiFeature::Agents) {
             return;
         }
-        self.with_profiles(window, cx, |v, read, window, cx| {
-            // Without a selection the file is not needed.
+        self.open_profile_agent(self.profile_in_use(), None, window, cx);
+    }
+
+    /// Keep the profile and destination chosen when the shortcut was pressed.
+    pub(super) fn open_profile_agent(
+        &mut self,
+        name: String,
+        session: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_profiles(window, cx, move |v, read, window, cx| {
+            if !ai::enabled(AiFeature::Agents) {
+                return;
+            }
             let read = match read {
-                Err(e) if !stored().is_empty() => return v.profile_problem(e, cx),
+                Err(e) if !name.is_empty() => return v.profile_problem(e, cx),
                 read => read.unwrap_or_default(),
             };
-            let Ok(setup) = orchestrator(&read, &stored()) else {
-                let name = stored();
+            let Ok(setup) = orchestrator(&read, &name) else {
                 v.notice = Some(localize!(
                     "El perfil {name} ya no existe: elegí otro",
                     "The profile {name} is gone: choose another"
                 ));
                 return cx.notify();
             };
-            let name = stored();
+            if let Some(id) = session
+                && (v.terminals.selected != Some(id) || v.terminals.sessions.get(id).is_none())
+            {
+                return;
+            }
             v.terminals.preset = setup.tuning;
             v.terminals.preset_profile = (!name.is_empty()).then_some(name);
-            v.new_session_with(Some(Starter::Integrated(setup.agent)), window, cx);
+            let starter = Some(Starter::Integrated(setup.agent));
+            if session.is_some() {
+                v.new_tab(starter, window, cx);
+            } else {
+                v.new_session_with(starter, window, cx);
+            }
         });
     }
 
@@ -152,27 +173,24 @@ impl ReviewView {
         Some(first.map_or_else(|| session.active_tab().id, |tab| tab.id))
     }
 
-    /// The name of the profile of the session on screen, else the default; empty for none.
+    /// The name of the profile of the session on screen, else the last selection; empty for none.
     pub(super) fn profile_in_use(&self) -> String {
         self.session_tab()
             .and_then(|tab| self.terminals.session_profiles.get(&tab).cloned())
             .unwrap_or_else(stored)
     }
 
-    /// The session on screen takes the profile; with none it becomes the default.
+    /// Remember every explicit choice, including "No profile", for the next launch.
     pub(super) fn select_profile(&mut self, name: &str, cx: &mut Context<Self>) {
         self.terminals.profile_menu = None;
-        match self.session_tab() {
-            Some(tab) => self.terminals.command(Terminal::SessionProfile {
+        if let Some(tab) = self.session_tab() {
+            self.terminals.command(Terminal::SessionProfile {
                 tab,
                 profile: name.into(),
-            }),
-            None => {
-                set_stored(name);
-                self.persist(SELECTED, name.into(), cx);
-            }
+            });
         }
-        cx.notify();
+        set_stored(name);
+        self.persist(SELECTED, name.into(), cx);
     }
 
     pub(super) fn open_profiles_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -302,18 +320,13 @@ impl ReviewView {
             v.close_profile_menu(window, cx);
             v.select_profile("", cx);
         }));
-        let default = stored();
         let profiles = menu.listed(cx).map(|(at, profile)| {
             let name = profile.name.clone();
             let chosen = selected.as_ref() == Some(&name);
             let (leads, works) = (profile.orchestrator.agent, profile.workers.agent);
-            let label = match name == default {
-                true => localize!("{name} (predeterminado)", "{name} (default)"),
-                false => name.clone(),
-            };
             let mut marks = vec![agent_mark(leads)];
             marks.extend((works != leads).then(|| agent_mark(works)));
-            entry(("profile", at).into(), marks, label, chosen).on_click(cx.listener(
+            entry(("profile", at).into(), marks, name.clone(), chosen).on_click(cx.listener(
                 move |v, _, window, cx| {
                     v.close_profile_menu(window, cx);
                     v.select_profile(&name, cx);
@@ -376,6 +389,7 @@ mod tests {
     #[test]
     fn the_orchestrator_is_of_the_selected_profile_or_the_default_agent() {
         let role = Setup {
+            autocompact: profile::Autocompact::Global,
             agent: Agent::Codex,
             tuning: Tuning {
                 model: Some("m".into()),

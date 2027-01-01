@@ -14,7 +14,7 @@ pub const MAX_DECLARATIONS: usize = 64;
 pub const MAX_LABEL: usize = 40;
 pub const MAX_COMMAND: usize = 300;
 
-/// The category of a command. The first six have buttons of their own.
+/// The category of a command. All but `Custom` have buttons of their own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Build,
@@ -23,6 +23,7 @@ pub enum Kind {
     Check,
     Test,
     Debug,
+    Install,
     /// Listed under "Commands".
     Custom,
 }
@@ -36,6 +37,7 @@ impl Kind {
             "check" => Self::Check,
             "test" => Self::Test,
             "debug" => Self::Debug,
+            "install" => Self::Install,
             _ => Self::Custom,
         }
     }
@@ -49,6 +51,7 @@ impl Kind {
             Self::Check => "check",
             Self::Test => "test",
             Self::Debug => "debug",
+            Self::Install => "install",
             Self::Custom => "custom",
         }
     }

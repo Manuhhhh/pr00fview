@@ -7,7 +7,7 @@ use gpui::{
     Stateful,
 };
 use pr00fview_core::domain::agent::Agent;
-use pr00fview_core::domain::profile::{Change, Profile, Refused, Setup};
+use pr00fview_core::domain::profile::{Autocompact, Change, Profile, Refused, Setup};
 use pr00fview_core::domain::session::Model;
 
 use super::editor::{Editor, TextChanged};
@@ -29,6 +29,51 @@ enum Part {
     Agent,
     Model,
     Effort,
+    Compact,
+    Tokens,
+}
+
+impl Part {
+    fn field(self) -> usize {
+        match self {
+            Self::Model => 0,
+            Self::Effort => 1,
+            Self::Tokens => 2,
+            Self::Agent | Self::Compact => unreachable!("select only"),
+        }
+    }
+}
+
+fn native_limit(agent: Agent, window: Option<u64>) -> String {
+    use pr00fview_core::domain::profile::native_tokens;
+    if agent == Agent::ClaudeCode {
+        return tr(
+            "Claude ajusta el límite por modelo. En varios modelos recientes usa 400 000 tokens.",
+            "Claude varies by model. Several recent models use 400,000 tokens.",
+        )
+        .into();
+    }
+    let size = window.unwrap_or(200_000);
+    let name = agent.name();
+    let Some(limit) = native_tokens(agent, size) else {
+        return localize!(
+            "{name} gestiona su propio límite.",
+            "{name} manages its own limit."
+        );
+    };
+    let count = ai::token_count(limit);
+    let total = ai::token_count(size);
+    if window.is_some() {
+        localize!(
+            "{name} por defecto · {count} de {total} tokens",
+            "{name} default · {count} of {total} tokens"
+        )
+    } else {
+        localize!(
+            "Ejemplo con {name} · {count} de {total} tokens",
+            "{name} example · {count} of {total} tokens"
+        )
+    }
 }
 
 const ROLES: [Role; 2] = [Role::Orchestrator, Role::Workers];
@@ -64,6 +109,10 @@ impl Role {
             (Self::Orchestrator, Part::Agent) => "orchestrator-agent",
             (Self::Orchestrator, Part::Model) => "orchestrator-model",
             (Self::Orchestrator, Part::Effort) => "orchestrator-effort",
+            (Self::Orchestrator, Part::Compact) => "orchestrator-compact",
+            (Self::Orchestrator, Part::Tokens) => "orchestrator-tokens",
+            (Self::Workers, Part::Compact) => "workers-compact",
+            (Self::Workers, Part::Tokens) => "workers-tokens",
             (Self::Workers, Part::Agent) => "workers-agent",
             (Self::Workers, Part::Model) => "workers-model",
             (Self::Workers, Part::Effort) => "workers-effort",
@@ -99,8 +148,9 @@ pub(super) struct Sheet {
     search: Entity<Editor>,
     name: Entity<Editor>,
     /// Model and effort of each role, written by hand when no catalog says what there is.
-    fields: [[Entity<Editor>; 2]; 2],
-    selects: [[ScrollHandle; 3]; 2],
+    fields: [[Entity<Editor>; 3]; 2],
+    custom: [bool; 2],
+    selects: [[ScrollHandle; 4]; 2],
     back: Option<FocusHandle>,
 }
 
@@ -189,6 +239,10 @@ fn refusal(why: Refused) -> String {
             "Ya hay un perfil con ese nombre",
             "There is already a profile with that name",
         ),
+        Refused::ModelChanged => tr(
+            "El modelo del perfil cambió. Revisá el perfil.",
+            "The profile model changed. Check the profile.",
+        ),
         Refused::Missing => tr(
             "Ese perfil ya no existe: recargá la lista",
             "That profile is gone: reload the list",
@@ -199,20 +253,6 @@ fn refusal(why: Refused) -> String {
 
 fn muted(text: impl Into<SharedString>) -> Div {
     div().text_color(rgb(ink::muted())).child(text.into())
-}
-
-fn badge() -> Div {
-    row()
-        .flex_none()
-        .gap(zpx(4.))
-        .px(zpx(6.))
-        .rounded(zpx(4.))
-        .border_1()
-        .border_color(rgb(ink::blue()))
-        .text_size(zpx(10.))
-        .text_color(rgb(ink::blue()))
-        .child(sized_icon(Icon::Pin, ink::blue(), 0.7))
-        .child(tr("predeterminado", "default"))
 }
 
 /// The color that tells an agent apart, wherever a profile names it.
@@ -282,7 +322,8 @@ impl ReviewView {
             choosing: None,
             search: input(cx),
             name: input(cx),
-            fields: [[input(cx), input(cx)], [input(cx), input(cx)]],
+            fields: std::array::from_fn(|_| std::array::from_fn(|_| input(cx))),
+            custom: [false; 2],
             selects: Default::default(),
             back: None,
         }
@@ -348,6 +389,10 @@ impl ReviewView {
         sheet.loading = false;
         match read {
             Ok(profiles) => {
+                self.terminals
+                    .talks
+                    .compact_settings
+                    .replace(profiles.clone());
                 sheet.profiles = profiles;
                 sheet.error = sheet.unsaved.take();
             }
@@ -383,9 +428,17 @@ impl ReviewView {
         let current = sheet.current().cloned();
         for role in ROLES {
             let tuning = current.as_ref().map(|p| &role.setup(p).tuning);
+            let tokens = current
+                .as_ref()
+                .and_then(|p| match role.setup(p).autocompact {
+                    Autocompact::Tokens(n) => Some(n.to_string()),
+                    _ => None,
+                });
+            sheet.custom[role.at()] = tokens.is_some();
             let texts = [
                 tuning.and_then(|t| t.model.clone()),
                 tuning.and_then(|t| t.effort.clone()),
+                tokens,
             ];
             for (input, text) in sheet.fields[role.at()].iter().zip(texts) {
                 input.update(cx, |input, cx| {
@@ -403,6 +456,10 @@ impl ReviewView {
         if std::mem::replace(&mut sheet.busy, true) {
             return;
         }
+        self.save_profile_change(change, cx);
+    }
+
+    pub(super) fn save_profile_change(&mut self, change: Change, cx: &mut Context<Self>) {
         let edit = self.services.edit_profiles;
         let job = cx.background_executor().spawn(async move {
             let edited = edit(&change);
@@ -420,6 +477,12 @@ impl ReviewView {
     fn profiles_edited(&mut self, change: &Change, edited: Edited, cx: &mut Context<Self>) {
         if let Some(sheet) = &mut self.terminals.manage {
             sheet.busy = false;
+        }
+        if matches!(change, Change::Compact { .. }) {
+            self.terminals.talks.compact_settings.saving = false;
+            if edited.is_err() {
+                self.refresh_compact_settings(cx);
+            }
         }
         let (profiles, default) = match edited {
             Ok(edited) => edited,
@@ -444,6 +507,10 @@ impl ReviewView {
             }
         };
         set_stored(&default);
+        self.terminals
+            .talks
+            .compact_settings
+            .replace(profiles.clone());
         let mut shown = None;
         match change {
             Change::Create(new) | Change::Set(new) => shown = Some(new.name.trim().to_owned()),
@@ -457,7 +524,7 @@ impl ReviewView {
                 }
                 shown = Some(to.to_owned());
             }
-            Change::Delete { .. } | Change::SetDefault(_) => {}
+            Change::Compact { .. } | Change::Delete { .. } | Change::SetDefault(_) => {}
         }
         if let Some(sheet) = &mut self.terminals.manage {
             let shown = shown.unwrap_or_else(|| sheet.chosen.clone());
@@ -529,7 +596,28 @@ impl ReviewView {
                 };
                 *setup = Setup::plain(agent);
             }
-            Part::Model => setup.tuning.model = value,
+            Part::Model => {
+                if setup.tuning.model != value {
+                    setup.tuning.model = value;
+                    setup.autocompact = Autocompact::Global;
+                }
+            }
+            Part::Compact if value.as_deref() == Some("tokens") => {
+                sheet.custom[role.at()] = true;
+                return cx.notify();
+            }
+            Part::Compact => {
+                setup.autocompact = value
+                    .as_deref()
+                    .and_then(Autocompact::preset)
+                    .unwrap_or_default();
+            }
+            Part::Tokens => {
+                let Some(n) = value.and_then(|s| s.parse().ok()) else {
+                    return cx.notify();
+                };
+                setup.autocompact = Autocompact::Tokens(n);
+            }
             Part::Effort => setup.tuning.effort = value,
         }
         self.edit_listed(Change::Set(profile), cx);
@@ -539,7 +627,7 @@ impl ReviewView {
         let Some(sheet) = &self.terminals.manage else {
             return;
         };
-        let at = usize::from(part == Part::Effort);
+        let at = part.field();
         let text = sheet.fields[role.at()][at]
             .read(cx)
             .text()
@@ -562,7 +650,7 @@ impl ReviewView {
         let is_focused = |input: &Entity<Editor>| input.focus_handle(cx).is_focused(window);
         let written = ROLES.into_iter().find_map(|role| {
             let fields = &sheet.fields[role.at()];
-            let parts = [Part::Model, Part::Effort];
+            let parts = [Part::Model, Part::Effort, Part::Tokens];
             let found = fields
                 .iter()
                 .zip(parts)
@@ -702,7 +790,6 @@ impl ReviewView {
             })
         });
         let in_use = self.profile_in_use();
-        let default = stored();
         let found = sheet
             .profiles
             .iter()
@@ -733,7 +820,6 @@ impl ReviewView {
                         .text_color(rgb(ink::white()))
                         .child(name.clone()),
                 )
-                .children((name == default).then(badge))
                 .children(model.map(|model| muted(model).flex_none()))
                 .on_click(cx.listener(move |v, _, _, cx| v.choose_listed(name.clone(), cx)))
         };
@@ -805,14 +891,12 @@ impl ReviewView {
             return detail.child(muted(why)).child(row().children(open));
         };
         let name = profile.name.clone();
-        let default = stored() == name;
-        let on_screen = self.session_tab().is_some();
-        let usable = on_screen && self.profile_in_use() != name;
+        let usable = self.profile_in_use() != name || stored() != name;
         let used = name.clone();
         let use_here = marked(
             small_button(
                 "profile-use",
-                tr("Usar en esta sesión", "Use in this session").into(),
+                tr("Usar perfil", "Use profile").into(),
                 usable,
             ),
             Icon::Check,
@@ -841,9 +925,7 @@ impl ReviewView {
                     .text_color(rgb(ink::white()))
                     .child(name.clone()),
             )
-            .children(default.then(badge))
             .child(div().flex_1())
-            .child(self.default_button(&name, default, cx))
             .child(use_here)
             .child(
                 div().relative().child(more).children(
@@ -856,22 +938,6 @@ impl ReviewView {
             .child(title)
             .children(sheet.deleting.then(|| self.delete_question(&name, cx)))
             .children(ROLES.map(|role| self.role_box(sheet, profile, role, cx)))
-    }
-
-    fn default_button(&self, name: &str, default: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let chosen = (!default).then(|| name.to_owned());
-        let label = match default {
-            true => tr("Quitar como predeterminado", "Remove as default"),
-            false => tr("Usar como predeterminado", "Set as default"),
-        };
-        marked(
-            small_button("profile-default", label.into(), true),
-            Icon::Pin,
-            ink::amber(),
-        )
-        .on_click(
-            cx.listener(move |v, _, _, cx| v.edit_listed(Change::SetDefault(chosen.clone()), cx)),
-        )
     }
 
     fn profile_actions(&self, name: &str, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1011,9 +1077,42 @@ impl ReviewView {
         let line = |label: &'static str, control: AnyElement| {
             row()
                 .gap(zpx(10.))
-                .child(muted(label).flex_none().w(zpx(70.)))
+                .child(muted(label).flex_none().w(zpx(94.)))
                 .child(control)
         };
+        let custom = sheet.custom[role.at()];
+        let current = match setup.autocompact {
+            _ if custom => Some("tokens".to_owned()),
+            Autocompact::Global => None,
+            Autocompact::Native => Some("native".to_owned()),
+            Autocompact::Max => Some("max".to_owned()),
+            Autocompact::Percent(p) => Some(p.to_string()),
+            Autocompact::Tokens(_) => Some("tokens".to_owned()),
+        };
+        let window = self.compact_window(Some(setup));
+        let inherited = ai::limit_label(ai::autocompact(), window);
+        let mut choices = vec![
+            (None, format!("Global · {inherited}")),
+            (
+                Some("native".into()),
+                format!("{} · {}", setup.agent.name(), tr("por defecto", "default")),
+            ),
+        ];
+        if let Autocompact::Percent(p) = setup.autocompact {
+            choices.push((
+                Some(p.to_string()),
+                ai::limit_label(setup.autocompact, window),
+            ));
+        }
+        choices.push((
+            Some("max".into()),
+            ai::limit_label(Autocompact::Max, window),
+        ));
+        choices.push((
+            Some("tokens".into()),
+            tr("Límite en tokens", "Token limit").into(),
+        ));
+        let compact = self.chosen_part(sheet, role, Part::Compact, choices, current.as_deref(), cx);
         let agent = self.chosen_part(sheet, role, Part::Agent, agents, agent, cx);
         let [model_part, effort_part] = [
             (Part::Model, model_choices(models, model), model),
@@ -1046,6 +1145,41 @@ impl ReviewView {
             .child(line(tr("Agente", "Agent"), agent))
             .child(line(tr("Modelo", "Model"), model_part))
             .child(line(tr("Esfuerzo", "Effort"), effort_part))
+            .child(line(tr("Compactar", "Auto-compact"), compact))
+            .when(custom, |el| {
+                let saved = match setup.autocompact {
+                    Autocompact::Tokens(n) => Some(n.to_string()),
+                    _ => None,
+                };
+                let input = &sheet.fields[role.at()][Part::Tokens.field()];
+                let text = input.read(cx).text().trim();
+                let valid = text.parse::<std::num::NonZeroU64>().is_ok();
+                let save = small_reply_button(
+                    role.id(Part::Tokens),
+                    tr("Guardar", "Save").into(),
+                    Reply::Accept,
+                    valid && !sheet.busy && Some(text) != saved.as_deref(),
+                )
+                .on_click(cx.listener(move |v, _, _, cx| v.save_field(role, Part::Tokens, cx)));
+                el.child(line(
+                    "Tokens",
+                    row()
+                        .gap(zpx(8.))
+                        .child(field(input).w(zpx(160.)))
+                        .child(save)
+                        .into_any_element(),
+                ))
+                .when(!valid, |el| {
+                    el.child(
+                        muted(tr(
+                            "Ingresá un número entero mayor que cero.",
+                            "Enter a whole number greater than zero.",
+                        ))
+                        .pl(zpx(104.)),
+                    )
+                })
+            })
+            .child(muted(native_limit(setup.agent, window)).pl(zpx(104.)))
     }
 
     fn chosen_part(
@@ -1108,7 +1242,7 @@ impl ReviewView {
         current: Option<&str>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let input = &sheet.fields[role.at()][usize::from(part == Part::Effort)];
+        let input = &sheet.fields[role.at()][part.field()];
         let changed = input.read(cx).text().trim() != current.unwrap_or_default();
         let save = changed.then(|| {
             small_reply_button(

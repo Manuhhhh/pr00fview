@@ -1,7 +1,9 @@
 //! The lists opened over the box and what choosing one of their rows does.
 use super::*;
+use crate::ui::ai;
 use crate::ui::steps::step_around;
 use crate::ui::style::popup;
+use pr00fview_core::domain::profile::{Autocompact, Change};
 
 /// A list opened with a button or a command: it belongs to its tab and to what the box
 /// held then, so writing or changing tab closes it.
@@ -15,6 +17,7 @@ pub(super) struct Opened {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum Menu {
     Resume,
+    Compact,
     Model,
     Effort,
     Mode,
@@ -27,6 +30,7 @@ enum Act {
     Undo,
     Open(Menu),
     Resume(String),
+    Compact(Autocompact),
     Tune(Option<String>, Option<String>),
     /// How permissions are asked from now on.
     Mode(&'static str),
@@ -166,6 +170,59 @@ impl ReviewView {
         };
         let draft = input.read(cx).text();
         match self.chat_opened(tab, draft) {
+            Some(Menu::Compact) => {
+                let Some(limit) = self.chat_limit(tab, &c).filter(|l| l.editable) else {
+                    return vec![];
+                };
+                let window = self.compact_window(None);
+                let choice = |policy, name: String, about: String| {
+                    choosable(
+                        marked(limit.policy == policy, &name),
+                        about,
+                        Act::Compact(policy),
+                    )
+                };
+                let tokens = |n| {
+                    choice(
+                        Autocompact::Tokens(n),
+                        format!("{} tokens", ai::token_count(n.get())),
+                        String::new(),
+                    )
+                };
+                if !talks.search.is_empty() {
+                    return talks.search.parse().ok().into_iter().map(tokens).collect();
+                }
+                let mut rows = vec![
+                    choice(
+                        Autocompact::Global,
+                        "Global".into(),
+                        ai::limit_label(ai::autocompact(), window),
+                    ),
+                    choice(
+                        Autocompact::Native,
+                        tr("Solo el agente", "Agent only").into(),
+                        String::new(),
+                    ),
+                ];
+                let mut counts = ai::TOKEN_PRESETS.to_vec();
+                if let Autocompact::Tokens(n) = limit.policy {
+                    counts.push(n.get());
+                }
+                counts.sort_unstable();
+                counts.dedup();
+                rows.extend(
+                    counts
+                        .into_iter()
+                        .filter_map(|n| n.try_into().ok())
+                        .map(tokens),
+                );
+                rows.push(choice(
+                    Autocompact::Max,
+                    ai::limit_label(Autocompact::Max, window),
+                    String::new(),
+                ));
+                rows
+            }
             Some(Menu::Resume) => talks
                 .past
                 .iter()
@@ -224,13 +281,17 @@ impl ReviewView {
         (opened.tab == tab && opened.draft == draft).then_some(opened.menu)
     }
 
-    /// The row the keys are on; the first one once something else is typed.
-    fn chosen(&self, draft: &str) -> usize {
-        let chosen = &self.terminals.talks.chosen;
-        match chosen.1 == draft {
-            true => chosen.0,
-            false => 0,
+    /// Mouse and keyboard share a cursor. An untouched limit menu has no target.
+    fn chosen(&self, tab: u64, draft: &str) -> Option<usize> {
+        let talks = &self.terminals.talks;
+        if let Some((at, text)) = &talks.chosen
+            && text == draft
+        {
+            return Some(*at);
         }
+        let untouched =
+            self.chat_opened(tab, draft) == Some(Menu::Compact) && talks.search.is_empty();
+        (!untouched).then_some(0)
     }
 
     pub(in crate::ui) fn chat_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
@@ -250,7 +311,7 @@ impl ReviewView {
             draft: draft.clone(),
             menu,
         });
-        talks.chosen = Default::default();
+        talks.chosen = None;
         talks.search.clear();
         // The slider opens with its knob on the level in use.
         if menu == Some(Menu::Effort) {
@@ -258,7 +319,7 @@ impl ReviewView {
                 .efforts()
                 .iter()
                 .position(|level| Some(level.as_str()) == c.effort_in_use());
-            self.terminals.talks.chosen = (level.unwrap_or(0), draft);
+            self.terminals.talks.chosen = Some((level.unwrap_or(0), draft));
         }
         cx.notify();
         let folder = self.terminals.current_tab().and_then(|tab| {
@@ -275,6 +336,9 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let read = read.await;
             this.update(cx, |v, cx| {
+                if !matches!(&v.terminals.talks.menu, Some(m) if m.tab == tab && m.menu == Menu::Resume) {
+                    return;
+                }
                 v.terminals.talks.past = read;
                 cx.notify();
             })
@@ -293,11 +357,89 @@ impl ReviewView {
         if rows.is_empty() {
             return false;
         }
-        let at = at.unwrap_or_else(|| self.chosen(input.read(cx).text()));
+        let Some(at) = at.or_else(|| self.chosen(tab, input.read(cx).text())) else {
+            return true;
+        };
         let at = at.min(rows.len() - 1);
         let act = rows.swap_remove(at).act;
-        let typed = input.read(cx).text().starts_with('/');
+        let draft = input.read(cx).text();
+        let typed = draft.starts_with('/') && self.chat_opened(tab, draft) != Some(Menu::Resume);
+        self.chat_action(act, tab, c, input, typed, cx)
+    }
+
+    pub(in crate::ui) fn chat_shortcut(
+        &mut self,
+        key: &gpui::Keystroke,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((tab, c, input)) = self.chat_talk() else {
+            return false;
+        };
+        let act = if keys::pressed(Keys::ResetChat, key) {
+            Act::New
+        } else if keys::pressed(Keys::ResumeChat, key) {
+            if self.terminals.sessions.integrated_agent(tab) != Some(Agent::ClaudeCode) {
+                return false;
+            }
+            self.chat_menu(Menu::Resume, cx);
+            return true;
+        } else if keys::pressed(Keys::UndoMessage, key) {
+            Act::Undo
+        } else if keys::pressed(Keys::CompactChat, key) {
+            if c.phase == Phase::Ready
+                && self.terminals.link == Link::Connected
+                && self
+                    .terminals
+                    .sessions
+                    .integrated_agent(tab)
+                    .is_some_and(|agent| compact::supports(agent, &c))
+            {
+                self.compact_click(tab, cx);
+            }
+            return true;
+        } else {
+            return false;
+        };
+        // A shortcut never consumes the draft, even if it begins with a slash.
+        self.chat_action(act, tab, c, input, false, cx)
+    }
+
+    fn chat_action(
+        &mut self,
+        act: Act,
+        tab: u64,
+        c: Arc<Conversation>,
+        input: Entity<Editor>,
+        typed: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let restart = match act {
+            Act::Compact(policy) => {
+                let Some(limit) = self.chat_limit(tab, &c).filter(|l| l.editable) else {
+                    return true;
+                };
+                let Some(agent) = self.terminals.sessions.integrated_agent(tab) else {
+                    return true;
+                };
+                let talks = &mut self.terminals.talks;
+                talks.menu = None;
+                talks.search.clear();
+                cx.notify();
+                if !talks.compact_settings.saving && limit.policy != policy {
+                    talks.compact_settings.saving = true;
+                    self.save_profile_change(
+                        Change::Compact {
+                            name: limit.name,
+                            worker: limit.worker,
+                            agent,
+                            model: c.options.model.clone(),
+                            limit: policy,
+                        },
+                        cx,
+                    );
+                }
+                return true;
+            }
             Act::Write(name) => {
                 input.update(cx, |input, cx| {
                     input.reset("", cx);
@@ -327,7 +469,7 @@ impl ReviewView {
                         input.update(cx, |input, cx| input.reset("", cx));
                     }
                     self.terminals.talks.menu = None;
-                    self.terminals.talks.chosen = Default::default();
+                    self.terminals.talks.chosen = None;
                     cx.notify();
                 }
                 return true;
@@ -342,7 +484,7 @@ impl ReviewView {
                     }));
                 }
                 self.terminals.talks.menu = None;
-                self.terminals.talks.chosen = Default::default();
+                self.terminals.talks.chosen = None;
                 cx.notify();
                 return true;
             }
@@ -369,7 +511,7 @@ impl ReviewView {
             input.update(cx, |input, cx| input.reset("", cx));
         }
         self.terminals.talks.menu = None;
-        self.terminals.talks.chosen = Default::default();
+        self.terminals.talks.chosen = None;
         self.terminals.talks.scroll.scroll_to_bottom();
         cx.notify();
         true
@@ -414,7 +556,8 @@ impl ReviewView {
         let Some((tab, _, input)) = self.chat_talk() else {
             return false;
         };
-        let listed = self.chat_opened(tab, input.read(cx).text()) == Some(Menu::Model);
+        let menu = self.chat_opened(tab, input.read(cx).text());
+        let listed = matches!(menu, Some(Menu::Model | Menu::Compact));
         if !listed || held.control || held.platform {
             return false;
         }
@@ -426,9 +569,12 @@ impl ReviewView {
             let Some(typed) = typed.filter(|t| !t.chars().any(char::is_control)) else {
                 return false;
             };
+            if menu == Some(Menu::Compact) && !typed.bytes().all(|b| b.is_ascii_digit()) {
+                return true;
+            }
             talks.search.push_str(typed);
         }
-        talks.chosen = Default::default();
+        talks.chosen = None;
         cx.notify();
         true
     }
@@ -454,33 +600,47 @@ impl ReviewView {
         if rows == 0 && !open {
             return key == "escape" && self.escape_turn(cx);
         }
-        let chosen = self.chosen(&draft).min(rows.saturating_sub(1));
+        let cursor = self.chosen(tab, &draft);
+        let chosen = cursor.unwrap_or(0).min(rows.saturating_sub(1));
         let effort = self.chat_opened(tab, &draft) == Some(Menu::Effort);
         let talks = &mut self.terminals.talks;
         match key {
-            "up" if rows > 0 => talks.chosen = (step_around(chosen, -1, rows), draft),
-            "down" if rows > 0 => talks.chosen = (step_around(chosen, 1, rows), draft),
+            "up" | "down" if rows > 0 => {
+                let next = match (cursor, key) {
+                    (None, "up") => rows - 1,
+                    (None, _) => 0,
+                    (_, "up") => step_around(chosen, -1, rows),
+                    _ => step_around(chosen, 1, rows),
+                };
+                talks.chosen = Some((next, draft));
+            }
             // The effort slider stops at its ends.
             "left" | "right" if rows > 0 && open && effort => {
                 let next = match key {
                     "left" => chosen.saturating_sub(1),
                     _ => (chosen + 1).min(rows - 1),
                 };
-                talks.chosen = (next, draft);
+                talks.chosen = Some((next, draft));
             }
             "enter" | "tab" if rows > 0 => return self.chat_choose(None, cx),
+            "enter" | "tab" if matches!(&talks.menu, Some(m) if matches!(m.menu, Menu::Compact | Menu::Resume)) =>
+            {
+                return true;
+            }
             "escape" => {
                 if open {
                     talks.menu = None;
                 } else {
                     talks.hidden = Some(draft);
                 }
-                talks.chosen = Default::default();
+                talks.chosen = None;
             }
             _ => return false,
         }
         let talks = &self.terminals.talks;
-        talks.menu_scroll.scroll_to_item(talks.chosen.0);
+        talks
+            .menu_scroll
+            .scroll_to_item(talks.chosen.as_ref().map_or(0, |(at, _)| *at));
         cx.notify();
         true
     }
@@ -493,14 +653,24 @@ impl ReviewView {
         if rows.is_empty() && self.chat_opened(tab, draft).is_none() {
             return None;
         }
-        let chosen = self.chosen(draft).min(rows.len().saturating_sub(1));
+        let chosen = self
+            .chosen(tab, draft)
+            .map(|at| at.min(rows.len().saturating_sub(1)));
         if self.chat_opened(tab, draft) == Some(Menu::Effort) && !rows.is_empty() {
-            return Some(self.effort_slider(rows, chosen, c.effort_in_use(), cx));
+            return Some(self.effort_slider(rows, chosen.unwrap_or(0), c.effort_in_use(), cx));
         }
         let talks = &self.terminals.talks;
+        let compact = self.chat_opened(tab, draft) == Some(Menu::Compact);
         let none = rows.is_empty().then(|| {
             div().px(zpx(10.)).py(zpx(6.)).child(note(
-                tr("No hay nada para elegir", "Nothing to choose"),
+                if compact {
+                    tr(
+                        "Ingresá una cantidad válida de tokens.",
+                        "Enter a valid token count.",
+                    )
+                } else {
+                    tr("No hay nada para elegir", "Nothing to choose")
+                },
                 ink::muted(),
             ))
         });
@@ -513,8 +683,13 @@ impl ReviewView {
                 .py(zpx(4.))
                 .rounded(zpx(6.))
                 .cursor_pointer()
-                .when(at == chosen, |el| el.bg(rgb(ink::selected())))
-                .hover(|s| s.bg(rgb(ink::selected())))
+                .when(Some(at) == chosen, |el| el.bg(rgb(ink::selected())))
+                .when(compact, |el| {
+                    el.on_mouse_move(cx.listener(move |v, _, _, cx| {
+                        v.chat_point(at, cx);
+                    }))
+                })
+                .when(!compact, |el| el.hover(|s| s.bg(rgb(ink::selected()))))
                 .child(
                     div()
                         .flex_none()
@@ -540,6 +715,30 @@ impl ReviewView {
                     }
                 }))
         });
+        let compact_header = compact
+            .then(|| {
+                let limit = self.chat_limit(tab, &c)?;
+                let role = if limit.worker {
+                    "Workers"
+                } else {
+                    tr("Orquestador", "Orchestrator")
+                };
+                let hint = if talks.search.is_empty() {
+                    tr("Escribí un límite en tokens", "Type a token limit").to_owned()
+                } else {
+                    talks.search.clone()
+                };
+                Some(
+                    div()
+                        .px(zpx(12.))
+                        .py(zpx(8.))
+                        .border_b_1()
+                        .border_color(rgb(ink::line()))
+                        .child(div().truncate().child(format!("{} · {role}", limit.name)))
+                        .child(note(hint, ink::muted())),
+                )
+            })
+            .flatten();
         let search = (self.chat_opened(tab, draft) == Some(Menu::Model)).then(|| {
             let (text, color) = match talks.search.is_empty() {
                 true => (tr("Buscar modelo", "Search models").into(), ink::muted()),
@@ -566,6 +765,7 @@ impl ReviewView {
                 .border_color(rgb(ink::border()))
                 .rounded(zpx(10.))
                 .bg(rgb(ink::panel()))
+                .children(compact_header)
                 .children(search)
                 .child(
                     div()
@@ -599,6 +799,7 @@ impl ReviewView {
     pub(super) fn chat_list_here(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let (tab, c, input) = self.chat_talk()?;
         match self.chat_opened(tab, input.read(cx).text()) {
+            Some(Menu::Compact) => None,
             Some(Menu::Model) if !c.models.is_empty() => None,
             Some(Menu::Effort) if !c.efforts().is_empty() => None,
             _ => self.chat_list(cx),
@@ -682,11 +883,21 @@ impl ReviewView {
             .children(levels)
     }
 
-    fn chat_point(&mut self, at: usize, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn chat_point(&mut self, at: usize, cx: &mut Context<Self>) {
         let Some((.., input)) = self.chat_talk() else {
             return;
         };
-        self.terminals.talks.chosen = (at, input.read(cx).text().to_owned());
+        let draft = input.read(cx).text();
+        if self
+            .terminals
+            .talks
+            .chosen
+            .as_ref()
+            .is_some_and(|(row, text)| *row == at && text == draft)
+        {
+            return;
+        }
+        self.terminals.talks.chosen = Some((at, draft.to_owned()));
         cx.notify();
     }
 
@@ -737,6 +948,21 @@ impl ReviewView {
             .chat_talk()
             .and_then(|(tab, _, input)| self.chat_opened(tab, input.read(cx).text()));
         let list = (opened == Some(menu)).then(|| self.chat_list(cx)).flatten();
+        let threshold = (menu == Menu::Compact).then(|| {
+            let settings = &self.terminals.talks.compact_settings;
+            if settings.saving {
+                tr("Guardando…", "Saving…").to_owned()
+            } else if let Some(limit) = self
+                .chat_talk()
+                .and_then(|(tab, chat, _)| self.chat_limit(tab, &chat))
+            {
+                limit.label(self.compact_window(None))
+            } else if settings.loading {
+                tr("Cargando…", "Loading…").to_owned()
+            } else {
+                tr("Revisar perfil", "Check profile").to_owned()
+            }
+        });
         let button = div()
             .id(id)
             .flex_none()
@@ -747,8 +973,28 @@ impl ReviewView {
             .text_size(zpx(12.))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(ink::selected())))
+            .when_some(threshold, |el, text| {
+                el.tooltip(move |_, cx| {
+                    let about = text.clone().into();
+                    cx.new(|_| super::super::list::Name(about)).into()
+                })
+            })
             .child(label)
-            .on_click(cx.listener(move |v, _, _, cx| v.chat_menu(menu, cx)));
+            .on_click(cx.listener(move |v, _, window, cx| {
+                if menu == Menu::Compact
+                    && let Some((tab, c, input)) = v.chat_talk()
+                {
+                    if v.terminals.talks.compact_settings.saving {
+                        return;
+                    }
+                    if !v.chat_limit(tab, &c).is_some_and(|l| l.editable) {
+                        v.open_manage_profiles(window, cx);
+                        return;
+                    }
+                    window.focus(&input.focus_handle(cx), cx);
+                }
+                v.chat_menu(menu, cx);
+            }));
         // The list floats over the button that opened it, kept inside the window.
         let list = list.map(|list| {
             popup(
