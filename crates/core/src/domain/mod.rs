@@ -44,6 +44,7 @@ pub mod symbols;
 pub mod task_list;
 pub mod terminal;
 pub mod terminal_overview;
+pub mod usage;
 pub mod verdict;
 pub mod visibility;
 pub mod worktree;

@@ -7,6 +7,7 @@ use pr00fview_core::{
         Ask, Choice, Conversation, Entry, Model, Options, Phase, Question, Slash, Subagent,
         ToolState, Usage,
     },
+    domain::usage::{Breakdown, Part, Tokens},
     ports::terminal::{AgentCommand, Resume},
 };
 use serde_json::{Value, json};
@@ -155,6 +156,38 @@ pub(super) fn decode_action(value: &Value) -> Option<AgentCommand> {
     })
 }
 
+fn encode_tokens(t: Tokens) -> Value {
+    json!([t.input, t.cache_read, t.cache_write, t.output, t.reasoning])
+}
+
+fn read_tokens(value: &Value) -> Tokens {
+    Tokens {
+        input: value[0].as_u64(),
+        cache_read: value[1].as_u64(),
+        cache_write: value[2].as_u64(),
+        output: value[3].as_u64(),
+        reasoning: value[4].as_u64(),
+    }
+}
+
+/// Each part goes by its place in [`Part::ALL`]; only new ones are added at its end.
+fn encode_breakdown(b: &Breakdown) -> Value {
+    let parts = b.parts().iter().filter_map(|(part, tokens)| {
+        let at = Part::ALL.iter().position(|p| p == part)?;
+        Some(json!([at, tokens]))
+    });
+    json!([b.window, parts.collect::<Vec<_>>()])
+}
+
+fn read_breakdown(value: &Value) -> Option<Breakdown> {
+    let window = value[0].as_u64()?;
+    let parts = value[1].as_array()?.iter().filter_map(|p| {
+        let part = *Part::ALL.get(usize::try_from(p[0].as_u64()?).ok()?)?;
+        Some((part, p[1].as_u64()?))
+    });
+    Some(Breakdown::new(window, parts))
+}
+
 fn encode_options(options: &Options) -> Value {
     json!({"model": options.model, "effort": options.effort, "mode": options.mode})
 }
@@ -263,7 +296,8 @@ pub(super) fn encode_conversation(tab: u64, conversation: &Conversation) -> Valu
         "commands": conversation.commands.iter().map(|c| json!([c.name, c.about])).collect::<Vec<_>>(),
         "models": conversation.models.iter().map(|m| json!([m.id, m.name, m.efforts])).collect::<Vec<_>>(),
         "compacting": conversation.compacting,
-        "usage": conversation.usage.map(|u| json!([u.context, u.window, u.cost, u.five_hour, u.weekly, u.five_hour_resets, u.weekly_resets])),
+        "usage": conversation.usage.map(|u| json!([u.context, u.window, u.cost, u.five_hour, u.weekly, u.five_hour_resets, u.weekly_resets, encode_tokens(u.last), encode_tokens(u.session), u.limit])),
+        "breakdown": conversation.breakdown.as_ref().map(encode_breakdown),
         "subagents": conversation.subagents.iter().map(|s| json!([s.id, s.title, s.doing, s.since, s.command])).collect::<Vec<_>>(),
         "effort": conversation.effort,
         "options": encode_options(&conversation.options),
@@ -349,8 +383,12 @@ pub(super) fn decode_conversation(value: &Value) -> Option<Conversation> {
                 weekly: u.get(4).and_then(Value::as_u64).map(|p| p.min(100) as u8),
                 five_hour_resets: u.get(5).and_then(Value::as_u64).unwrap_or(0),
                 weekly_resets: u.get(6).and_then(Value::as_u64).unwrap_or(0),
+                last: u.get(7).map(read_tokens).unwrap_or_default(),
+                session: u.get(8).map(read_tokens).unwrap_or_default(),
+                limit: u.get(9).and_then(Value::as_u64).unwrap_or(0),
             })
         }),
+        breakdown: read_breakdown(&value["breakdown"]),
         options: read_options(&value["options"]),
         queued: read_list(&value["queued"], |q| q.as_str().map(String::from)),
         since: value["since"].as_u64().unwrap_or(0),
@@ -498,7 +536,19 @@ mod tests {
                 weekly: None,
                 five_hour_resets: 8,
                 weekly_resets: 9,
+                last: Tokens {
+                    input: Some(1),
+                    output: Some(2),
+                    ..Tokens::default()
+                },
+                session: Tokens {
+                    cache_read: Some(3),
+                    reasoning: Some(4),
+                    ..Tokens::default()
+                },
+                limit: 10,
             }),
+            breakdown: Some(Breakdown::new(100, [(Part::Skills, 5), (Part::Free, 95)])),
             options: Options {
                 effort: Some("low".into()),
                 ..Options::default()

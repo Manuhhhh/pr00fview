@@ -1,7 +1,10 @@
 //! Codex app-server v2 over stdio. Server request IDs belong to Codex and can
 //! be strings. Only a fresh local permission ID ever crosses the UI boundary.
 use super::{Action, Input, Protocol};
-use pr00fview_core::domain::session::{Ask, Choice, Happened, MAX_ASKS, Model, Slash, ToolState};
+use pr00fview_core::domain::{
+    session::{Ask, Choice, Happened, MAX_ASKS, Model, Slash, ToolState, Usage},
+    usage::Tokens,
+};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -634,15 +637,35 @@ impl Codex {
         }
         if method == "thread/tokenUsage/updated" {
             let usage = &p["tokenUsage"];
-            return Ok(super::super::context_usage(
-                usage["last"]["totalTokens"].as_u64(),
-                usage["modelContextWindow"].as_u64(),
-            )
-            .map(Action::Tell)
-            .into_iter()
-            .collect());
+            let used = Usage {
+                context: usage["last"]["totalTokens"].as_u64().unwrap_or(0),
+                window: usage["modelContextWindow"].as_u64().unwrap_or(0),
+                last: tokens(&usage["last"]),
+                session: tokens(&usage["total"]),
+                ..Usage::default()
+            };
+            let said = used.context > 0 || used.last.said() || used.session.said();
+            return Ok(said
+                .then_some(Action::Tell(Happened::Usage(used)))
+                .into_iter()
+                .collect());
         }
         Ok(turn.item(method, p).map(Action::Tell).into_iter().collect())
+    }
+}
+
+/// Codex counts the cached tokens within the input ones.
+fn tokens(said: &Value) -> Tokens {
+    let count = |key: &str| said[key].as_u64();
+    let cache_read = count("cachedInputTokens");
+    let cache_write = count("cacheWriteInputTokens");
+    let cached = cache_read.unwrap_or(0) + cache_write.unwrap_or(0);
+    Tokens {
+        input: count("inputTokens").map(|input| input.saturating_sub(cached)),
+        cache_read,
+        cache_write,
+        output: count("outputTokens"),
+        reasoning: count("reasoningOutputTokens"),
     }
 }
 
@@ -829,6 +852,28 @@ mod tests {
         assert!(
             matches!(&receive(&mut c,event)[..], [Action::Tell(Happened::Usage(u))] if (u.context,u.window)==(42,500))
         );
+    }
+
+    #[test]
+    fn cached_input_is_taken_out_of_the_input_for_the_turn_and_the_session() {
+        let mut c = running();
+        let event = json!({"method":"thread/tokenUsage/updated","params":{"threadId":"th",
+            "turnId":"t","tokenUsage":{"modelContextWindow":500,
+            "last":{"totalTokens":112,"inputTokens":100,"cachedInputTokens":70,
+                "outputTokens":12,"reasoningOutputTokens":4},
+            "total":{"totalTokens":230,"inputTokens":200,"cachedInputTokens":150,
+                "cacheWriteInputTokens":10,"outputTokens":30,"reasoningOutputTokens":9}}}});
+        let out = receive(&mut c, event);
+        let [Action::Tell(Happened::Usage(u))] = &out[..] else {
+            panic!("the use")
+        };
+        assert_eq!((u.context, u.last.sent()), (112, Some(100)));
+        assert_eq!((u.last.input, u.last.cache_write), (Some(30), None));
+        assert_eq!(
+            (u.session.input, u.session.cache_read),
+            (Some(40), Some(150))
+        );
+        assert_eq!((u.session.output, u.session.reasoning), (Some(30), Some(9)));
     }
 
     #[test]
