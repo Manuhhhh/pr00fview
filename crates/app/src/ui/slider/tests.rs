@@ -49,6 +49,7 @@ fn a_pointer_past_either_end_keeps_the_value_at_that_end() {
     assert_eq!(Slider::Zoom.typed("abc"), None);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn wheel_reaches_the_page_and_only_a_focused_slider_steps() {
     use crate::ui::editor_regressions::plain_view;

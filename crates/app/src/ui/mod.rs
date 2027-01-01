@@ -75,7 +75,7 @@ mod slider;
 mod sound_modal;
 mod sounds;
 mod steps;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 use modals::SAVE_CHOICE;
 use modals::{ModalKey, Pending};
 use navigation::{Divider, Field, Layout, Navigator, layout_left};

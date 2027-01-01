@@ -27,7 +27,7 @@ use {
     std::{collections::HashMap, path::PathBuf, time::Duration},
     tasks::{MAX_TASKS, task_lines},
     verify_core::terminal::agents::{Agents, Closed, News, WorkerState},
-    workers::{brief, for_orchestrator, recovery},
+    workers::{brief, for_orchestrator},
 };
 
 mod commands;

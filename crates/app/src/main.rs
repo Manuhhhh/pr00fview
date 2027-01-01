@@ -47,7 +47,7 @@ use {
         clear_target_statements, revoke_target_statement, undo_target_statements,
     },
     verify_core::{
-        baseline::FsBaseline, external, files::ProjectFiles, highlight::SyntectHighlighter, verify,
+        baseline::FsBaseline, files::ProjectFiles, highlight::SyntectHighlighter, verify,
     },
 };
 

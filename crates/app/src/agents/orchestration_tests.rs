@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use super::workers::recovery;
 use super::*;
 use verify_core::terminal::agents::Worker;
 

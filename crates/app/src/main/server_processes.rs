@@ -1,5 +1,6 @@
 use super::*;
 use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+use verify_core::external;
 
 /// Starts a child and never answers past what its argument says.
 const SERVER: &str = r#"#!/usr/bin/env python3
