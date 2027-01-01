@@ -608,25 +608,32 @@ impl ReviewView {
                 let next = this.update(cx, |v, _| {
                     let next = v.unsaved.pop_first();
                     v.persisting = next.is_some();
-                    next
+                    next.map(|(name, value)| (name, value, v.nav.preferences.control(name)))
                 });
-                let Ok(Some((name, value))) = next else {
+                let Ok(Some((name, value, control))) = next else {
                     return;
                 };
                 let saved = cx
                     .background_executor()
                     .spawn(async move { save(name, &value) })
                     .await;
-                if let Err(e) = saved {
-                    this.update(cx, |v, cx| {
+                this.update(cx, |v, cx| {
+                    if let Some(control) = control {
+                        v.nav.preferences.saved(
+                            name,
+                            control,
+                            saved.as_ref().err().map(ToString::to_string),
+                        );
+                    }
+                    if let Err(e) = saved {
                         v.notice = Some(localize!(
                             "No se pudo guardar la preferencia: {e}",
                             "Could not save preference: {e}"
                         ));
-                        cx.notify();
-                    })
-                    .ok();
-                }
+                    }
+                    cx.notify();
+                })
+                .ok();
             }
         })
         .detach();

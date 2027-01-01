@@ -1,7 +1,7 @@
 //! Settings: the categories in the side bar, with a search, and the page of the chosen one.
 use super::ai::{self, For};
 use super::slider::Slider;
-use gpui::{Context, Div, FontWeight, SharedString, Stateful, div, prelude::*, rgb};
+use gpui::{Context, Div, Focusable, FontWeight, SharedString, Stateful, div, prelude::*, rgb};
 use pr00fview_core::domain::agent::AiFeature;
 
 use super::{
@@ -107,12 +107,12 @@ impl Setting {
         Self::Experience,
         Self::DefaultAgent,
         Self::Autocompact,
+        Self::AiCommands,
         Self::AiSpawn,
         Self::AiClose,
-        Self::AiNotify,
         Self::AiInstructions,
         Self::AiOrchestratorInstructions,
-        Self::AiCommands,
+        Self::AiNotify,
         Self::Hearing,
         Self::Sounds,
         Self::Keys,
@@ -230,8 +230,8 @@ impl Setting {
                 "In supported integrated chats, compact after a turn when this much of the context window is in use.",
             ),
             Self::DefaultAgent => tr(
-                "El modo también se aplica a los agentes del botón +. Volvé a elegir el agente para abrir solo la terminal.",
-                "The mode also applies to agents on the + button. Select the agent again to open just the shell.",
+                "El modo también se aplica a los agentes del botón +. Elegí Solo terminal para iniciar sin agente.",
+                "The mode also applies to agents on the + button. Choose Terminal only to start without an agent.",
             ),
             Self::AiSpawn => tr(
                 "Un agente puede abrir otros en su propio worktree (--agents spawn).",
@@ -309,7 +309,7 @@ impl Setting {
                 "ia ai agente agent orchestrator orquestador prompt instructions"
             }
             Self::AiCommands => {
-                "ia ai agente agent comando command cola queue build test permisos permissions"
+                "ia ai agente agent permisos de comandos command permissions cola queue build test permisos permissions"
             }
             Self::Hearing => "sonido sound silencio mute agente agent foco focus desactivar",
             Self::Keys => "atajo teclado tecla keybind keybinding shortcut hotkey keyboard",
@@ -340,6 +340,269 @@ pub(super) fn found_settings(query: &str) -> Vec<Setting> {
         .into_iter()
         .filter(|setting| setting.matches(query))
         .collect()
+}
+
+pub(super) struct Preferences {
+    focus: [gpui::FocusHandle; Setting::ALL.len()],
+    pages: [gpui::ScrollHandle; Category::ALL.len()],
+    results: gpui::ScrollHandle,
+    cursor: usize,
+    requested: Option<Setting>,
+    errors: Vec<(Option<&'static str>, Setting, String)>,
+    pub(super) appearance: Setting,
+}
+
+impl Preferences {
+    pub(super) fn new(cx: &mut Context<ReviewView>) -> Self {
+        Self {
+            focus: std::array::from_fn(|_| cx.focus_handle()),
+            pages: Default::default(),
+            results: Default::default(),
+            cursor: 0,
+            requested: None,
+            errors: Default::default(),
+            appearance: Setting::Fonts,
+        }
+    }
+
+    pub(super) fn control(&self, name: &str) -> Option<Setting> {
+        Some(match name {
+            theme::APPEARANCE => self.appearance,
+            theme::PALETTE | theme::CUSTOM_PALETTES => Setting::Palette,
+            super::appearance::IMAGES => Setting::Background,
+            theme::HIGH_CONTRAST => Setting::HighContrast,
+            settings::SESSIONS_VIEW => Setting::SessionsView,
+            settings::HIDDEN_FILES => Setting::HiddenFiles,
+            settings::COPY_ON_SELECT_NAME => Setting::CopyOnSelect,
+            settings::WRAP => Setting::LongLines,
+            settings::ZOOM => Setting::Zoom,
+            settings::REDUCED_MOTION => Setting::ReducedMotion,
+            ai::INSTRUCTIONS_FILE => Setting::AiInstructions,
+            ai::ORCHESTRATOR_FILE => Setting::AiOrchestratorInstructions,
+            ai::DEFAULT_AGENT => Setting::DefaultAgent,
+            ai::AUTOCOMPACT => Setting::Autocompact,
+            super::welcome::FRONT => Setting::Experience,
+            super::sounds::SOUNDS => Setting::Sounds,
+            super::keys::KEYS => Setting::Keys,
+            _ => return None,
+        })
+    }
+
+    pub(super) fn saved(&mut self, name: &'static str, control: Setting, error: Option<String>) {
+        self.errors.retain(|(key, _, _)| *key != Some(name));
+        if let Some(error) = error {
+            self.errors.push((Some(name), control, error));
+        }
+    }
+
+    pub(super) fn record(&mut self, control: Setting, error: Option<String>) {
+        self.errors
+            .retain(|(key, setting, _)| key.is_some() || *setting != control);
+        if let Some(error) = error {
+            self.errors.push((None, control, error));
+        }
+    }
+
+    pub(super) fn reset_search(&mut self) {
+        self.cursor = 0;
+        self.results.scroll_to_top_of_item(0);
+        self.requested = None;
+    }
+}
+
+impl Setting {
+    pub(super) fn for_feature(feature: AiFeature) -> Self {
+        match feature {
+            AiFeature::Agents => Self::Experience,
+            AiFeature::Spawn => Self::AiSpawn,
+            AiFeature::Close => Self::AiClose,
+            AiFeature::Notify => Self::AiNotify,
+            AiFeature::Commands => Self::AiCommands,
+            AiFeature::Instructions => Self::AiInstructions,
+            AiFeature::OrchestratorInstructions => Self::AiOrchestratorInstructions,
+        }
+    }
+
+    fn available(self, agents: bool) -> bool {
+        agents || self.category() != Category::Ai || self == Self::Experience
+    }
+
+    fn page(category: Category, agents: bool) -> impl Iterator<Item = Self> {
+        Self::ALL
+            .into_iter()
+            .filter(move |s| s.category() == category && s.available(agents))
+    }
+
+    fn section(self) -> Option<&'static str> {
+        match self {
+            Self::Experience => Some(tr("Agente y modo", "Agent and mode")),
+            Self::AiCommands => Some(tr("Permisos", "Permissions")),
+            Self::AiInstructions => Some(tr("Instrucciones", "Instructions")),
+            Self::AiNotify => Some(tr("Avisos", "Notifications")),
+            _ => None,
+        }
+    }
+}
+
+impl ReviewView {
+    fn focus_setting(&self, setting: Setting, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let category = setting.category();
+        let agents = ai::enabled(AiFeature::Agents);
+        let target = if setting.available(agents) {
+            setting
+        } else {
+            Setting::Experience
+        };
+        let prefs = &self.nav.preferences;
+        if let Some(index) = Setting::page(category, agents).position(|s| s == target) {
+            // The fixed-width column scrolls its direct children, starting with the header.
+            prefs.pages[category as usize].scroll_to_top_of_item(index + 1);
+        }
+        window.focus(&prefs.focus[target as usize], cx);
+        cx.notify();
+    }
+
+    fn open_setting(
+        &mut self,
+        setting: Setting,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.choose_category(setting.category(), cx);
+        // Leaving a terminal normally restores editor focus on the next frame.
+        self.refocus = false;
+        self.nav.preferences.requested = Some(setting);
+        if window.viewport_size().width < zpx(620.) {
+            self.nav.panel = None;
+        }
+        self.focus_setting(setting, window, cx);
+    }
+
+    pub(super) fn settings_key(
+        &mut self,
+        typed: &gpui::Keystroke,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.nav.shows(Panel::Settings) && !self.settings_shown() {
+            return false;
+        }
+        let mods = typed.modifiers;
+        let key = typed.key.as_str();
+        if mods.control
+            || mods.alt
+            || mods.platform
+            || mods.function
+            || (mods.shift && key != "tab")
+        {
+            return false;
+        }
+        let search = self.nav.field(Field::Settings).focus_handle(cx);
+        if search.is_focused(window) && self.nav.shows(Panel::Settings) {
+            let query = self.nav.field(Field::Settings).read(cx).text();
+            if !query.trim().is_empty() && matches!(key, "up" | "down" | "enter" | "home" | "end") {
+                let hits = found_settings(query);
+                let prefs = &mut self.nav.preferences;
+                let last = hits.len().saturating_sub(1);
+                match key {
+                    "enter" => {
+                        if let Some(&hit) = hits.get(prefs.cursor) {
+                            self.open_setting(hit, window, cx);
+                        }
+                        return true;
+                    }
+                    "home" => prefs.cursor = 0,
+                    "end" => prefs.cursor = last,
+                    "up" => prefs.cursor = prefs.cursor.saturating_sub(1),
+                    _ => prefs.cursor = (prefs.cursor + 1).min(last),
+                }
+                prefs.results.scroll_to_item(prefs.cursor);
+                cx.notify();
+                return true;
+            }
+        }
+        if !self.settings_shown() || self.terminals.shown {
+            return false;
+        }
+        let page: Vec<_> =
+            Setting::page(self.nav.category, ai::enabled(AiFeature::Agents)).collect();
+        let active = page
+            .iter()
+            .position(|s| self.nav.preferences.focus[*s as usize].is_focused(window));
+        if key == "tab"
+            && (active.is_some() || self.focus.is_focused(window) || search.is_focused(window))
+        {
+            let next = match (active, mods.shift) {
+                (Some(i), true) => i.checked_sub(1),
+                (Some(i), false) => Some(i + 1),
+                (None, true) => page.len().checked_sub(1),
+                (None, false) => Some(0),
+            };
+            if let Some(&next) = next.and_then(|i| page.get(i)) {
+                self.focus_setting(next, window, cx);
+            } else if self.nav.shows(Panel::Settings) && !self.only_ai() {
+                window.focus(&search, cx);
+            } else {
+                window.focus(&self.focus, cx);
+            }
+            return true;
+        }
+        let Some(index) = active else { return false };
+        if key == "escape" && self.nav.preferences.requested.is_some() && !self.only_ai() {
+            self.show_settings_bar(cx);
+            window.focus(&search, cx);
+            return true;
+        }
+        let right = matches!(key, "right" | "down");
+        let arrow = right || matches!(key, "left" | "up");
+        match page[index] {
+            Setting::Language if arrow => {
+                let lang = if right {
+                    Language::English
+                } else {
+                    Language::Spanish
+                };
+                if !self.saving_language && lang != Language::current() {
+                    self.choose_language(lang, cx);
+                }
+            }
+            Setting::SessionsView if arrow => {
+                let options = settings::SessionsView::ALL;
+                let i = options
+                    .iter()
+                    .position(|&v| v == settings::sessions_view())
+                    .unwrap();
+                self.choose_sessions_view(
+                    options[if right {
+                        (i + 1).min(options.len() - 1)
+                    } else {
+                        i.saturating_sub(1)
+                    }],
+                    cx,
+                );
+            }
+            Setting::HiddenFiles if arrow => self.choose_hidden_files(right, cx),
+            Setting::LongLines if arrow => self.choose_wrap(right, cx),
+            Setting::HighContrast if key == "space" => {
+                self.choose_contrast(!theme::high_contrast(), cx)
+            }
+            Setting::AiInstructions if key == "space" => {
+                self.toggle_feature(AiFeature::Instructions, cx)
+            }
+            Setting::AiOrchestratorInstructions if key == "space" => {
+                self.toggle_feature(AiFeature::OrchestratorInstructions, cx)
+            }
+            Setting::DefaultAgent if arrow => self.step_agent(right, cx),
+            Setting::DefaultAgent if key == "space" => self.toggle_agent_mode(cx),
+            Setting::AiSpawn if key == "space" => self.toggle_feature(AiFeature::Spawn, cx),
+            Setting::AiClose if key == "space" => self.toggle_feature(AiFeature::Close, cx),
+            Setting::AiNotify if key == "space" => self.toggle_feature(AiFeature::Notify, cx),
+            Setting::CopyOnSelect if key == "space" => self.toggle_copy(cx),
+            Setting::ReducedMotion if key == "space" => self.toggle_motion(cx),
+            _ => return false,
+        }
+        true
+    }
 }
 
 /// Buttons of which one is the current choice.
@@ -405,6 +668,7 @@ impl ReviewView {
     }
 
     pub(super) fn choose_category(&mut self, category: Category, cx: &mut Context<Self>) {
+        self.nav.preferences.requested = None;
         self.nav.category = category;
         self.ext.marked = None;
         if category == Category::Extensions {
@@ -439,12 +703,32 @@ impl ReviewView {
         } else {
             found_settings(&query)
                 .into_iter()
-                .map(|setting| {
+                .enumerate()
+                .map(|(index, setting)| {
                     let category = setting.category();
-                    self.category_entry(("settings-found", setting as usize), category, cx)
+                    let active = index == self.nav.preferences.cursor;
+                    let secondary = if active { ink::white() } else { ink::muted() };
+                    let label = if setting.available(ai::enabled(AiFeature::Agents)) {
+                        category.label()
+                    } else {
+                        tr("IA · Requiere agentes", "AI · Requires agents")
+                    };
+                    row()
+                        .id(("settings-found", setting as usize))
+                        .flex_none()
+                        .px(zpx(12.))
+                        .cursor_pointer()
+                        .when(active, |el| {
+                            el.bg(rgb(ink::selected())).text_color(rgb(ink::white()))
+                        })
+                        .when(!active, |el| el.hover(|s| s.bg(rgb(ink::hover()))))
+                        .on_click(cx.listener(move |v, _, window, cx| {
+                            v.nav.preferences.cursor = index;
+                            v.open_setting(setting, window, cx);
+                        }))
                         .py(zpx(5.))
                         .gap(zpx(8.))
-                        .child(icon(category.icon(), ink::muted()))
+                        .child(icon(category.icon(), secondary))
                         .child(
                             div()
                                 .min_w_0()
@@ -452,8 +736,8 @@ impl ReviewView {
                                 .child(
                                     div()
                                         .text_size(zpx(11.))
-                                        .text_color(rgb(ink::muted()))
-                                        .child(category.label()),
+                                        .text_color(rgb(secondary))
+                                        .child(label),
                                 ),
                         )
                 })
@@ -465,7 +749,17 @@ impl ReviewView {
             .min_h_0()
             .flex()
             .flex_col()
-            .children(entries)
+            .when(!nothing, |el| {
+                el.child(
+                    div()
+                        .id("settings-results")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.nav.preferences.results)
+                        .children(entries),
+                )
+            })
             .when(nothing, |el| {
                 el.child(
                     div()
@@ -501,7 +795,7 @@ impl ReviewView {
     /// The category of settings on screen, where a file would be.
     pub(super) fn settings_view(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let category = self.nav.category;
-        // Its cards scroll below a search that stays.
+        // Extensions have their own scrolling list.
         if category == Category::Extensions {
             return div()
                 .flex_1()
@@ -519,39 +813,47 @@ impl ReviewView {
                         .p(zpx(18.))
                         .gap(zpx(14.))
                         .child(self.settings_header(cx))
+                        .track_focus(&self.nav.preferences.focus[Setting::Extensions as usize])
+                        .focus(|s| s.border_2().border_color(rgb(ink::blue())))
                         .child(self.extension_cards(cx)),
                 )
                 .into_any_element();
         }
-        let cards: Vec<Div> = Setting::ALL
-            .into_iter()
-            .filter(|setting| setting.category() == category)
-            // With AI off, the level is all there is to say about it.
-            .filter(|setting| {
-                let ai = *setting != Setting::Experience && category == Category::Ai;
-                !ai || super::ai::enabled(AiFeature::Agents)
+        let agents = ai::enabled(AiFeature::Agents);
+        let cards = Setting::page(category, agents)
+            .map(|setting| {
+                div()
+                    .flex_none()
+                    .when_some(setting.section(), |el, section| {
+                        el.child(
+                            div()
+                                .mt(zpx(8.))
+                                .mb(zpx(6.))
+                                .text_size(zpx(15.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(section),
+                        )
+                    })
+                    .child(self.setting_card(setting, cx))
             })
-            .map(|setting| self.setting_card(setting, cx))
-            .collect();
+            .collect::<Vec<_>>();
         div()
-            // One scroll position per category.
-            .id(("settings-scroll", category as usize))
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .overflow_y_scroll()
+            .flex()
+            .justify_center()
             .child(
-                div().flex().justify_center().child(
-                    div()
-                        .w_full()
-                        .max_w(zpx(720.))
-                        .flex()
-                        .flex_col()
-                        .p(zpx(18.))
-                        .gap(zpx(14.))
-                        .child(self.settings_header(cx))
-                        .children(cards),
-                ),
+                div()
+                    .id(("settings-scroll", category as usize))
+                    .w_full()
+                    .max_w(zpx(720.))
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.nav.preferences.pages[category as usize])
+                    .p(zpx(18.))
+                    .child(self.settings_header(cx).flex_none())
+                    .children(cards),
             )
             .into_any_element()
     }
@@ -574,8 +876,8 @@ impl ReviewView {
                             .text_size(zpx(12.))
                             .text_color(rgb(ink::muted()))
                             .child(tr(
-                                "Los cambios se aplican y guardan al instante.",
-                                "Changes apply and are saved instantly.",
+                                "Los cambios se guardan automáticamente. Para crear una paleta o un fondo, elegí Guardar.",
+                                "Changes save automatically. To create a palette or background, choose Save.",
                             )),
                     ),
             )
@@ -599,6 +901,7 @@ impl ReviewView {
         let about = div()
             .flex_1()
             .min_w(zpx(200.))
+            .max_w_full()
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
@@ -626,19 +929,68 @@ impl ReviewView {
             Setting::Hearing => Some(self.hearing_choice(cx)),
             _ => None,
         };
+        let complex = setting.category() != Category::Ai
+            || matches!(
+                setting,
+                Setting::AiInstructions
+                    | Setting::AiOrchestratorInstructions
+                    | Setting::Sounds
+                    | Setting::AiCommands
+            );
+        let focus = &self.nav.preferences.focus[setting as usize];
+        let blocked = self.nav.preferences.requested.filter(|target| {
+            setting == Setting::Experience && !target.available(ai::enabled(AiFeature::Agents))
+        });
         let card = div()
+            .mt(zpx(8.))
             .flex()
             .flex_col()
             .gap(zpx(12.))
-            .p(zpx(14.))
-            .border_1()
-            .border_color(rgb(ink::border()))
-            .rounded(zpx(6.));
+            .when(complex, |el| {
+                el.p(zpx(14.))
+                    .border_1()
+                    .border_color(rgb(ink::border()))
+                    .rounded(zpx(6.))
+            })
+            .when(!complex, |el| el.py(zpx(6.)))
+            .when_some(blocked, |el, target| {
+                let name = target.title();
+                el.child(div().text_color(rgb(ink::amber())).child(localize!(
+                    "Para acceder a «{name}», elegí un nivel de IA con agentes.",
+                    "To access “{name}”, choose an AI level with agents."
+                )))
+            })
+            .children(
+                self.nav
+                    .preferences
+                    .errors
+                    .iter()
+                    .filter(|(_, control, _)| *control == setting)
+                    .map(|(_, _, error)| {
+                        div().text_color(rgb(ink::amber())).child(localize!(
+                            "No se pudo guardar: {error}",
+                            "Could not save: {error}"
+                        ))
+                    }),
+            );
+        let ring = div()
+            .track_focus(focus)
+            .border_2()
+            .border_color(gpui::transparent_black())
+            .rounded(zpx(6.))
+            .p(zpx(2.))
+            .focus(|s| s.border_color(rgb(ink::blue())));
         if let Some(control) = short {
-            return card.child(row().flex_wrap().gap(zpx(12.)).child(about).child(control));
+            return card.child(
+                row()
+                    .flex_wrap()
+                    .gap(zpx(12.))
+                    .child(about)
+                    .child(ring.max_w_full().child(control)),
+            );
         }
         let card = card.child(about);
-        match setting {
+        ring.child(match setting {
             Setting::Fonts => card.child(self.font_settings(cx)),
             Setting::DefaultAgent => card.child(self.default_agent_choice(cx)),
             Setting::Experience => card.child(self.experience_choice(cx)),
@@ -652,7 +1004,7 @@ impl ReviewView {
             Setting::Sounds => card.child(self.sound_settings(cx)),
             Setting::Keys => card.child(self.key_settings(cx)),
             _ => card,
-        }
+        })
     }
 
     fn autocompact_choice(&self, cx: &mut Context<Self>) -> Div {
@@ -681,6 +1033,8 @@ impl ReviewView {
                 })
                 .collect(),
         )
+        .max_w_full()
+        .flex_wrap()
     }
 
     fn language_choice(&self, cx: &mut Context<Self>) -> Div {
@@ -763,21 +1117,37 @@ impl ReviewView {
         self.choose_palette(theme::palettes().1, cx);
     }
 
+    fn toggle_copy(&mut self, cx: &mut Context<Self>) {
+        let on = settings::copy_on_select();
+        settings::set_copy_on_select(!on);
+        self.persist(
+            settings::COPY_ON_SELECT_NAME,
+            settings::wrap_code(!on).into(),
+            cx,
+        );
+        cx.notify();
+    }
+
     fn copy_switch(&self, cx: &mut Context<Self>) -> Div {
         let on = settings::copy_on_select();
         row()
             .flex_none()
             .child(
                 switch("copy-on-select".into(), on).on_click(cx.listener(move |v, _, _, cx| {
-                    settings::set_copy_on_select(!on);
-                    v.persist(
-                        settings::COPY_ON_SELECT_NAME,
-                        settings::wrap_code(!on).into(),
-                        cx,
-                    );
-                    cx.notify();
+                    v.toggle_copy(cx);
                 })),
             )
+    }
+
+    fn toggle_motion(&mut self, cx: &mut Context<Self>) {
+        let on = settings::reduced_motion();
+        settings::set_reduced_motion(!on);
+        self.persist(
+            settings::REDUCED_MOTION,
+            settings::wrap_code(!on).into(),
+            cx,
+        );
+        cx.notify();
     }
 
     fn motion_switch(&self, cx: &mut Context<Self>) -> Div {
@@ -786,13 +1156,7 @@ impl ReviewView {
             .flex_none()
             .child(
                 switch("reduced-motion".into(), on).on_click(cx.listener(move |v, _, _, cx| {
-                    settings::set_reduced_motion(!on);
-                    v.persist(
-                        settings::REDUCED_MOTION,
-                        settings::wrap_code(!on).into(),
-                        cx,
-                    );
-                    cx.notify();
+                    v.toggle_motion(cx);
                 })),
             )
     }
@@ -813,6 +1177,10 @@ impl ReviewView {
             let result = job.await;
             this.update(cx, |v, cx| {
                 v.saving_language = false;
+                v.nav.preferences.record(
+                    Setting::Language,
+                    result.as_ref().err().map(ToString::to_string),
+                );
                 if let Err(e) = result {
                     v.notice = Some(localize!(
                         "No se pudo guardar el idioma: {e}",
@@ -833,6 +1201,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn command_permissions_are_searchable_in_both_languages() {
+        for query in ["Permisos de comandos", "Command permissions"] {
+            assert_eq!(found_settings(query), [Setting::AiCommands]);
+        }
+    }
+
+    #[test]
     fn the_search_finds_a_setting_by_name_or_by_another_word_for_it() {
         assert_eq!(found_settings("zoom"), [Setting::Zoom]);
         assert_eq!(found_settings("plus"), [Setting::DefaultAgent]);
@@ -841,5 +1216,195 @@ mod tests {
         assert!(found_settings("qwerty").is_empty());
         assert!(found_settings("subagent").contains(&Setting::AiSpawn));
         assert!(found_settings("sound").contains(&Setting::Sounds));
+    }
+
+    #[test]
+    fn ai_sections_cover_the_visible_controls_in_order() {
+        assert_eq!(
+            Setting::page(Category::Ai, false).collect::<Vec<_>>(),
+            [Setting::Experience]
+        );
+        let sections: Vec<_> = Setting::page(Category::Ai, true)
+            .filter(|s| s.section().is_some())
+            .collect();
+        assert_eq!(
+            sections,
+            [
+                Setting::Experience,
+                Setting::AiCommands,
+                Setting::AiInstructions,
+                Setting::AiNotify
+            ]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn search_returns_to_the_same_result_and_focus_obeys_agent_availability() {
+        use crate::ui::editor_regressions::plain_view;
+        use gpui::AppContext;
+        use std::path::Path;
+        gpui_platform::headless().run(|cx| {
+            let open = cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| plain_view(Path::new("settings"), "", cx))
+            });
+            cx.spawn(async move |cx| {
+                let window = open.await.expect("window");
+                window
+                    .update(cx, |v, window, cx| {
+                        let press = |v: &mut ReviewView,
+                                     key: &'static str,
+                                     window: &mut gpui::Window,
+                                     cx: &mut Context<_>| {
+                            v.intercept(
+                                &gpui::KeystrokeEvent {
+                                    keystroke: gpui::Keystroke::parse(key).unwrap(),
+                                    input_preference: gpui::InputPreference::KeyBindings,
+                                    action: None,
+                                    context_stack: Vec::new(),
+                                },
+                                window,
+                                cx,
+                            );
+                        };
+                        settings::set_zoom(150);
+                        settings::set_reduced_motion(true);
+                        v.show_settings_bar(cx);
+                        let input = v.nav.field(Field::Settings).clone();
+                        window.focus(&input.focus_handle(cx), cx);
+                        input.update(cx, |e, cx| e.type_text("IA", cx));
+                        press(v, "end", window, cx);
+                        let last = found_settings("IA").len() - 1;
+                        assert_eq!(v.nav.preferences.cursor, last);
+                        press(v, "enter", window, cx);
+                        press(v, "escape", window, cx);
+                        assert_eq!(v.nav.preferences.cursor, last);
+                        assert!(input.focus_handle(cx).is_focused(window));
+                        assert_eq!(input.read(cx).text(), "IA");
+                        for (lang, query, agents, target) in [
+                            (
+                                Language::Spanish,
+                                "Permisos de comandos",
+                                true,
+                                Setting::AiCommands,
+                            ),
+                            (
+                                Language::English,
+                                "Command permissions",
+                                false,
+                                Setting::Experience,
+                            ),
+                        ] {
+                            lang.select();
+                            std::sync::Arc::make_mut(&mut v.services).ai_choices = if agents {
+                                |_| Ok(String::new())
+                            } else {
+                                |_| Ok("agents=off".into())
+                            };
+                            input.update(cx, |e, cx| {
+                                e.clear_query(cx);
+                                e.type_text(query, cx);
+                            });
+                            v.nav.preferences.reset_search();
+                            press(v, "enter", window, cx);
+                            assert_eq!(v.nav.preferences.requested, Some(Setting::AiCommands));
+                            assert!(v.nav.preferences.focus[target as usize].is_focused(window));
+                            press(v, "escape", window, cx);
+                        }
+                        v.choose_category(Category::General, cx);
+                        press(v, "tab", window, cx);
+                        press(v, "left", window, cx);
+                        assert_eq!(Language::current(), Language::Spanish);
+                        v.choose_category(Category::Accessibility, cx);
+                        window.focus(&v.focus, cx);
+                        press(v, "tab", window, cx);
+                        press(v, "tab", window, cx);
+                        let before = theme::high_contrast();
+                        press(v, "space", window, cx);
+                        assert_ne!(theme::high_contrast(), before);
+                        let prefs = &mut v.nav.preferences;
+                        prefs.saved(
+                            theme::CUSTOM_PALETTES,
+                            Setting::Palette,
+                            Some("disk full".into()),
+                        );
+                        prefs.saved(theme::PALETTE, Setting::Palette, None);
+                        assert_eq!(prefs.errors.len(), 1);
+                        prefs.saved(theme::CUSTOM_PALETTES, Setting::Palette, None);
+                        assert!(prefs.errors.is_empty());
+                    })
+                    .expect("view");
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn zoomed_results_and_permissions_scroll_independently() {
+        use crate::ui::editor_regressions::plain_view;
+        use gpui::{AppContext, Entity, Render, Window, px};
+        use std::path::Path;
+
+        struct Preview(Entity<ReviewView>);
+        impl Render for Preview {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.0.update(cx, |v, cx| {
+                    div()
+                        .flex()
+                        .w(px(640.))
+                        .h(px(240.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .w(px(210.))
+                                .child(v.settings_categories(cx)),
+                        )
+                        .child(v.settings_view(cx))
+                })
+            }
+        }
+        gpui_platform::headless().run(|cx| {
+            settings::set_zoom(150);
+            settings::set_reduced_motion(true);
+            theme::set_high_contrast(true);
+            ai::set_stored("");
+            let view = cx.new(|cx| plain_view(Path::new("settings"), "", cx));
+            view.update(cx, |v, cx| {
+                v.nav.category = Category::Ai;
+                v.nav
+                    .field(Field::Settings)
+                    .update(cx, |e, cx| e.type_text("IA", cx));
+            });
+            let shown = view.clone();
+            let open = cx.open_window(Default::default(), move |window, cx| {
+                shown.update(cx, |v, cx| {
+                    let last = found_settings("IA").len() - 1;
+                    v.nav.preferences.results.scroll_to_item(last);
+                    v.focus_setting(Setting::AiCommands, window, cx);
+                });
+                cx.new(|_| Preview(shown))
+            });
+            cx.spawn(async move |cx| {
+                let _window = open.await.expect("window");
+                cx.update(|cx| {
+                    let prefs = &view.read(cx).nav.preferences;
+                    assert!(prefs.results.offset().y < px(0.));
+                    assert_eq!(prefs.results.bottom_item(), found_settings("IA").len() - 1);
+                    let page = &prefs.pages[Category::Ai as usize];
+                    assert!(page.offset().y < px(0.));
+                    let index = Setting::page(Category::Ai, true)
+                        .position(|s| s == Setting::AiCommands)
+                        .unwrap()
+                        + 1;
+                    let y = page.bounds_for_item(index).unwrap().top() + page.offset().y;
+                    assert!(y >= page.bounds().top() && y < page.bounds().bottom());
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
     }
 }

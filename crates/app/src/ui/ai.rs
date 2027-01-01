@@ -1,11 +1,11 @@
 //! Agent settings and preferences for integrated chats.
 use super::editor::{Editor, TextChanged};
 use super::settings::zpx;
-use super::style::{agent_icon, icon, row, switch};
+use super::style::{Icon, agent_icon, icon, row, switch};
 use super::theme::ink;
 use super::{Context, ReviewView, localize, tr};
 use gpui::{Div, Entity, Focusable, div, prelude::*, rgb};
-use pr00fview_core::domain::agent::ORCHESTRATOR_FILE;
+pub(super) use pr00fview_core::domain::agent::ORCHESTRATOR_FILE;
 pub(super) use pr00fview_core::domain::agent::{AI_PREFERENCE, INSTRUCTIONS_FILE};
 use pr00fview_core::domain::agent::{Agent, AiFeature, Experience, MAX_INSTRUCTIONS};
 use std::cell::{Cell, RefCell};
@@ -168,16 +168,23 @@ impl ReviewView {
         )
     }
 
-    /// One choice per agent. Changing the agent keeps the mode, and clicking
-    /// the selected agent again restores an ordinary shell.
+    /// Only the explicit terminal option clears the starter.
     pub(super) fn default_agent_choice(&self, cx: &mut Context<Self>) -> Div {
         let chosen = default_agent();
         let integrated = chosen.is_some_and(Starter::integrated);
-        let agents = Agent::ALL.into_iter().map(|agent| {
-            let selected = chosen.map(Starter::agent) == Some(agent);
+        let agents = Agent::ALL.into_iter().map(Some).chain([None]).map(|agent| {
+            let selected = chosen.map(Starter::agent) == agent;
+            let (id, glyph, label) = match agent {
+                Some(agent) => (agent.command(), agent_icon(agent), agent.name()),
+                None => (
+                    "terminal-only",
+                    Icon::Terminal,
+                    tr("Solo terminal", "Terminal only"),
+                ),
+            };
             let color = if selected { ink::white() } else { ink::text() };
             row()
-                .id(agent.command())
+                .id(id)
                 .flex_none()
                 .max_w_full()
                 .gap(zpx(7.))
@@ -190,15 +197,16 @@ impl ReviewView {
                 .cursor_pointer()
                 .when(selected, |el| el.bg(rgb(ink::active())))
                 .when(!selected, |el| el.hover(|s| s.bg(rgb(ink::selected()))))
-                .child(icon(agent_icon(agent), color))
-                .child(div().min_w_0().child(agent.name()))
-                .on_click(cx.listener(move |v, _, _, cx| v.pick_default_agent(agent, cx)))
+                .child(icon(glyph, color))
+                .child(div().min_w_0().child(label))
+                .on_click(cx.listener(move |v, _, _, cx| match agent {
+                    Some(agent) => v.pick_default_agent(agent, cx),
+                    None => v.choose_default_agent(None, cx),
+                }))
         });
         let mode = switch("default-agent-integrated".into(), integrated)
-            .when_some(chosen, |el, starter| {
-                el.on_click(cx.listener(move |v, _, _, cx| {
-                    v.choose_default_agent(Some(starter.toggle_mode()), cx)
-                }))
+            .when(chosen.is_some(), |el| {
+                el.on_click(cx.listener(move |v, _, _, cx| v.toggle_agent_mode(cx)))
             })
             .when(chosen.is_none(), |el| {
                 el.opacity(0.45).cursor(gpui::CursorStyle::Arrow)
@@ -223,9 +231,28 @@ impl ReviewView {
             )
     }
 
+    pub(super) fn step_agent(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let current = default_agent().map(Starter::agent);
+        let agents = Agent::ALL;
+        let i = agents
+            .iter()
+            .position(|&a| Some(a) == current)
+            .unwrap_or(agents.len());
+        let next = if forward { i + 1 } else { i.saturating_sub(1) };
+        if let Some(&agent) = agents.get(next) {
+            self.pick_default_agent(agent, cx);
+        } else {
+            self.choose_default_agent(None, cx);
+        }
+    }
+
+    pub(super) fn toggle_agent_mode(&mut self, cx: &mut Context<Self>) {
+        self.choose_default_agent(default_agent().map(Starter::toggle_mode), cx);
+    }
+
     fn pick_default_agent(&mut self, agent: Agent, cx: &mut Context<Self>) {
         let next = match default_agent() {
-            Some(current) if current.agent() == agent => None,
+            Some(current) if current.agent() == agent => return,
             Some(Starter::Integrated(_)) => Some(Starter::Integrated(agent)),
             _ => Some(Starter::Terminal(agent)),
         };
@@ -233,6 +260,9 @@ impl ReviewView {
     }
 
     fn choose_default_agent(&mut self, agent: Option<Starter>, cx: &mut Context<Self>) {
+        if agent == default_agent() {
+            return;
+        }
         let stored = agent.map_or("", Starter::id);
         set_default_agent(stored);
         self.persist(DEFAULT_AGENT, stored.into(), cx);
@@ -281,11 +311,18 @@ impl ReviewView {
                     }
                 }
             };
+            let control = match changes.as_slice() {
+                [(feature, _)] => super::preferences_view::Setting::for_feature(*feature),
+                _ => super::preferences_view::Setting::Experience,
+            };
             let saved = cx
                 .background_executor()
                 .spawn(async move { save(&changes) })
                 .await;
             this.update(cx, |v, cx| {
+                v.nav
+                    .preferences
+                    .record(control, saved.as_ref().err().map(ToString::to_string));
                 match &saved {
                     Ok(stored) => set_stored(stored),
                     Err(e) => {
@@ -522,6 +559,8 @@ mod tests {
                 v.choose_default_agent(default_agent().map(Starter::toggle_mode), cx);
                 assert_eq!(default_agent().unwrap().id(), "claude");
                 v.pick_default_agent(Agent::ClaudeCode, cx);
+                assert_eq!(default_agent(), Some(Starter::Terminal(Agent::ClaudeCode)));
+                v.choose_default_agent(None, cx);
                 assert_eq!(default_agent(), None);
                 v.pick_default_agent(Agent::Pi, cx);
                 assert_eq!(default_agent(), Some(Starter::Terminal(Agent::Pi)));
@@ -551,9 +590,9 @@ mod tests {
         assert!(bounds.iter().all(|b| b.right() <= px(310.)), "{bounds:?}");
         assert_eq!(
             bounds.len(),
-            Agent::ALL.len() + 1,
-            "one button per agent and one switch row"
+            Agent::ALL.len() + 2,
+            "agent buttons, terminal only and mode"
         );
-        assert!(bounds.last().unwrap().top() >= bounds[Agent::ALL.len() - 1].bottom());
+        assert!(bounds.last().unwrap().top() >= bounds[Agent::ALL.len()].bottom());
     }
 }

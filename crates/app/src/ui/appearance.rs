@@ -289,6 +289,16 @@ impl ReviewView {
         }
         let fonts = (&after.text, &after.terminal_face) != (&before.text, &before.terminal_face);
         let line = theme::text_line(1.);
+        use super::preferences_view::Setting;
+        self.nav.preferences.appearance = if fonts {
+            Setting::Fonts
+        } else if after.text_backdrop != before.text_backdrop
+            || after.terminal_backdrop != before.terminal_backdrop
+        {
+            Setting::Background
+        } else {
+            Setting::Palette
+        };
         theme::set(after);
         // Positions kept in real pixels follow the new row height.
         let ratio = theme::text_line(1.) / line;
@@ -513,16 +523,22 @@ impl ReviewView {
             .to_str()
             .filter(|p| !p.contains(['\n', '\r', '\t']) && p.trim() == *p)
         else {
-            self.notice = Some(
-                tr(
-                    "Esa ruta de imagen no se puede guardar.",
-                    "That image path cannot be stored.",
-                )
-                .into(),
+            self.nav.preferences.record(
+                super::preferences_view::Setting::Background,
+                Some(
+                    tr(
+                        "Esa ruta de imagen no se puede guardar.",
+                        "That image path cannot be stored.",
+                    )
+                    .into(),
+                ),
             );
             cx.notify();
             return;
         };
+        self.nav
+            .preferences
+            .record(super::preferences_view::Setting::Background, None);
         if added(face).iter().any(|(p, _)| p == path) {
             return self.choose_image(face, path.as_ref(), cx);
         }
@@ -570,7 +586,7 @@ impl ReviewView {
             .child(
                 small_reply_button(
                     "image-save",
-                    tr("Guardar", "Save").into(),
+                    tr("Guardar fondo", "Save background").into(),
                     Reply::Accept,
                     true,
                 )
@@ -610,16 +626,22 @@ impl ReviewView {
             .to_str()
             .filter(|p| !p.contains(['\n', '\r']) && p.trim() == *p)
         else {
-            self.notice = Some(
-                tr(
-                    "Esa ruta de imagen no se puede guardar.",
-                    "That image path cannot be stored.",
-                )
-                .into(),
+            self.nav.preferences.record(
+                super::preferences_view::Setting::Background,
+                Some(
+                    tr(
+                        "Esa ruta de imagen no se puede guardar.",
+                        "That image path cannot be stored.",
+                    )
+                    .into(),
+                ),
             );
             cx.notify();
             return;
         };
+        self.nav
+            .preferences
+            .record(super::preferences_view::Setting::Background, None);
         let path = path.to_owned();
         self.forget_backdrop(face);
         self.change_appearance(
@@ -911,7 +933,7 @@ impl ReviewView {
                     .child(
                         small_reply_button(
                             "palette-save",
-                            tr("Guardar", "Save").into(),
+                            tr("Guardar paleta", "Save palette").into(),
                             Reply::Accept,
                             true,
                         )

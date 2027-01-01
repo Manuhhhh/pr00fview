@@ -207,6 +207,7 @@ pub(super) struct Navigator {
     /// The panel the settings categories took the place of.
     pub(in crate::ui) before_settings: Option<Panel>,
     /// The page of settings on screen.
+    pub(super) preferences: super::preferences_view::Preferences,
     pub(in crate::ui) category: super::preferences_view::Category,
     pub(in crate::ui) audio: super::sounds::Audio,
     pub(in crate::ui) instructions: [super::ai::Instructions; 2],
@@ -298,9 +299,11 @@ impl Navigator {
                         view.nav.other.rebuild(&query);
                         cx.notify();
                     }
-                    Field::Changes | Field::Commit | Field::Settings | Field::Terminals => {
+                    Field::Settings => {
+                        view.nav.preferences.reset_search();
                         cx.notify()
                     }
+                    Field::Changes | Field::Commit | Field::Terminals => cx.notify(),
                     Field::PaletteName
                     | Field::SoundName
                     | Field::ImageName
@@ -338,6 +341,7 @@ impl Navigator {
             welcome: false,
             arranging: false,
             before_settings: None,
+            preferences: super::preferences_view::Preferences::new(cx),
             category: Default::default(),
             audio: Default::default(),
             instructions: Default::default(),
@@ -1171,6 +1175,14 @@ impl ReviewView {
                 }
                 cx.notify();
             }
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        if self.nav.quick.is_none()
+            && self.nav.preview.is_none()
+            && self.settings_key(typed, window, cx)
+        {
             window.prevent_default();
             cx.stop_propagation();
             return;
