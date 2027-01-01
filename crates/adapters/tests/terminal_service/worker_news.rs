@@ -177,10 +177,11 @@ fn a_subagent_has_its_own_sound_when_there_is_no_window() {
 fn status_tells_what_a_worker_runs_without_its_helpers_and_takes_no_news() {
     let mut sandbox = Sandbox::new();
     // Helpers start with the agent, one of them running a command much later. Commands come
-    // well after it, one with a name the system cuts in the middle of a letter.
+    // well after it, one with a name the system cuts in the middle of a letter: a copy of the
+    // shell, since a copy of a multicall `sleep` refuses to run under another name.
     let steps = "say working\nsleep 31 &\nsh -c 'sleep 8; sleep 43; :' &\nsleep 7\n\
-                 sh -c 'sleep 42; :' &\ncp /usr/bin/sleep abcdefghijklmnñ\n\
-                 ./abcdefghijklmnñ 44 &\nwait";
+                 sh -c 'sleep 42; :' &\ncp /bin/sh abcdefghijklmnñ\nmkfifo never\n\
+                 ./abcdefghijklmnñ -c 'read x' <>never &\nwait";
     let (host, mut seen, inside, folder) = worker(&mut sandbox, steps);
     seen.says(&host, 2, Agent::ClaudeCode, Some(Activity::Working));
     agents::report(&inside(2), "half way").unwrap();
@@ -191,7 +192,7 @@ fn status_tells_what_a_worker_runs_without_its_helpers_and_takes_no_news() {
     };
     until("the commands", || {
         let list = commands().0;
-        ["sleep 42", "sleep 43", "./abcdefghijklmnñ 44"]
+        ["sleep 42", "sleep 43", "./abcdefghijklmnñ -c read x"]
             .iter()
             .all(|wanted| list.iter().any(|p| p.command == *wanted))
     });
@@ -203,7 +204,7 @@ fn status_tells_what_a_worker_runs_without_its_helpers_and_takes_no_news() {
             (0, "sleep 43"),
             (0, "sh -c sleep 42; :"),
             (1, "sleep 42"),
-            (0, "./abcdefghijklmnñ 44"),
+            (0, "./abcdefghijklmnñ -c read x"),
         ]
     );
     assert_eq!(helpers, 2);
