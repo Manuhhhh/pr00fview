@@ -662,3 +662,66 @@ fn autocompact_sends_one_exact_prompt_after_a_turn() {
         .detach();
     });
 }
+
+/// The statistics are opened from the keyboard and closed with Escape.
+#[test]
+fn tokens_command_opens_the_statistics_and_escape_closes_them() {
+    gpui_platform::headless().run(move |cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let open = cx.open_window(Default::default(), move |_, cx| {
+            cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx))
+        });
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("window");
+            let tab = window
+                .update(cx, |v, w, cx| {
+                    let host = FakeHost::default();
+                    v.adopt_terminals(SavedList::default(), Box::new(host.clone()), cx);
+                    crate::ui::load_preferences(|name| match name {
+                        "default-agent" => Ok("claude-acp".into()),
+                        _ => Err(io::ErrorKind::NotFound.into()),
+                    });
+                    let id = v.add_terminal(cx);
+                    let tab = v.terminals.sessions.get(id).unwrap().active_tab().id;
+                    v.open_terminal(id, w, cx);
+                    host.answer([
+                        Update::Link(Link::Connected),
+                        Update::State(tab, TabState::Live),
+                        Update::Conversation(
+                            tab,
+                            Arc::new(Conversation {
+                                phase: Phase::Ready,
+                                ..Conversation::default()
+                            }),
+                        ),
+                    ]);
+                    v.poll_terminals(cx);
+                    tab
+                })
+                .unwrap();
+            gpui::AnyWindowHandle::from(window)
+                .update(cx, |_, w, cx| {
+                    w.refresh();
+                    w.draw(cx).clear(cx);
+                })
+                .unwrap();
+            window
+                .update(cx, |v, _, cx| {
+                    let input = v.terminals.talks.prompts[&tab].clone();
+                    input.update(cx, |input, cx| input.type_text("/tokens", cx));
+                    assert!(v.menu_key("enter", cx));
+                    assert_eq!(input.read(cx).text(), "");
+                    assert!(v.menu_key("escape", cx));
+                    assert!(!v.menu_key("escape", cx));
+                    cx.quit();
+                })
+                .unwrap();
+        })
+        .detach();
+    });
+}

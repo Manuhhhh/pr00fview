@@ -786,7 +786,7 @@ mod tests {
                     Action::Tell(Happened::Usage(usage)) => Some(usage),
                     _ => None,
                 })
-                .last()
+                .next_back()
         };
         let usage = told(
             json!({"type":"assistant","message":{"id":"m","content":[],"usage":{

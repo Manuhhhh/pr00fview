@@ -533,7 +533,17 @@ impl ReviewView {
             .integrated_agent(tab)
             .zip(conversation.as_deref())
             .is_some_and(|(agent, chat)| compact::supports(agent, chat));
-        let usage = conversation.as_ref().and_then(|c| c.usage).map(used);
+        let context = conversation
+            .as_deref()
+            .and_then(|c| self.context_group(c, cx));
+        let limits = conversation.as_ref().and_then(|c| c.usage).map(used);
+        let limits = limits.unwrap_or_default();
+        let usage = (context.is_some() || !limits.is_empty()).then(|| {
+            context
+                .map(IntoElement::into_any_element)
+                .into_iter()
+                .chain(limits)
+        });
         let buttons = conversation.as_ref().and_then(|c| {
             let model = c.model_in_use()?;
             let effort = (!model.efforts.is_empty()).then(|| {
