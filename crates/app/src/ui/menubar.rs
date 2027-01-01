@@ -66,6 +66,7 @@ enum Item {
     ZoomOut,
     ZoomReset,
     Explorer,
+    Projects,
     Git,
     Search,
     Diff,
@@ -146,7 +147,12 @@ fn entries(menu: Menu, f: &Facts) -> Vec<Vec<(Item, bool)>> {
                 (Both, f.panel_offered),
                 (Lean, f.panel_offered),
             ],
-            vec![(Explorer, true), (Git, true), (Search, true)],
+            vec![
+                (Explorer, true),
+                (Git, true),
+                (Search, true),
+                (Projects, true),
+            ],
             vec![(Colors, code)],
             vec![
                 (ZoomIn, f.can_zoom_in),
@@ -289,6 +295,7 @@ impl Item {
             Self::ZoomOut => "menu-zoom-out",
             Self::ZoomReset => "menu-zoom-reset",
             Self::Explorer => "menu-explorer",
+            Self::Projects => "menu-projects",
             Self::Git => "menu-git",
             Self::Search => "menu-search",
             Self::Diff => "menu-diff",
@@ -515,7 +522,7 @@ impl ReviewView {
                 self.open_menu(Menu::File, window, cx);
                 return true;
             }
-            return false;
+            return free && self.project_key(event, window, cx);
         };
         let items: Vec<(Item, bool)> = entries(menu, &self.menu_facts(cx)).concat();
         let enabled: Vec<bool> = items.iter().map(|&(_, on)| on).collect();
@@ -572,6 +579,7 @@ impl ReviewView {
             Item::ZoomOut => self.apply_zoom(Zoom::Out, cx),
             Item::ZoomReset => self.apply_zoom(Zoom::Reset, cx),
             Item::Explorer => self.toggle_panel(Panel::Files, window, cx),
+            Item::Projects => self.toggle_panel(Panel::Projects, window, cx),
             Item::Git => self.toggle_panel(Panel::Git, window, cx),
             Item::Search => self.toggle_panel(Panel::Search, window, cx),
             Item::Diff => self.toggle_diff(cx),
@@ -637,6 +645,7 @@ impl ReviewView {
                 localize!("Tamaño normal ({percent} %)", "Reset zoom ({percent}%)")
             }
             Item::Explorer => marked(panel(Panel::Files), text("Explorador", "Explorer")),
+            Item::Projects => marked(panel(Panel::Projects), text("Proyectos", "Projects")),
             Item::Git => marked(panel(Panel::Git), text("Cambios de Git", "Git changes")),
             Item::Search => marked(
                 panel(Panel::Search),

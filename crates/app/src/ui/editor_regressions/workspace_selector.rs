@@ -30,7 +30,7 @@ impl RecentWorkspaces for FakeRecent {
         Ok(())
     }
     fn reorder(&self, _: &Path, _: &Path) -> io::Result<()> {
-        Ok(())
+        Err(io::Error::other("read only"))
     }
     fn forget(&self, root: &Path) -> io::Result<()> {
         self.forgotten.lock().unwrap().push(root.to_path_buf());
@@ -281,4 +281,54 @@ fn the_arrows_and_enter_open_a_worktree_and_escape_opens_none() {
         |v, _| assert_eq!(v.root, Some(PathBuf::from("/other"))),
     );
     assert_eq!(*opened.lock().unwrap(), [PathBuf::from("/other")]);
+}
+
+#[test]
+fn workspace_failed_move_reloads_the_persisted_order() {
+    run(
+        Some("/open"),
+        |v, cx| {
+            listed(v);
+            v.move_workspace(1, 0, cx);
+            assert_eq!(v.selector.entries[0].root, Path::new("/other"));
+        },
+        |v, _| {
+            assert_eq!(v.selector.entries[0].root, Path::new("/open"));
+            assert!(v.notice.as_ref().unwrap().contains("read only"));
+        },
+    );
+}
+
+#[test]
+fn workspace_save_from_close_keeps_the_project_and_saves_the_draft() {
+    run(
+        Some("/open"),
+        |v, cx| {
+            v.new_draft("/open/a.rs".into(), cx);
+            v.editor
+                .as_ref()
+                .unwrap()
+                .editor
+                .clone()
+                .update(cx, |e, cx| e.type_text("edit", cx));
+            listed(v);
+            let view = cx.entity();
+            cx.defer(move |cx| {
+                view.update(cx, |v, cx| {
+                    v.forget_workspace(0, cx);
+                    assert!(matches!(
+                        v.discard,
+                        Some(Pending::CloseWorkspace { unsaved: true, .. })
+                    ));
+                    v.save_from_modal(cx);
+                })
+            });
+        },
+        |v, cx| {
+            assert_eq!(v.root.as_deref(), Some(Path::new("/open")));
+            assert!(v.discard.is_none());
+            assert!(v.unsaved_file(cx).is_none());
+            assert_eq!(v.editor.as_ref().unwrap().editor.read(cx).text(), "edit");
+        },
+    );
 }

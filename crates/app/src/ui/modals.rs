@@ -75,7 +75,10 @@ impl Pending {
             Self::Run(_) => tr("¿Confiás en este proyecto?", "Trust this project?"),
             Self::Trust(_) => trust::title(),
             Self::Delete { .. } => tr("¿Enviar a la papelera?", "Move to the trash?"),
-            Self::CloseWorkspace { .. } => tr("¿Quitar este proyecto?", "Remove this project?"),
+            Self::CloseWorkspace { .. } => tr(
+                "¿Cerrar y quitar este proyecto?",
+                "Close and remove this project?",
+            ),
             Self::Overwrite { .. } => tr(
                 "El archivo cambió mientras lo editabas",
                 "The file changed while you were editing it",
@@ -123,9 +126,9 @@ impl Pending {
                 );
                 if *unsaved {
                     body.push(' ');
-                    body.push_str(tr(
-                        "Se perderán los cambios sin guardar.",
-                        "Unsaved changes will be lost.",
+                    body.push_str(&localize!(
+                        "Cerrar sin guardar descarta todos los cambios. Guardar conserva el proyecto abierto y guarda {file}.",
+                        "Closing without saving discards all edits. Save keeps the project open and saves {file}."
                     ));
                 }
                 body
@@ -150,6 +153,13 @@ impl Pending {
         }
     }
 
+    fn offers_save(&self) -> bool {
+        matches!(
+            self,
+            Self::CloseFile(_) | Self::CloseWorkspace { unsaved: true, .. }
+        )
+    }
+
     pub(super) fn confirm_label(&self) -> &'static str {
         match self {
             Self::Discard => tr("Descartar", "Discard"),
@@ -158,7 +168,7 @@ impl Pending {
             Self::Trust(ask) if ask.then.is_none() => tr("Confiar", "Trust"),
             Self::Trust(_) => tr("Confiar y ejecutar", "Trust and run"),
             Self::Delete { .. } => tr("Enviar a la papelera", "Move to trash"),
-            Self::CloseWorkspace { .. } => tr("Quitar", "Remove"),
+            Self::CloseWorkspace { .. } => tr("Cerrar y quitar", "Close and remove"),
             Self::Overwrite { .. } => tr("Guardar igual", "Save anyway"),
             Self::OpenWorkspace(_) | Self::Compare(_) => {
                 tr("Descartar y abrir", "Discard and open")
@@ -229,6 +239,20 @@ impl ReviewView {
         cx.notify();
     }
 
+    pub(super) fn save_from_modal(&mut self, cx: &mut Context<Self>) {
+        if let Some(Pending::CloseWorkspace { root, .. }) = &self.discard {
+            if self.root.as_ref() == Some(root)
+                && let Some(path) = self.unsaved_file(cx)
+            {
+                self.discard = None;
+                self.save_draft(path, None, None, cx);
+                cx.notify();
+            }
+        } else {
+            self.save_and_close(cx);
+        }
+    }
+
     /// Every key while a confirmation modal is open: arrows and Tab move between its
     /// buttons, Enter presses the one selected and Escape cancels.
     pub(super) fn modal_keystroke(
@@ -244,7 +268,7 @@ impl ReviewView {
         let answers = self.close_answers();
         let buttons = match &self.discard {
             None => answers.len(),
-            Some(Pending::CloseFile(_)) => SAVE_CHOICE + 1,
+            Some(pending) if pending.offers_save() => SAVE_CHOICE + 1,
             Some(_) => 2,
         };
         match modal_key(&stroke.key, &stroke.modifiers) {
@@ -261,7 +285,7 @@ impl ReviewView {
                 cx.notify();
             }
             ModalKey::Press if closing => self.answer_close(answers[self.close_place()], cx),
-            ModalKey::Press if self.modal_choice == SAVE_CHOICE => self.save_and_close(cx),
+            ModalKey::Press if self.modal_choice == SAVE_CHOICE => self.save_from_modal(cx),
             ModalKey::Press if self.modal_choice == 1 => self.confirm_modal(window, cx),
             ModalKey::Press => self.cancel_discard(window, cx),
             ModalKey::Cancel if closing => self.answer_close(CloseAnswer::Cancel, cx),
@@ -284,14 +308,14 @@ impl ReviewView {
             .or_else(|| self.editor.as_ref().map(|d| d.path.clone()))
             .map(|path| path.display().to_string())
             .unwrap_or_default();
-        let save = matches!(pending, Pending::CloseFile(_)).then(|| {
+        let save = pending.offers_save().then(|| {
             reply_button(
                 "discard-save",
                 tr("Guardar", "Save"),
                 Reply::Accept,
                 self.modal_choice == SAVE_CHOICE,
             )
-            .on_click(cx.listener(|this, _, _, cx| this.save_and_close(cx)))
+            .on_click(cx.listener(|this, _, _, cx| this.save_from_modal(cx)))
         });
         modal_box(
             "discard-modal",

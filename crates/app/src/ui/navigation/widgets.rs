@@ -145,7 +145,7 @@ impl ReviewView {
         self.nav.panel = (self.nav.panel != Some(panel)).then_some(panel);
         window.focus(&self.focus, cx);
         match self.nav.panel {
-            Some(Panel::Projects) => self.load_projects(cx),
+            Some(Panel::Projects) => self.focus_projects(window, cx),
             Some(Panel::Terminals) => self.place_terminals(cx),
             Some(Panel::Git) => self.open_git(cx),
             Some(Panel::Files) => self.load_other_files(cx),

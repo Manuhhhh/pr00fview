@@ -320,3 +320,54 @@ fn selecting_an_extension_waits_for_a_scope_and_skips_the_current_one() {
         assert!(!v.ext.scope_menu_open());
     });
 }
+
+#[test]
+fn workspace_keyboard_moves_the_open_project_and_keeps_its_focus() {
+    use crate::ui::navigation::Panel;
+    use pr00fview_core::ports::recent::Recent;
+    with_window(|v, w, cx| {
+        v.toggle_panel(Panel::Projects, w, cx);
+        v.selector.entries = ["demo", "other"]
+            .into_iter()
+            .map(|name| Recent {
+                name: name.into(),
+                root: name.into(),
+                current: name == "demo",
+            })
+            .collect();
+        press("right", v, w, cx);
+        press("enter", v, w, cx);
+        assert!(v.selector.entries[1].current);
+        assert!(!v.focus.is_focused(w));
+        press("escape", v, w, cx);
+        assert!(v.focus.is_focused(w));
+    });
+}
+
+#[test]
+fn workspace_chat_keyboard_picks_the_other_clone_without_opening_it() {
+    use pr00fview_core::ports::recent::Recent;
+    with_window(|v, w, cx| {
+        v.root = Some("/a/demo".into());
+        v.selector.entries = vec![Recent {
+            root: "/b/demo".into(),
+            name: "demo".into(),
+            current: false,
+        }];
+        v.chat_home(w, cx);
+        for key in ["tab", "down", "enter"] {
+            assert!(v.chat_key(
+                &KeystrokeEvent {
+                    keystroke: Keystroke::parse(key).unwrap(),
+                    input_preference: InputPreference::KeyBindings,
+                    action: None,
+                    context_stack: Vec::new(),
+                },
+                w,
+                cx
+            ));
+        }
+        assert_eq!(v.chat.project.as_deref(), Some(Path::new("/b/demo")));
+        assert_eq!(v.root.as_deref(), Some(Path::new("/a/demo")));
+    });
+}

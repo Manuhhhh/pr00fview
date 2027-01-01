@@ -26,6 +26,10 @@ pub trait RecentWorkspaces: Send + Sync {
     fn remember(&self, root: &Path) -> io::Result<()>;
     /// Takes `root` off the list. The folder itself is not touched.
     fn forget(&self, root: &Path) -> io::Result<()>;
+    /// Restore a removed entry without changing the last opened workspace.
+    fn restore(&self, _root: &Path, _position: usize) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     /// The name its project manifest declares, or else the folder name. Runs nothing.
     fn name(&self, root: &Path) -> String;
 }

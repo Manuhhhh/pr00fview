@@ -7,6 +7,7 @@ use super::settings::zpx;
 use super::style::*;
 use super::terminals::Typed;
 use super::theme::{self, Face, ink};
+use super::workspaces::{ProjectPath, project_name, wrappable};
 use super::{Context, ReviewView, ai, localize, tr, welcome};
 use gpui::{
     AppContext, Div, Entity, Focusable, FontWeight, KeystrokeEvent, Stateful, Window, div,
@@ -33,6 +34,9 @@ pub(super) struct Chat {
     pub(super) composer: Entity<Editor>,
     /// Where the next session starts; `None` follows the open project.
     pub(super) project: Option<PathBuf>,
+    project_focus: gpui::FocusHandle,
+    project_cursor: usize,
+    project_scroll: gpui::ScrollHandle,
     /// The agent of the next session; `None` follows the default one.
     pub(super) agent: Option<Starter>,
     /// Keep the draft until the new integrated session has taken it.
@@ -50,6 +54,9 @@ impl Chat {
         Self {
             composer,
             project: None,
+            project_focus: cx.focus_handle(),
+            project_cursor: 0,
+            project_scroll: gpui::ScrollHandle::new(),
             agent: None,
             submitted: None,
             sending: false,
@@ -314,6 +321,48 @@ impl ReviewView {
             return close;
         }
         let composer = self.chat.composer.clone();
+        if self.chat.project_focus.is_focused(window) {
+            let folders = self.chat_folders();
+            let count = folders.len();
+            let at = self.chat.project_cursor.min(count);
+            match key {
+                "escape" | "tab" => window.focus(&composer.focus_handle(cx), cx),
+                "up" => self.chat.project_cursor = (at + count) % (count + 1),
+                "down" => self.chat.project_cursor = (at + 1) % (count + 1),
+                "enter" | "space" => {
+                    self.chat_home(window, cx);
+                    self.chat.project = folders.get(at).map(|(path, _)| path.clone());
+                    if at == count {
+                        self.pick_workspace(cx);
+                    }
+                }
+                _ => return false,
+            }
+            if self.chat.project_cursor < count {
+                self.chat
+                    .project_scroll
+                    .scroll_to_item(self.chat.project_cursor);
+            }
+            cx.notify();
+            return true;
+        }
+        if composer.focus_handle(cx).is_focused(window)
+            && key == "tab"
+            && !stroke.modifiers.modified()
+        {
+            let chosen = self.chat_project();
+            self.chat.project_cursor = self
+                .chat_folders()
+                .iter()
+                .position(|(path, _)| *path == chosen)
+                .unwrap_or(0);
+            self.chat
+                .project_scroll
+                .scroll_to_item(self.chat.project_cursor);
+            window.focus(&self.chat.project_focus, cx);
+            cx.notify();
+            return true;
+        }
         if composer.focus_handle(cx).is_focused(window) && key == "enter" {
             let held = &stroke.modifiers;
             if held.shift && !held.control && !held.alt && !held.platform {
@@ -358,14 +407,22 @@ impl ReviewView {
                 .child(self.terminal_view(width, window, cx))
                 .into_any_element()
         } else {
-            self.chat_greeting(cx).into_any_element()
+            div()
+                .id("chat-greeting-scroll")
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .flex_1()
+                .overflow_y_scroll()
+                .child(self.chat_greeting(cx))
+                .into_any_element()
         };
         div()
             .flex()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .child(self.chat_side(side.into(), settings, cx))
+            .child(self.chat_side(side.into(), settings, window, cx))
             .child(
                 div()
                     .flex()
@@ -391,7 +448,13 @@ impl ReviewView {
             )
     }
 
-    fn chat_side(&self, width: gpui::Length, settings: bool, cx: &mut Context<Self>) -> Div {
+    fn chat_side(
+        &self,
+        width: gpui::Length,
+        settings: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let item = |id: &'static str, mark: Icon, label: &'static str| {
             row()
                 .id(id)
@@ -449,7 +512,7 @@ impl ReviewView {
                 item("chat-new", Icon::Plus, tr("Nueva tarea", "New task"))
                     .on_click(cx.listener(|v, _, window, cx| v.chat_home(window, cx))),
             )
-            .child(self.chat_projects(cx))
+            .child(self.chat_projects(window, cx))
             .child(self.chat_sessions(cx))
             // Declared commands wait here for the user's approval.
             .children(
@@ -482,26 +545,73 @@ impl ReviewView {
         let recent = recent
             .filter(|e| Some(&e.root) != self.root.as_ref())
             .map(|e| (e.root.clone(), e.name.clone()));
-        open.chain(recent).take(PROJECTS).collect()
+        let mut folders: Vec<_> = open.chain(recent).take(PROJECTS).collect();
+        let chosen = self.chat_project();
+        if !chosen.as_os_str().is_empty() && !folders.iter().any(|(path, _)| *path == chosen) {
+            folders.truncate(PROJECTS - 1);
+            folders.push((chosen.clone(), name(&chosen)));
+        }
+        folders
+            .into_iter()
+            .map(|(folder, name)| {
+                let label = project_name(&folder, &name);
+                (folder, label)
+            })
+            .collect()
     }
 
-    fn chat_projects(&self, cx: &mut Context<Self>) -> Div {
+    fn chat_projects(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let chosen = self.chat_project();
         let folders = self.chat_folders().into_iter().enumerate();
+        let focus = &self.chat.project_focus;
+        let count = folders.len();
+        let cursor = focus
+            .is_focused(window)
+            .then_some(self.chat.project_cursor.min(count));
         let rows = folders.map(|(at, (folder, name))| {
+            let path = folder.display().to_string();
+            let hint = path.clone();
+            let open = Some(&folder) == self.root.as_ref();
+            let target = folder == chosen;
+            let status = match (open, target) {
+                (true, true) => tr("Abierto · Destino de la tarea", "Open · Task destination"),
+                (true, false) => tr("Abierto", "Open"),
+                (false, true) => tr("Destino de la tarea", "Task destination"),
+                _ => "",
+            };
             row()
                 .id(("chat-project", at))
                 .flex_none()
                 .mx(zpx(8.))
                 .px(zpx(8.))
-                .h(zpx(26.))
+                .py(zpx(4.))
                 .gap(zpx(8.))
                 .rounded(zpx(6.))
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(ink::hover())))
-                .when(folder == chosen, |el| el.bg(rgb(ink::selected())))
+                .when(target, |el| el.bg(rgb(ink::selected())))
+                .when(cursor == Some(at), |el| {
+                    el.border_1().border_color(rgb(ink::blue()))
+                })
+                .tooltip(move |_, cx| cx.new(|_| ProjectPath(hint.clone())).into())
                 .child(icon(Icon::Folder, ink::muted()))
-                .child(div().min_w_0().truncate().child(name))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().child(name))
+                        .when(!status.is_empty(), |el| {
+                            el.child(div().text_size(zpx(11.)).child(status))
+                        })
+                        .when(cursor == Some(at), |el| {
+                            el.child(
+                                div()
+                                    .whitespace_normal()
+                                    .text_size(zpx(11.))
+                                    .child(wrappable(&path)),
+                            )
+                        }),
+                )
                 .on_click(cx.listener(move |v, _, window, cx| {
                     v.chat_home(window, cx);
                     v.chat.project = Some(folder.clone());
@@ -510,13 +620,17 @@ impl ReviewView {
         div()
             .flex()
             .flex_col()
-            .flex_none()
+            .track_focus(focus)
+            .min_h_0()
             .child(
                 row()
                     .px(zpx(16.))
                     .h(zpx(28.))
                     .text_size(zpx(11.))
                     .text_color(rgb(ink::muted()))
+                    .when(cursor == Some(count), |el| {
+                        el.border_1().border_color(rgb(ink::blue()))
+                    })
                     .child(div().flex_1().child(tr("Proyectos", "Projects")))
                     .child(
                         plus_button("chat-open-folder", tr("Abrir carpeta…", "Open folder…"))
@@ -526,7 +640,15 @@ impl ReviewView {
                             })),
                     ),
             )
-            .children(rows)
+            .child(
+                div()
+                    .id("chat-project-list")
+                    .track_scroll(&self.chat.project_scroll)
+                    .min_h_0()
+                    .max_h(zpx(245.))
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
     }
 
     fn chat_greeting(&self, cx: &mut Context<Self>) -> Div {
@@ -549,12 +671,15 @@ impl ReviewView {
         let agent = self.chat_agent();
         let projects = self.chat_folders().into_iter().enumerate();
         let projects = projects.map(|(at, (folder, name))| {
-            choice(("chat-in", at), name, folder == project).on_click(cx.listener(
-                move |v, _, _, cx| {
+            let hint = folder.display().to_string();
+            choice(("chat-in", at), name, folder == project)
+                .max_w_full()
+                .truncate()
+                .tooltip(move |_, cx| cx.new(|_| ProjectPath(hint.clone())).into())
+                .on_click(cx.listener(move |v, _, _, cx| {
                     v.chat.project = Some(folder.clone());
                     cx.notify();
-                },
-            ))
+                }))
         });
         let agents = takers().enumerate().map(|(at, offered)| {
             choice(("chat-agent", at), offered.name().into(), offered == agent).on_click(
@@ -602,7 +727,7 @@ impl ReviewView {
             .flex()
             .flex_col()
             .flex_1()
-            .min_h_0()
+            .flex_shrink_0()
             .items_center()
             .justify_center()
             .p(zpx(24.))
@@ -628,6 +753,10 @@ impl ReviewView {
                     .border_color(rgb(ink::line()))
                     .bg(rgb(ink::panel()))
                     .child(input)
+                    .child(div().text_size(zpx(12.)).whitespace_normal().child({
+                        let path = wrappable(&project.display().to_string());
+                        localize!("Destino de la tarea: {path}", "Task destination: {path}")
+                    }))
                     .child(row().flex_wrap().gap(zpx(6.)).children(projects))
                     .child(
                         row()

@@ -110,6 +110,28 @@ impl RecentWorkspaces for UserRecent {
         self.save(&list)
     }
 
+    fn restore(&self, root: &Path, position: usize) -> io::Result<()> {
+        let mut list = self.stored();
+        if !root.is_dir() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        if !list.iter().any(|entry| same_folder(entry, root)) {
+            let at = list
+                .iter()
+                .enumerate()
+                .filter(|(_, path)| path.is_dir())
+                .nth(position)
+                .map_or(list.len(), |(i, _)| i);
+            // Do not evict a different project if another window filled the list.
+            if list.len() >= recent::LIMIT {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            list.insert(at, root.to_owned());
+            self.save(&list)?;
+        }
+        Ok(())
+    }
+
     fn forget(&self, root: &Path) -> io::Result<()> {
         let mut list = self.stored();
         list.retain(|stored| !holds(stored, root));

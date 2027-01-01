@@ -18,6 +18,9 @@ use super::{
 };
 use crate::language::{localize, tr};
 
+mod projects;
+pub(super) use projects::{ProjectPath, project_name, wrappable};
+
 /// An entry of the list on its way to another place in it.
 #[derive(Clone)]
 struct DraggedWorkspace {
@@ -60,6 +63,7 @@ pub(super) struct Selector {
     /// Where the button is: a press there is not a press outside the list.
     button: ScrollHandle,
     list: ScrollHandle,
+    projects: projects::Projects,
 }
 
 impl ReviewView {
@@ -125,6 +129,7 @@ impl ReviewView {
     }
 
     pub(super) fn load_projects(&mut self, cx: &mut Context<Self>) {
+        let generation = self.selector.projects.next_read();
         let recent = self.services.recent.clone();
         let root = self.root.clone();
         let task = cx
@@ -133,7 +138,10 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let entries = task.await;
             this.update(cx, |this, cx| {
-                this.selector.entries = entries;
+                if this.selector.projects.generation != generation {
+                    return;
+                }
+                this.set_projects(entries);
                 cx.notify();
             })
             .ok();
@@ -346,189 +354,6 @@ impl ReviewView {
             Some(entry) => self.request_open_workspace(entry.root.clone(), cx),
             None => self.pick_workspace(cx),
         }
-    }
-
-    /// Takes an entry off the recent list; the folder stays where it is. The open one is
-    /// closed too, so it asks first.
-    pub(super) fn forget_workspace(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(entry) = self.selector.entries.get(index) else {
-            return;
-        };
-        if entry.current {
-            let name = entry.name.clone();
-            // The list may spell the folder in another way.
-            if let Some(root) = self.root.clone() {
-                let unsaved = self.unsaved_file(cx).is_some();
-                let pending = Pending::CloseWorkspace {
-                    root,
-                    name,
-                    unsaved,
-                };
-                self.ask(pending, cx);
-            }
-            return;
-        }
-        let root = self.selector.entries.remove(index).root;
-        self.selector.highlight = None;
-        self.forget_recent(root, cx);
-        cx.notify();
-    }
-
-    pub(super) fn forget_recent(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        let recent = self.services.recent.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { recent.forget(&root) });
-        cx.spawn(async move |this, cx| {
-            let done = task.await;
-            this.update(cx, |this, cx| {
-                if let Err(e) = done {
-                    this.notice = Some(localize!(
-                        "No se pudo quitar el workspace reciente: {e}",
-                        "Could not remove the recent workspace: {e}"
-                    ));
-                    cx.notify();
-                }
-                // The open one is still in the panel until the list is read again.
-                this.load_projects(cx);
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Puts the entry dragged from `from` where the one at `to` is.
-    pub(super) fn move_workspace(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
-        let entries = &mut self.selector.entries;
-        if from == to || from >= entries.len() || to >= entries.len() {
-            return;
-        }
-        let onto = entries[to].root.clone();
-        let entry = entries.remove(from);
-        let moved = entry.root.clone();
-        entries.insert(to, entry);
-        self.selector.highlight = None;
-        let recent = self.services.recent.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { recent.reorder(&moved, &onto) });
-        cx.spawn(async move |this, cx| {
-            let done = task.await;
-            this.update(cx, |this, cx| {
-                if let Err(e) = done {
-                    this.notice = Some(localize!(
-                        "No se pudo guardar el orden de los workspaces: {e}",
-                        "Could not save the order of the workspaces: {e}"
-                    ));
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// The side bar panel: the projects opened before, in the order the user keeps them.
-    pub(super) fn projects_panel(&self, cx: &mut Context<Self>) -> Div {
-        let count = self.selector.entries.len();
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .text_size(zpx(12.))
-            .whitespace_nowrap()
-            .child(
-                div()
-                    .id("projects")
-                    .flex()
-                    .flex_col()
-                    .min_h_0()
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .children(
-                        self.selector
-                            .entries
-                            .iter()
-                            .enumerate()
-                            .map(|(index, entry)| {
-                                let mark = if entry.current { "✓ " } else { "" };
-                                let current = entry.current;
-                                let remove = div()
-                                    .id(("workspace-forget", index))
-                                    .flex_none()
-                                    .px(zpx(6.))
-                                    .rounded(zpx(4.))
-                                    .text_color(rgb(ink::muted()))
-                                    .hover(|s| {
-                                        s.bg(rgb(ink::active())).text_color(rgb(ink::white()))
-                                    })
-                                    .child("×")
-                                    .on_click(cx.listener(move |v, _, _, cx| {
-                                        // The row under it would open the folder.
-                                        cx.stop_propagation();
-                                        v.forget_workspace(index, cx);
-                                    }));
-                                row()
-                                    .id(("workspace", index))
-                                    .flex_none()
-                                    .gap(zpx(8.))
-                                    .px(zpx(14.))
-                                    .py(zpx(4.))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(rgb(ink::selected())))
-                                    .when(current, |el| el.bg(rgb(ink::selected())))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(
-                                                div()
-                                                    .truncate()
-                                                    .text_color(rgb(ink::white()))
-                                                    .child(format!("{mark}{}", entry.name)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .truncate()
-                                                    .text_color(rgb(ink::muted()))
-                                                    .child(entry.root.display().to_string()),
-                                            ),
-                                    )
-                                    .on_drag(
-                                        DraggedWorkspace {
-                                            index,
-                                            name: entry.name.clone(),
-                                        },
-                                        |dragged, _, _, cx| cx.new(|_| dragged.clone()),
-                                    )
-                                    .drag_over::<DraggedWorkspace>(|s, _, _, _| {
-                                        s.bg(rgb(ink::hover_strong()))
-                                    })
-                                    .on_drop(cx.listener(
-                                        move |v, dragged: &DraggedWorkspace, _, cx| {
-                                            v.move_workspace(dragged.index, index, cx)
-                                        },
-                                    ))
-                                    .child(remove)
-                                    .on_click(cx.listener(move |v, _, window, cx| {
-                                        window.focus(&v.focus, cx);
-                                        v.choose_workspace(index, cx);
-                                    }))
-                            }),
-                    ),
-            )
-            .child(
-                menu_entry("workspace-open", tr("Abrir carpeta…", "Open folder…"), true)
-                    .flex_none()
-                    .border_t_1()
-                    .border_color(rgb(ink::line()))
-                    .on_click(cx.listener(move |v, _, window, cx| {
-                        window.focus(&v.focus, cx);
-                        v.choose_workspace(count, cx);
-                    })),
-            )
     }
 
     /// The button of the top bar; while open it carries the list. None outside Git.
