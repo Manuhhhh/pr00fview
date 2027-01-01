@@ -3,10 +3,7 @@ name: windows
 
 on:
   push:
-    branches: [develop, "release/**", main]
-  pull_request:
-    branches: [develop]
-    paths-ignore: ["**.md"]
+    branches: ["release/**", main]
   workflow_dispatch:
 
 permissions:

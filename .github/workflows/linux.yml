@@ -4,9 +4,7 @@ name: linux
 
 on:
   push:
-    branches: [develop, "release/**", main]
-  pull_request:
-    branches: [develop]
+    branches: ["release/**", main]
   workflow_dispatch:
 
 permissions:

@@ -65,7 +65,7 @@ The preflight runs only on Linux.
 ## GitHub Actions
 
 `.github/workflows/linux.yml` runs `bash ci/quality.sh` on `ubuntu-latest` for pushes to
-`develop`, `release/**` and `main`, for pull requests into `develop`, and by hand. On
+`release/**` and `main`, and by hand. Pushes to `develop` do not run it. On
 `release/**` it also runs the [release version gate](../docs/release.md).
 
 It tests with Cargo and the pinned toolchain, which is what builds the published files. Daily
@@ -75,7 +75,7 @@ branch and wait for this workflow and the Windows one to pass.**
 ## Windows
 
 `.github/workflows/windows.yml` runs clippy and the workspace tests on GitHub's `windows-latest`,
-for pushes to `develop`, `release/**` and `main`, and pull requests into `develop`. It does not build or test the installer. Tests that need Unix (modes, `sh` scripts, sockets) are compiled only there, and
+for pushes to `release/**` and `main`, and by hand. It does not build or test the installer. Tests that need Unix (modes, `sh` scripts, sockets) are compiled only there, and
 `*_windows.rs` hold their counterparts.
 
 ## Release files
