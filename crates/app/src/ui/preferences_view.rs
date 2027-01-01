@@ -343,6 +343,8 @@ pub(super) fn found_settings(query: &str) -> Vec<Setting> {
 }
 
 pub(super) struct Preferences {
+    tracks: std::cell::RefCell<std::collections::HashMap<Slider, gpui::FocusHandle>>,
+    visible_tracks: std::cell::RefCell<Vec<Slider>>,
     focus: [gpui::FocusHandle; Setting::ALL.len()],
     pages: [gpui::ScrollHandle; Category::ALL.len()],
     results: gpui::ScrollHandle,
@@ -355,6 +357,8 @@ pub(super) struct Preferences {
 impl Preferences {
     pub(super) fn new(cx: &mut Context<ReviewView>) -> Self {
         Self {
+            tracks: Default::default(),
+            visible_tracks: Default::default(),
             focus: std::array::from_fn(|_| cx.focus_handle()),
             pages: Default::default(),
             results: Default::default(),
@@ -363,6 +367,39 @@ impl Preferences {
             errors: Default::default(),
             appearance: Setting::Fonts,
         }
+    }
+
+    pub(super) fn track(&self, slider: Slider, cx: &mut Context<ReviewView>) -> gpui::FocusHandle {
+        if slider == Slider::Zoom {
+            return self.focus[Setting::Zoom as usize].clone();
+        }
+        let mut visible = self.visible_tracks.borrow_mut();
+        if !visible.contains(&slider) {
+            visible.push(slider);
+        }
+        self.tracks
+            .borrow_mut()
+            .entry(slider)
+            .or_insert_with(|| cx.focus_handle())
+            .clone()
+    }
+
+    // Insert the actual tracks after their section, in the order they were drawn.
+    fn stops(&self, page: &[Setting]) -> Vec<(Setting, gpui::FocusHandle)> {
+        let mut stops = Vec::new();
+        let tracks = self.tracks.borrow();
+        for &setting in page {
+            stops.push((setting, self.focus[setting as usize].clone()));
+            if matches!(setting, Setting::Fonts | Setting::Background) {
+                for slider in self.visible_tracks.borrow().iter() {
+                    let font = matches!(slider, Slider::Size(_) | Slider::Leading(_));
+                    if font == (setting == Setting::Fonts) {
+                        stops.push((setting, tracks[slider].clone()));
+                    }
+                }
+            }
+        }
+        stops
     }
 
     pub(super) fn control(&self, name: &str) -> Option<Setting> {
@@ -529,17 +566,33 @@ impl ReviewView {
         let active = page
             .iter()
             .position(|s| self.nav.preferences.focus[*s as usize].is_focused(window));
-        if key == "tab"
-            && (active.is_some() || self.focus.is_focused(window) || search.is_focused(window))
-        {
-            let next = match (active, mods.shift) {
+        if key == "tab" {
+            if self.nav.look.typing.is_some()
+                && self
+                    .nav
+                    .field(Field::SliderValue)
+                    .focus_handle(cx)
+                    .is_focused(window)
+            {
+                self.finish_slider_key(true, window, cx);
+            }
+            let stops = self.nav.preferences.stops(&page);
+            let current = stops.iter().position(|(_, focus)| focus.is_focused(window));
+            if current.is_none() && !self.focus.is_focused(window) && !search.is_focused(window) {
+                return false;
+            }
+            let next = match (current, mods.shift) {
                 (Some(i), true) => i.checked_sub(1),
                 (Some(i), false) => Some(i + 1),
-                (None, true) => page.len().checked_sub(1),
+                (None, true) => stops.len().checked_sub(1),
                 (None, false) => Some(0),
             };
-            if let Some(&next) = next.and_then(|i| page.get(i)) {
-                self.focus_setting(next, window, cx);
+            if let Some((setting, focus)) = next.and_then(|i| stops.get(i)) {
+                if *focus == self.nav.preferences.focus[*setting as usize] {
+                    self.focus_setting(*setting, window, cx);
+                } else {
+                    window.focus(focus, cx);
+                }
             } else if self.nav.shows(Panel::Settings) && !self.only_ai() {
                 window.focus(&search, cx);
             } else {
@@ -794,6 +847,7 @@ impl ReviewView {
 
     /// The category of settings on screen, where a file would be.
     pub(super) fn settings_view(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.nav.preferences.visible_tracks.borrow_mut().clear();
         let category = self.nav.category;
         // Extensions have their own scrolling list.
         if category == Category::Extensions {
@@ -981,13 +1035,13 @@ impl ReviewView {
             .p(zpx(2.))
             .focus(|s| s.border_color(rgb(ink::blue())));
         if let Some(control) = short {
-            return card.child(
-                row()
-                    .flex_wrap()
-                    .gap(zpx(12.))
-                    .child(about)
-                    .child(ring.max_w_full().child(control)),
-            );
+            // Zoom already draws its own focus ring on the track.
+            let control = if setting == Setting::Zoom {
+                control
+            } else {
+                ring.max_w_full().child(control)
+            };
+            return card.child(row().flex_wrap().gap(zpx(12.)).child(about).child(control));
         }
         let card = card.child(about);
         ring.child(match setting {

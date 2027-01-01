@@ -151,9 +151,20 @@ impl ReviewView {
             input.reload((slider.value() + slider.shown_over()).to_string(), cx);
             input.select_all(cx);
         });
-        self.restore_slider_focus(slider, window, cx);
         window.focus(&input.focus_handle(cx), cx);
         cx.notify();
+    }
+
+    pub(super) fn finish_slider_key(
+        &mut self,
+        keep: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(slider) = self.nav.look.typing {
+            self.finish_typing(keep, cx);
+            window.focus(&self.nav.preferences.track(slider, cx), cx);
+        }
     }
 
     /// Closes the number being typed, taking it when `keep`.
@@ -262,7 +273,7 @@ impl ReviewView {
                 .h(zpx(4.))
                 .rounded_full()
         };
-        let focus = self.slider_focus(slider, cx);
+        let focus = self.nav.preferences.track(slider, cx);
         div().child(
             div()
                 .id(id)

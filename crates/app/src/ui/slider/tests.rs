@@ -84,6 +84,7 @@ fn wheel_reaches_the_page_and_only_a_focused_slider_steps() {
         let open = cx.open_window(Default::default(), move |window, cx| {
             page.0.update(cx, |v, cx| {
                 v.show_settings_window(cx);
+                v.nav.category = crate::ui::preferences_view::Category::Accessibility;
                 window.focus(&v.focus, cx);
                 let intercept = cx.listener(ReviewView::intercept);
                 cx.intercept_keystrokes(intercept).detach();
@@ -132,6 +133,9 @@ fn wheel_reaches_the_page_and_only_a_focused_slider_steps() {
                     press("enter", window, cx);
                     press("tab", window, cx);
                     assert!(view.read(cx).nav.look.typing.is_none());
+                    press("shift-tab", window, cx);
+                    press("enter", window, cx);
+                    assert_eq!(view.read(cx).nav.look.typing, Some(Slider::Zoom));
                 })
                 .unwrap();
             ran.set(true);

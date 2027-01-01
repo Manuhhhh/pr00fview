@@ -1297,7 +1297,7 @@ impl ReviewView {
             && field == Some(Field::SliderValue)
             && matches!(key, "enter" | "escape")
         {
-            self.finish_typing(key == "enter", cx);
+            self.finish_slider_key(key == "enter", window, cx);
         } else if self.ext.linking.is_some() && key == "escape" {
             self.close_link(window, cx);
         } else if self.nav.audio.cutting.is_some() && matches!(key, "enter" | "escape") {
