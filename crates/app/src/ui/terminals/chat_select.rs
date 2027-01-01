@@ -71,7 +71,7 @@ impl Marked {
             return None;
         }
         let (_, link) = links.iter().find(|(range, _)| range.contains(&spot.2))?;
-        match pointed_in(link, 0)? {
+        match link_target(link)? {
             file @ Pointed::Path { .. } => Some(file),
             Pointed::Url(_) => None,
         }
@@ -93,6 +93,52 @@ pub(in crate::ui) struct Preview {
     at: Point<Pixels>,
     /// Where it is, once the disk has said it is there.
     file: Option<PathBuf>,
+}
+
+/// Byte ranges in a sent prompt. Keep quoted targets intact until the click so
+/// the ordinary word detector never splits a filename at a space.
+pub(super) fn mentions(text: &str) -> Vec<(Range<usize>, String)> {
+    let mut links = Vec::new();
+    let mut end = 0;
+    for (start, _) in text.match_indices('@') {
+        if start < end
+            || text[..start].ends_with(|c: char| !c.is_whitespace() && !"([{".contains(c))
+        {
+            continue;
+        }
+        let rest = &text[start + 1..];
+        let (path, target) = if let Some(quoted) = rest.strip_prefix('"') {
+            let Some((path, _)) = quoted.lines().next().and_then(|line| line.split_once('"'))
+            else {
+                continue;
+            };
+            end = start + path.len() + 3;
+            (path, &text[start..end])
+        } else {
+            let word = rest.split(char::is_whitespace).next().unwrap_or_default();
+            let path = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}']);
+            end = start + 1 + path.len();
+            (path, path)
+        };
+        if !path.trim().is_empty()
+            && !path.contains("://")
+            && !path.starts_with(['/', '\\', '~'])
+            && std::path::Path::new(path).is_relative()
+        {
+            links.push((start..end, target.to_owned()));
+        }
+    }
+    links
+}
+
+fn link_target(link: &str) -> Option<Pointed> {
+    if let Some(path) = link.strip_prefix("@\"").and_then(|s| s.strip_suffix('"')) {
+        return Some(Pointed::Path {
+            path: path.into(),
+            line: None,
+        });
+    }
+    pointed_in(link, 0)
 }
 
 /// The path or address at the byte `at` of a text.
@@ -280,7 +326,7 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) -> bool {
         let pointed = match link {
-            Some(link) => pointed_in(link, 0),
+            Some(link) => link_target(link),
             None => pointed_in(content, at),
         };
         match pointed {
@@ -417,6 +463,34 @@ mod tests {
         marked.press((0, 0), 2, None);
         let web = [(0..5, "https://example.org".into())];
         assert_eq!(marked.release((0, 0, 2), &web), None);
+    }
+
+    #[test]
+    fn sent_mentions_open_the_whole_relative_path_on_a_click() {
+        let text = r#"Mirá @src/main.rs, y @"mis notas/día uno.md"."#;
+        let links = mentions(text);
+        assert_eq!(links.len(), 2);
+        assert_eq!(&text[links[0].0.clone()], "@src/main.rs");
+        assert_eq!(&text[links[1].0.clone()], r#"@"mis notas/día uno.md""#);
+        let mut marked = painted();
+        for ((range, _), path) in links.iter().zip(["src/main.rs", "mis notas/día uno.md"]) {
+            for at in range.clone().filter(|&at| text.is_char_boundary(at)) {
+                marked.press((0, 0), at, None);
+                assert_eq!(
+                    marked.release((0, 0, at), &links),
+                    Some(Pointed::Path {
+                        path: path.into(),
+                        line: None,
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn mentions_leave_email_and_web_addresses_alone() {
+        let text = r#"me@example.org https://example.org/@src/a.rs @"" @"unfinished path"#;
+        assert!(mentions(text).is_empty());
     }
 
     #[test]
