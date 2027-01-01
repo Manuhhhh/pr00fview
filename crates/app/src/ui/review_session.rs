@@ -226,15 +226,19 @@ impl ReviewSession {
 
 #[cfg(test)]
 impl ReviewSession {
+    pub(super) fn review_outdated(&self) -> bool {
+        self.outdated
+    }
+}
+
+/// Helpers of the window regressions, which run only on Linux.
+#[cfg(all(test, target_os = "linux"))]
+impl ReviewSession {
     pub(super) fn with_evidence(evidence: Evidence) -> Self {
         Self {
             evidence,
             ..Self::default()
         }
-    }
-
-    pub(super) fn review_outdated(&self) -> bool {
-        self.outdated
     }
 
     pub(super) fn verdict_epoch(&self) -> u64 {

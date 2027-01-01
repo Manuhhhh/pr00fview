@@ -191,7 +191,7 @@ fn status_tells_what_a_worker_runs_without_its_helpers_and_takes_no_news() {
     };
     until("the commands", || {
         let list = commands().0;
-        ["sleep 42", "sleep 43"]
+        ["sleep 42", "sleep 43", "./abcdefghijklmnñ 44"]
             .iter()
             .all(|wanted| list.iter().any(|p| p.command == *wanted))
     });

@@ -264,7 +264,7 @@ fn a_resumed_claude_chat_can_go_back_to_what_it_said_before() {
 
 #[test]
 fn allow_all_that_was_turned_off_stays_off_after_a_restart() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new().with_fake_acp();
     let heard = |s: &Seen| {
         s.updates.iter().rev().find_map(|u| match u {
             Update::Yolo(on) => Some(*on),
