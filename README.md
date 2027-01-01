@@ -391,7 +391,13 @@ as in any Git command; a file they convert is staged whole, not by blocks.
 - Open **Settings** with the gear at the bottom of the activity bar. It shows the
   categories in the side bar: **General**, **Appearance**, **Editor**,
   **Accessibility**, **AI** and **Extensions**. Press a category to open it in
-  the settings window, or type in **Search settings** to find one by name or topic. The gear or
+  the settings window, or type in **Search settings** to find one by name or topic.
+  Use **↑/↓**, **Home** or **End** to choose a result. **Enter** focuses the setting
+  and **Escape** returns to the results. If agents are off, the AI level explains
+  how to enable the requested setting. Use **Tab** to move between settings,
+  arrows to change language and **Space** to toggle high contrast.
+  Changes save automatically. Use **Save palette** or **Save background** when creating one.
+  The gear or
   the arrow above the categories hides the bar; closing the window brings back the
   previous one. The
   **Language** switch changes the interface and summaries between Spanish (default)
@@ -466,7 +472,7 @@ The **Sessions** button of the side bar (between Projects and Settings, at the f
 
 **Settings → General → Sessions in the side bar** chooses between that panel (**Panel**, the default), the **Sessions** list under the other panels of the side bar (**List**, without the panel's button), or **Both**. The list has the **+** and the worktrees button. Without it, **+** is in the panel, the menu and `Ctrl+Shift+T`, and worktrees are under the worktree name of the top bar, **Manage worktrees…**; renaming a session opens the panel. The choice does not change the terminal under the code.
 
-**Settings → AI → Default agent** picks Codex, Claude Code, OpenCode, Antigravity or Pi in terminal or [integrated mode](#integrated-agents) to start in sessions opened by shortcut or from the menu bar, in the first session opened by the panel under the code, and in a worktree that had no session. A terminal agent is typed as its command in the session's first shell, so it must be installed; an integrated agent takes the place of that shell. Further tabs are plain shells. The new worktree form comes with it already chosen, and you can change it there. Select an agent by its logo and name, then switch on **Use integrated mode (recommended)** for chat. Changing agents keeps that mode. Click the selected agent again to clear it. With no selection (the default) or **No AI**, new sessions open just a shell. It does not apply to workers opened by another agent, to the sessions that run commands, or to stored sessions. The choice is read only from your configuration folder (`pr00fview/default-agent`), never from a repository.
+**Settings → AI → Default agent** picks Codex, Claude Code, OpenCode, Antigravity or Pi in terminal or [integrated mode](#integrated-agents) to start in sessions opened by shortcut or from the menu bar, in the first session opened by the panel under the code, and in a worktree that had no session. A terminal agent is typed as its command in the session's first shell, so it must be installed; an integrated agent takes the place of that shell. Further tabs are plain shells. The new worktree form comes with it already chosen, and you can change it there. Select an agent by its logo and name, then switch on **Use integrated mode (recommended)** for chat. Changing agents keeps that mode. Selecting the active agent again keeps it. Choose **Terminal only** to clear it. With **Terminal only** (the default) or **No AI**, new sessions open just a shell. It does not apply to workers opened by another agent, to the sessions that run commands, or to stored sessions. The choice is read only from your configuration folder (`pr00fview/default-agent`), never from a repository.
 
 The **+** buttons for sessions and tabs offer a plain **Terminal** and use the mode chosen in **Default agent** for all agents. With **Use integrated mode** on, choosing Claude Code or Codex opens an integrated tab. If the default CLI is missing, its menu entry names the program you need and stays disabled. Turn the switch off to use terminal agents instead. With no default, both kinds of installed launcher are available. **No AI** opens a plain terminal immediately. Pr00fview ignores the old `menu-agents-off` preference.
 
