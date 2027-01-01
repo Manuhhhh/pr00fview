@@ -313,7 +313,10 @@ fn a_worker_chat_keeps_its_limit_when_the_service_restarts() {
             unsafe { libc::kill(pid, libc::SIGKILL) };
         }
     }
-    until("the service to leave", || sandbox.services().is_empty());
+    // A killed process leaves the list before the system has closed its socket.
+    until("the service to leave", || {
+        sandbox.services().is_empty() && UnixStream::connect(sandbox.socket()).is_err()
+    });
 
     let (_, host) = sandbox.window("c");
     host.send(Command::Connect);
