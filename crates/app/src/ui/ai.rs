@@ -474,6 +474,16 @@ impl ReviewView {
             .flex_col()
             .gap(zpx(8.))
             .child(self.feature_switch(feature, cx));
+        // Reserve the editor while reading so later search targets stay in view.
+        let height = zpx(180.);
+        let body = body.when(shown.input.is_none() && shown.error.is_none(), |body| {
+            body.child(
+                div()
+                    .h(height)
+                    .text_color(rgb(ink::muted()))
+                    .child(tr("Cargando instrucciones…", "Loading instructions…")),
+            )
+        });
         let body = body.when_some(shown.input.as_ref(), |body, input| {
             let focus = input.focus_handle(cx);
             let empty = input.read(cx).text().is_empty();
@@ -481,7 +491,7 @@ impl ReviewView {
                 div()
                     .id(id)
                     .relative()
-                    .h(zpx(180.))
+                    .h(height)
                     .px(zpx(8.))
                     .py(zpx(4.))
                     .line_height(zpx(20.))
