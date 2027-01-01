@@ -115,9 +115,8 @@ pub(super) struct Look {
     draft: Option<Box<Appearance>>,
     /// Why the new palette could not be saved.
     name_error: Option<theme::NameError>,
-    /// The slider whose number is being typed, and the wheel travel not yet a step.
+    /// The slider whose number is being typed.
     pub(super) typing: Option<Slider>,
-    pub(super) wheel: f32,
     /// The frame held on an image.
     pub(super) framing: Option<Grab>,
     /// The slider held down and the value under the pointer.

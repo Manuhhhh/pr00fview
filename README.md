@@ -953,6 +953,8 @@ Along the scrollbar of the open file, lines mark where a text appears: the selec
 
 **Settings → Text font** and **Settings → Terminal font** choose the family, size (8 to 32 px) and line height of file text and of the terminal separately. File text is the editor, the Git comparison and patches, the diff beside a terminal, the file preview and theorem statements; menus, lists and labels keep their design. Changes apply at once, the terminal is resized to the rows and columns that fit, and each value has its own **Reset**. Only monospace families can be chosen. The line height follows the size, keeping the spacing you chose, and the zoom applies on top.
 
+The wheel scrolls the page even over a slider or its value. Focus a slider with **Tab** or a click. The arrows change it one step at a time. Press **Enter** or click the number to type a value, then **Enter** to apply it or **Escape** to cancel.
+
 If a chosen font is no longer installed, the default one is used and a notice says so; the choice is kept.
 
 ## Keyboard shortcuts
