@@ -187,3 +187,34 @@ fn a_linked_worktree_belongs_to_its_listed_project() {
     assert_eq!(roots(&store), [other]);
     assert_eq!(store.last(), None);
 }
+
+#[test]
+fn undo_restores_position_without_changing_the_startup_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = UserRecent::in_config(dir.path());
+    let a = folder(dir.path(), "a");
+    let b = folder(dir.path(), "b");
+    let c = folder(dir.path(), "c");
+    for path in [&a, &b, &c] {
+        store.remember(path).unwrap();
+    }
+    store.forget(&b).unwrap();
+    store.restore(&b, 1).unwrap();
+    assert_eq!(store.last(), Some(c.clone()));
+    assert_eq!(roots(&store), [c, b, a]);
+}
+
+#[test]
+fn undo_does_not_evict_another_project_when_recents_have_filled_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = UserRecent::in_config(dir.path());
+    let removed = folder(dir.path(), "removed");
+    for index in 0..pr00fview_core::domain::recent::LIMIT {
+        store
+            .remember(&folder(dir.path(), &index.to_string()))
+            .unwrap();
+    }
+    let before = roots(&store);
+    assert!(store.restore(&removed, 0).is_err());
+    assert_eq!(roots(&store), before);
+}

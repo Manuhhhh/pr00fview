@@ -6,10 +6,11 @@ use super::theme::{
     self, Face, MAX_BRIGHTNESS, MAX_LEADING, MAX_OPACITY, MAX_SIZE, MIN_LEADING, MIN_OPACITY,
     MIN_SIZE, ink,
 };
-use super::{Context, ReviewView};
+use super::{Context, ReviewView, style::Hint, tr};
+mod keyboard;
 use gpui::{
-    Bounds, Div, Focusable, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollEvent,
-    SharedString, Stateful, Window, canvas, div, prelude::*, px, rgb,
+    Bounds, Div, Focusable, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, SharedString,
+    Stateful, Window, canvas, div, prelude::*, rgb,
 };
 use std::{cell::RefCell, collections::HashMap};
 
@@ -51,6 +52,17 @@ impl Slider {
         (min + steps as i32 * step).min(max)
     }
 
+    fn stepped(self, key: &str, value: i32) -> Option<i32> {
+        let (min, max, step) = self.range();
+        Some(match key {
+            "left" | "down" => (value - step).max(min),
+            "right" | "up" => (value + step).min(max),
+            "home" => min,
+            "end" => max,
+            _ => return None,
+        })
+    }
+
     fn value(self) -> i32 {
         let look = theme::current();
         match self {
@@ -77,8 +89,17 @@ impl Slider {
 
     /// The value for a number typed as it is shown, within range.
     fn typed(self, text: &str) -> Option<i32> {
-        let digits = text.chars().filter(|c| c.is_ascii_digit() || *c == '-');
-        let number: i32 = digits.collect::<String>().parse().ok()?;
+        let unit = match self {
+            Self::Size(_) | Self::Leading(_) => "px",
+            _ => "%",
+        };
+        let text = text.trim();
+        let number: i32 = text
+            .strip_suffix(unit)
+            .unwrap_or(text)
+            .trim_end()
+            .parse()
+            .ok()?;
         let (min, max, step) = self.range();
         let value = number.saturating_sub(self.shown_over()).clamp(min, max);
         let steps = ((value - min) as f32 / step as f32).round();
@@ -123,26 +144,14 @@ impl ReviewView {
         }
     }
 
-    /// One step per notch of the wheel, up for more.
-    fn wheel_slider(&mut self, slider: Slider, e: &ScrollEvent, cx: &mut Context<Self>) {
-        const NOTCH: f32 = 20.;
-        cx.stop_propagation();
-        let (min, max, step) = slider.range();
-        self.nav.look.wheel += f32::from(e.delta.pixel_delta(px(NOTCH)).y);
-        let notches = (self.nav.look.wheel / NOTCH) as i32;
-        if notches == 0 {
-            return;
-        }
-        self.nav.look.wheel = 0.;
-        let next = (slider.value() + notches.signum() * step).clamp(min, max);
-        self.set_slider(slider, next, cx);
-        cx.notify();
-    }
-
     fn type_slider(&mut self, slider: Slider, window: &mut Window, cx: &mut Context<Self>) {
         self.nav.look.typing = Some(slider);
         let input = self.nav.field(Field::SliderValue).clone();
-        input.update(cx, |input, cx| input.clear_query(cx));
+        input.update(cx, |input, cx| {
+            input.reload((slider.value() + slider.shown_over()).to_string(), cx);
+            input.select_all(cx);
+        });
+        self.restore_slider_focus(slider, window, cx);
         window.focus(&input.focus_handle(cx), cx);
         cx.notify();
     }
@@ -158,7 +167,10 @@ impl ReviewView {
             .read(cx)
             .text()
             .to_owned();
-        if let Some(value) = slider.typed(&text).filter(|_| keep) {
+        if keep
+            && let Some(value) = slider.typed(&text)
+            && value != slider.value()
+        {
             self.set_slider(slider, value, cx);
         }
         cx.notify();
@@ -208,20 +220,27 @@ impl ReviewView {
         }
     }
 
-    /// The number of `slider`: the wheel steps it and a click lets it be typed.
+    /// The number of `slider`: a click selects it for replacement.
     fn slider_number(&self, slider: Slider, value: i32, cx: &mut Context<Self>) -> Stateful<Div> {
         let number = div()
             .id(SharedString::from(format!("number-{slider:?}")))
-            .w(zpx(56.));
+            .w(zpx(56.))
+            .flex_none();
         if self.nav.look.typing == Some(slider) {
             return number
-                .child(self.search_box(Field::SliderValue, "", cx))
+                .h(zpx(26.))
+                .px(zpx(3.))
+                .overflow_hidden()
+                .bg(rgb(ink::page()))
+                .border_1()
+                .border_color(rgb(ink::blue()))
+                .cursor_text()
+                .child(self.nav.field(Field::SliderValue).clone())
                 .on_mouse_down_out(cx.listener(|v, _, _, cx| v.finish_typing(true, cx)));
         }
         number
             .cursor_text()
             .hover(|s| s.bg(rgb(ink::selected())))
-            .on_scroll(cx.listener(move |v, e, _, cx| v.wheel_slider(slider, e, cx)))
             .on_click(cx.listener(move |v, _, w, cx| v.type_slider(slider, w, cx)))
             .child(slider.text(value))
     }
@@ -243,68 +262,70 @@ impl ReviewView {
                 .h(zpx(4.))
                 .rounded_full()
         };
-        div()
-            .flex()
-            .items_center()
-            .gap(zpx(8.))
-            .child(
-                div()
-                    .id(id)
-                    .relative()
-                    .w(zpx(TRACK))
-                    .h(zpx(20.))
-                    .cursor_pointer()
-                    .on_scroll(cx.listener(move |v, e, _, cx| v.wheel_slider(slider, e, cx)))
-                    .child(
-                        canvas(
-                            move |bounds, _, _| {
-                                TRACKS.with_borrow_mut(|t| t.insert(slider, bounds));
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .size_full(),
-                    )
-                    .child(line().w(zpx(TRACK)).bg(rgb(ink::line())))
-                    .child(line().w(zpx(TRACK * done)).bg(rgb(ink::blue())))
-                    .child(
-                        div()
+        let focus = self.slider_focus(slider, cx);
+        div().child(
+            div()
+                .id(id)
+                .track_focus(&focus)
+                .rounded(zpx(4.))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .focus(|s| s.border_color(rgb(ink::blue())))
+                .tooltip(|_, cx| {
+                    cx.new(|_| {
+                        Hint(tr(
+                            "Flechas para ajustar · Intro para escribir · Esc para cancelar",
+                            "Arrows to adjust · Enter to type · Esc to cancel",
+                        ))
+                    })
+                    .into()
+                })
+                .on_key_down(cx.listener(move |v, e, w, cx| v.slider_key(slider, e, w, cx)))
+                .flex()
+                .items_center()
+                .gap(zpx(8.))
+                .child(
+                    div()
+                        .id("track")
+                        .relative()
+                        .w(zpx(TRACK))
+                        .h(zpx(20.))
+                        .cursor_pointer()
+                        .child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    TRACKS.with_borrow_mut(|t| t.insert(slider, bounds));
+                                },
+                                |_, _, _, _| {},
+                            )
                             .absolute()
-                            .top(zpx(3.))
-                            .left(zpx((TRACK - 14.) * done))
-                            .size(zpx(14.))
-                            .rounded_full()
-                            .bg(rgb(ink::white())),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |v, e: &MouseDownEvent, _, cx| {
-                            v.nav.look.slider = Some((slider, slider.value()));
-                            v.follow_slider(e.position.x, cx);
-                            cx.stop_propagation();
-                        }),
-                    ),
-            )
-            .child(self.slider_number(slider, value, cx))
+                            .size_full(),
+                        )
+                        .child(line().w(zpx(TRACK)).bg(rgb(ink::line())))
+                        .child(line().w(zpx(TRACK * done)).bg(rgb(ink::blue())))
+                        .child(
+                            div()
+                                .absolute()
+                                .top(zpx(3.))
+                                .left(zpx((TRACK - 14.) * done))
+                                .size(zpx(14.))
+                                .rounded_full()
+                                .bg(rgb(ink::white())),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |v, e: &MouseDownEvent, window, cx| {
+                                window.focus(&focus, cx);
+                                v.nav.look.slider = Some((slider, slider.value()));
+                                v.follow_slider(e.position.x, cx);
+                                cx.stop_propagation();
+                            }),
+                        ),
+                )
+                .child(self.slider_number(slider, value, cx)),
+        )
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_pointer_past_either_end_keeps_the_value_at_that_end() {
-        assert_eq!(
-            Slider::Brightness(Face::Text).at(-3.),
-            -i32::from(MAX_BRIGHTNESS)
-        );
-        assert_eq!(Slider::Brightness(Face::Text).at(0.5), 0);
-        assert_eq!(Slider::Zoom.at(9.), i32::from(MAX_ZOOM));
-        assert_eq!(Slider::Zoom.at(0.34) % 10, 0);
-        assert_eq!(Slider::ColorOpacity(Face::Text).typed("37 %"), Some(37));
-        assert_eq!(Slider::ColorOpacity(Face::Text).typed("999"), Some(100));
-        assert_eq!(Slider::Zoom.typed("123"), Some(120));
-        assert_eq!(Slider::Zoom.typed("abc"), None);
-    }
-}
+mod tests;
